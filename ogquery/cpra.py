@@ -29,7 +29,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import Final, Literal, Protocol
+
+import numpy as np
+import numpy.typing as npt
 
 from ogquery.identity import (
     VALID_BASES,
@@ -284,8 +287,18 @@ def to_cpra(
 _NO_CPRA = {status: CpraResult(status, None, None, None, None, None, None) for status in CpraStatus}
 
 
+def format_cpra(chrom: str, pos: int, ref: str, alt: str) -> str:
+    """The CPRA ``chrom:pos:REF:ALT``: the one place a CPRA string is spelt.
+
+    It spells what it is given and judges nothing: ``chrom`` is a canonical label and
+    ``pos``, ``ref`` and ``alt`` a formed variant's, as `to_cpra` and `to_cpra_snvs`
+    give them. Anything that writes a CPRA calls it, so every CPRA is spelt alike."""
+    return f"{chrom}:{pos}:{ref}:{alt}"
+
+
 def _formed(chrom: str, pos: int, ref: str, alt: str, *, a1_is_alt: bool) -> CpraResult:
-    return CpraResult(CpraStatus.OK, f"{chrom}:{pos}:{ref}:{alt}", chrom, pos, ref, alt, a1_is_alt)
+    cpra = format_cpra(chrom, pos, ref, alt)
+    return CpraResult(CpraStatus.OK, cpra, chrom, pos, ref, alt, a1_is_alt)
 
 
 def _span(sequence: ReferenceSequence, chrom: str, pos: int, length: int) -> str | None:
@@ -302,3 +315,161 @@ def _span(sequence: ReferenceSequence, chrom: str, pos: int, length: int) -> str
             f"bases, when {length} were asked for; it is broken"
         )
     return carried if set(carried) <= VALID_BASES else None
+
+
+# -- many SNVs at once -------------------------------------------------------------------
+
+#: `to_cpra_snvs`' code for each ``declared_ref`` `to_cpra` takes.
+DECLARED_REF_CODES: Final[dict[Literal["a1", "a2"] | None, int]] = {None: 0, "a1": 1, "a2": 2}
+
+#: Each ASCII byte's base code, A C G T as 0-3 in either case, and 4 for any other byte.
+_BASE_CODE = np.full(256, 4, dtype=np.uint8)
+for _code, _base in enumerate(b"ACGT"):
+    _BASE_CODE[_base] = _BASE_CODE[_base | 0x20] = _code
+_BASE_BYTE = np.frombuffer(b"ACGT", dtype=np.uint8)
+_UNREAD = 4
+
+#: The statuses an SNV can have, by the code `to_cpra_snvs` works in.
+_SNV_STATUS = np.array(
+    [CpraStatus.OK, CpraStatus.OFF_SEQUENCE, CpraStatus.ALLELE_NOT_REFERENCE,
+     CpraStatus.REF_MISMATCH],
+    dtype=object,
+)
+_OK, _OFF, _NOT_REFERENCE, _MISMATCH = range(4)
+
+
+class SnvGenome(Protocol):
+    """What `to_cpra_snvs` reads: `ogquery.genome.ByteGenome`'s contig length and gather."""
+
+    def length(self, chrom: str) -> int:
+        """The contig's length in bases; `ContigNotHeld` for a contig not held."""
+        ...
+
+    def bases(self, chrom: str, positions: npt.ArrayLike) -> npt.NDArray[np.uint8]:
+        """The ASCII base at each 1-based position of ``chrom``, all inside it."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class CpraSnvs:
+    """`to_cpra_snvs`' answer: row ``i`` is `to_cpra`'s answer for the ``i``-th SNV.
+
+    ``status`` holds each row's `CpraStatus`. Where it is OK, ``cpra`` is the row's CPRA
+    (spelt by `format_cpra`), ``ref`` and ``alt`` its bases as ASCII bytes, and
+    ``a1_is_alt`` whether its ``a1`` is ALT; elsewhere they are None, 0, 0 and False.
+    An SNV's CPRA keeps its position and its contig's canonical label, ``chrom``."""
+
+    chrom: str
+    pos: npt.NDArray[np.int64]
+    status: npt.NDArray[np.object_]
+    cpra: npt.NDArray[np.object_]
+    ref: npt.NDArray[np.uint8]
+    alt: npt.NDArray[np.uint8]
+    a1_is_alt: npt.NDArray[np.bool_]
+
+    def __len__(self) -> int:
+        return len(self.status)
+
+    def result(self, i: int) -> CpraResult:
+        """Row ``i`` as `to_cpra` returns it."""
+        status = CpraStatus(self.status[i])
+        if status is not CpraStatus.OK:
+            return _NO_CPRA[status]
+        ref, alt = chr(self.ref[i]), chr(self.alt[i])
+        return _formed(self.chrom, int(self.pos[i]), ref, alt, a1_is_alt=bool(self.a1_is_alt[i]))
+
+
+def to_cpra_snvs(
+    chrom: str,
+    positions: npt.ArrayLike,
+    a1: npt.ArrayLike,
+    a2: npt.ArrayLike,
+    declared_ref: npt.ArrayLike,
+    *,
+    genome: SnvGenome,
+) -> CpraSnvs:
+    """`to_cpra` for many SNVs on one contig at once, row for row the same answer.
+
+    A build settles tens of millions of SNVs, which one Python call each makes cost more
+    than reading the sources (opengwasdb ADR 0108 §7); here they cost a few numpy passes.
+    ``positions`` are 1-based on ``chrom``; ``a1`` and ``a2`` hold each SNV's two alleles
+    as one ASCII byte each, in either case; ``declared_ref`` holds each one's
+    `DECLARED_REF_CODES` code (None, ``"a1"`` or ``"a2"``). The rules are `to_cpra`'s for
+    alleles of one base, and so are the errors: an allele other than A, C, G or T
+    (`InvalidAllele`) or two alike (`VariantNormalisationError`) in any row, an unknown
+    declaration (`ValueError`) or a contig ``genome`` does not hold (`ContigNotHeld`)
+    raises for the whole call. Each distinct position inside the contig is read by one
+    `bases` gather; a position before 1 or past the contig's end is `OFF_SEQUENCE`."""
+    label = normalise_chromosome(chrom)
+    pos = np.asarray(positions)
+    if pos.dtype.kind not in "iu":
+        raise TypeError(f"positions must be integers, not {pos.dtype}")
+    pos = pos.astype(np.int64, copy=False)
+    first, second = _snv_allele_codes(a1, a2, len(pos))
+    declared = np.asarray(declared_ref)
+    if declared.shape != pos.shape:
+        raise ValueError("positions, a1, a2 and declared_ref must hold one row each")
+    if declared.size and not np.isin(declared, list(DECLARED_REF_CODES.values())).all():
+        raise ValueError(f"declared_ref holds a code other than {DECLARED_REF_CODES}")
+    carried = _carried(genome, label, pos)
+    a1_is_alt = np.where(declared == DECLARED_REF_CODES[None], carried == second,
+                         declared == DECLARED_REF_CODES["a2"])
+    ref, alt = np.where(a1_is_alt, second, first), np.where(a1_is_alt, first, second)
+    code = np.full(len(pos), _OK, dtype=np.intp)
+    code[ref != carried] = _MISMATCH
+    code[(ref != carried) & (declared == DECLARED_REF_CODES[None])] = _NOT_REFERENCE
+    code[carried == _UNREAD] = _OFF
+    return _snvs(label, pos, code, ref, alt, a1_is_alt)
+
+
+def _snv_allele_codes(
+    a1: npt.ArrayLike, a2: npt.ArrayLike, n: int
+) -> tuple[npt.NDArray[np.uint8], npt.NDArray[np.uint8]]:
+    """Each SNV's two alleles as base codes, refusing what `to_cpra` refuses."""
+    codes = []
+    for alleles in (a1, a2):
+        given = np.asarray(alleles, dtype=np.uint8)
+        if given.shape != (n,):
+            raise ValueError("positions, a1, a2 and declared_ref must hold one row each")
+        code = _BASE_CODE[given]
+        if (code == _UNREAD).any():
+            bad = bytes(given[code == _UNREAD][:1]).decode("ascii", "backslashreplace")
+            raise InvalidAllele(f"unsupported allele {bad!r}: an SNV's alleles are A/C/G/T")
+        codes.append(code)
+    if (codes[0] == codes[1]).any():
+        raise VariantNormalisationError("effect and other alleles are identical")
+    return codes[0], codes[1]
+
+
+def _carried(genome: SnvGenome, label: str, pos: npt.NDArray[np.int64]) -> npt.NDArray[np.uint8]:
+    """The genome's base code at each position: `_UNREAD` off the contig or not A/C/G/T.
+    Each distinct position inside the contig is gathered once."""
+    length = genome.length(label)
+    carried = np.full(len(pos), _UNREAD, dtype=np.uint8)
+    inside = (pos >= 1) & (pos <= length)
+    if inside.any():
+        distinct, which = np.unique(pos[inside], return_inverse=True)
+        carried[inside] = _BASE_CODE[genome.bases(label, distinct)][which.reshape(-1)]
+    return carried
+
+
+def _snvs(
+    label: str,
+    pos: npt.NDArray[np.int64],
+    code: npt.NDArray[np.intp],
+    ref: npt.NDArray[np.uint8],
+    alt: npt.NDArray[np.uint8],
+    a1_is_alt: npt.NDArray[np.bool_],
+) -> CpraSnvs:
+    ok = code == _OK
+    ref_bytes = np.where(ok, _BASE_BYTE[np.minimum(ref, 3)], 0).astype(np.uint8)
+    alt_bytes = np.where(ok, _BASE_BYTE[np.minimum(alt, 3)], 0).astype(np.uint8)
+    cpra = np.full(len(pos), None, dtype=object)
+    at = np.flatnonzero(ok)
+    refs = ref_bytes[at].tobytes().decode("ascii")
+    alts = alt_bytes[at].tobytes().decode("ascii")
+    cpra[at] = [
+        format_cpra(label, p, r, a)
+        for p, r, a in zip(pos[at].tolist(), refs, alts, strict=True)
+    ]
+    return CpraSnvs(label, pos, _SNV_STATUS[code], cpra, ref_bytes, alt_bytes, ok & a1_is_alt)

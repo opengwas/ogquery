@@ -152,6 +152,17 @@ orchestrator in review, 28 Nov 2026):
 - `declared_ref` names `"a1"` or `"a2"`, not an allele string, so a caller cannot name an
   allele that is neither.
 
+**`format_cpra(chrom, pos, ref, alt)` is the one place a CPRA string is spelt**, and
+**`to_cpra_snvs(chrom, positions, a1, a2, declared_ref, *, genome)` settles many SNVs of one
+contig at once**, row for row `to_cpra`'s answer (opengwasdb #517's review, 28 Nov 2026: the
+engine had rebuilt `to_cpra`'s SNV answers from a table of them and spelt CPRAs itself, a
+second owner of both). It takes the alleles as ASCII bytes and each declaration as a
+`DECLARED_REF_CODES` code, gathers each distinct position once through `bases`, and returns a
+`CpraSnvs` of arrays (`status`, `cpra`, `ref`, `alt`, `a1_is_alt`) whose `result(i)` is
+`to_cpra`'s `CpraResult`. A malformed allele, an unknown code or a contig not held raises for
+the whole call, as `to_cpra` raises for its one row; a test compares the two on every SNV
+outcome.
+
 ### Measured on GRCh38
 
 Measured on 28 Nov 2026 (a verification, not a test; the scripts and their output are under
