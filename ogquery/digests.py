@@ -1164,10 +1164,10 @@ def array_differences(
     and a value outside [0, 1] never agrees, not even with itself: nothing is clipped.
     NaN at the same place is equal, and so is the same infinity, anywhere; an infinity is
     never within a tolerance of a finite value. A Rho answer is compared bitwise (§8b): a
-    signed zero differs from its opposite. A variant table is compared column by column, and its names apart from its numbers: a
-    name that differs is reported as ``names/<section>/<question>/<column>`` and fails no
-    number, so the proof can hold the name differences against the variants splice listed
-    (§7). A refusal is compared by type and message. The sections and questions of the two
+    signed zero differs from its opposite. A variant table is compared column by column, and
+    its names apart from its numbers: a name that differs is reported as
+    ``names/<section>/<question>/<column>`` and fails no number, so the proof can hold the
+    name differences against the variants splice listed (§7). A refusal is compared by type and message. The sections and questions of the two
     must be the same.
 
     **Not compared:** the columns counted from the Clumps, `RECLUMPED_COLUMNS`
