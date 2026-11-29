@@ -23,6 +23,8 @@ from ogquery.guard import ReleaseIdentity
 from ogquery.manifest import StoreManifest
 from ogquery.release import open_release
 from ogquery.top_hits import (
+    ANCESTRY_STORE_ENTRY_KEYS,
+    ANCESTRY_STORES,
     CLUMPS_ATTRIBUTE_KEYS,
     MT_ENTRY_KEYS,
     MT_STORES,
@@ -33,6 +35,7 @@ from ogquery.top_hits import (
     TopHitTier,
     TopHitTiers,
     declares_clumps_of,
+    ld_stores_problem,
 )
 
 OFFSETS = [0, 2, 2, 5]
@@ -359,3 +362,24 @@ def test_a_malformed_ld_stores_mt_is_refused_beside_a_sound_ld_stores_y(
     tier = _tier(root, both(root))
     with pytest.raises(MalformedClumps, match=r"ld_stores_mt\['EUR'\] is 1"):
         tier.clumps(expect_space=tier.index_space)
+
+
+@pytest.mark.parametrize("store", sorted(ANCESTRY_STORES))
+def test_every_entry_key_of_a_store_is_required_of_its_entries(
+    root: zarr.Group, store: str
+) -> None:
+    keys = ANCESTRY_STORES[store]
+    for key in sorted(keys):
+        entry = {k: 1 for k in keys if k != key}
+        attribute = {store: {"EUR": entry}}
+        assert ld_stores_problem(attribute, "w", store) == f"w's {store}['EUR'] lacks [{key!r}]"
+
+
+def test_the_ancestry_stores_are_ld_stores_y_and_ld_stores_mt() -> None:
+    assert ANCESTRY_STORES == {Y_STORES: Y_ENTRY_KEYS, MT_STORES: MT_ENTRY_KEYS}
+    assert Y_ENTRY_KEYS == ANCESTRY_STORE_ENTRY_KEYS == MT_ENTRY_KEYS
+
+
+def test_a_key_that_is_not_an_ancestry_store_is_refused() -> None:
+    with pytest.raises(KeyError, match="ld_stores_x"):
+        ld_stores_problem({"ld_stores_x": {}}, "w", "ld_stores_x")

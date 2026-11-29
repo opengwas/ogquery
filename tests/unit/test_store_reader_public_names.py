@@ -452,6 +452,8 @@ PUBLIC_NAMES: dict[str, tuple[str, ...]] = {
         "stored_attributes",
     ),
     "ogquery.top_hits": (
+        "ANCESTRY_STORES",
+        "ANCESTRY_STORE_ENTRY_KEYS",
         "CLUMPS_ARRAYS",
         "CLUMPS_ATTRIBUTE",
         "CLUMPS_ATTRIBUTE_KEYS",
