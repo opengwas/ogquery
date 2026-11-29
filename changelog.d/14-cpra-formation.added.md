@@ -33,3 +33,9 @@
   agree, the 1,074 bcftools respells among them; on OGS-00011's 6,395 multi-base
   substitutions, each declared both ways, `to_cpra`'s 8,393 `ref_mismatch` rows are exactly
   bcftools' `REF_MISMATCH` rows.
+- **`ogquery.cpra.format_cpra` spells every CPRA, and `to_cpra_snvs` settles a contig's SNVs in
+  bulk, row for row `to_cpra`'s answer (opengwas/ogquery#14, opengwasdb #517).** A build hands
+  it positions, alleles as ASCII bytes and `DECLARED_REF_CODES`, and gets a `CpraSnvs` of
+  arrays (`status`, `cpra`, `ref`, `alt`, `a1_is_alt`; `result(i)` is the `CpraResult`), each
+  distinct position read by one `ByteGenome.bases` gather, so no caller rebuilds `to_cpra`'s
+  SNV rules or spells a CPRA itself.

@@ -106,6 +106,7 @@ EXEMPT: dict[str, str] = {
     "ogquery.associations.record.Inspection.of": _SELECTOR,
     "ogquery.associations.record.Associations.take": _OWN,
     "ogquery.associations.record.Inspection.take": _OWN,
+    "ogquery.cpra.CpraSnvs.result": _OWN,
     "ogquery.csr.RaggedCSRReader.analysis_index_at": _POSITIONS,
     "ogquery.csr.RaggedCSRReader.eaf_at": _POSITIONS,
     "ogquery.csr.RaggedCSRReader.eaf_at_read": _POSITIONS,
