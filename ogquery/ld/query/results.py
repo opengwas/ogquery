@@ -15,22 +15,23 @@ import numpy.typing as npt
 
 from ogquery.identity import chromosome_rank
 from ogquery.ld.format import answer_kinds
-from ogquery.ld.store.tables import Variants, check_columns, columns_of
+from ogquery.ld.store.tables import VariantRows, check_columns, columns_of
 
 
 @dataclass(frozen=True)
 class LDMatrix:
     """One signed-r matrix over `variants`, rows and columns in the same order (ld-store §8).
 
-    `r[i, j]` is the Stored r of variants i and j, signed to each one's A1, with 1 on the
-    diagonal. A pair the store does not hold is NaN, unless the caller passed `fill`, in
-    which case it is `fill`, recorded here. `absent` lists the requested ALIDs outside the
+    `r[i, j]` is the Stored r of variants i and j, signed for each one's A1 in a sorted store
+    and for its ALT in a CPRA store (ld-store §3), with 1 on the diagonal. A pair the store
+    does not hold is NaN, unless the caller passed `fill`, in which case it is `fill`, recorded
+    here. `absent` lists the requested ALIDs outside the
     Variant Set; they are not rows. `kinds()` says which answer each cell is, on a matrix
     made without a fill.
     """
 
     r: npt.NDArray[np.float64]
-    variants: Variants
+    variants: VariantRows
     absent: tuple[str, ...]
     t_far: float
     near_bp: int

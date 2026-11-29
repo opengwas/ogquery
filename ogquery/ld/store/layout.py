@@ -65,7 +65,7 @@ def never_data(path: str, values: npt.ArrayLike) -> npt.NDArray[np.bool_]:
     """
     v = np.asarray(values)
     name = path.rsplit("/", 1)[-1]
-    if path == ALID_INDEX_ALID:
+    if path in _INDEX_KEYS:
         # A key is judged 32 bytes at a time, never byte by byte: a padding byte is 0, which its
         # fill value is too, so no single byte can be the one no store holds. `refused_if_lost`
         # judges a whole key; the fill must be 0, or a lost chunk would read as a run of keys.
@@ -78,9 +78,9 @@ def never_data(path: str, values: npt.ArrayLike) -> npt.NDArray[np.bool_]:
         return np.asarray(v < 0)
     if name == "position":
         return np.asarray(v <= 0)
-    if name in {"alid", "a1", "a2"}:
+    if name in {"alid", "a1", "a2", "cpra", "ref", "alt"}:
         return np.asarray(v == "")
-    if name == "a1_frequency":
+    if name in {"a1_frequency", "alt_frequency"}:
         with np.errstate(invalid="ignore"):
             return np.asarray(~((v > 0) & (v < 1)))
     raise KeyError(f"{name} is not an array of an LD Store (ld-store §1)")
@@ -94,7 +94,7 @@ def shown_fill(fill: object) -> str:
 def refused_if_lost(array: zarr.Array[Any], values: npt.NDArray[Any]) -> npt.NDArray[Any]:
     """`values` read from `array`, unless one is a value no LD Store holds there, as its fill
     value is: that is a chunk the store lost, and decoding it would be inventing data."""
-    if array.path == ALID_INDEX_ALID:
+    if array.path in _INDEX_KEYS:
         return _refused_if_lost_keys(array, values)
     lost = never_data(array.path, values)
     if lost.any():
@@ -243,6 +243,60 @@ ALID_MMAP_PAYLOADS: Final = (
 )
 
 
+@dataclass(frozen=True)
+class IndexNames:
+    """Where a store keeps its key search index (ADR 0096), the count of keys too wide for it, and
+    the index's local companion (ADR 0098), by the store's identity (ld-store §2, §13): a sorted
+    store's `alid` names, a CPRA store's (format 0.3.0) `cpra` names. The structure is one."""
+
+    key_column: str
+    index: str
+    left_out: str
+    mmap: str
+    mmap_attr: str
+
+    @property
+    def key(self) -> str:
+        """The index's key array: `<index>/<key column>`."""
+        return f"{self.index}/{self.key_column}"
+
+    @property
+    def row(self) -> str:
+        """The index's row array."""
+        return f"{self.index}/row"
+
+    @property
+    def payloads(self) -> tuple[AlidPayload, ...]:
+        """The companion's two payloads and the canonical arrays they copy."""
+        return (
+            AlidPayload(ALID_MMAP_KEYS, self.key, np.dtype("u1"), ALID_INDEX_WIDTH),
+            AlidPayload(ALID_MMAP_ROWS, self.row, np.dtype(ALID_MMAP_ROW_DTYPE), 1),
+        )
+
+
+#: A sorted store's names (LD Store 0.1.0 and 0.2.0, Genotype Store 0.1.0).
+SORTED_INDEX: Final = IndexNames(
+    "alid", ALID_INDEX, "alids_left_out", "variants/alid_mmap", "alid_mmap"
+)
+#: A CPRA store's names (LD Store 0.3.0, Genotype Store 0.2.0; opengwasdb#462, ADR 0111).
+CPRA_INDEX: Final = IndexNames(
+    "cpra", "variants/cpra_index", "cpras_left_out", "variants/cpra_mmap", "cpra_mmap"
+)
+_INDEX_KEYS: Final = frozenset((SORTED_INDEX.key, CPRA_INDEX.key))
+
+
+def index_names_of(root: zarr.Group) -> IndexNames:
+    """The names a store's index takes: a CPRA store's where its variant table has a `cpra`
+    column, else a sorted store's. The table's columns follow its version, which validation holds
+    them to (`envelope.arrays`)."""
+    return CPRA_INDEX if root.get("variants/cpra") is not None else SORTED_INDEX
+
+
+def index_names_at(path: Path) -> IndexNames:
+    """`index_names_of` for a local store at `path`, from its directories alone."""
+    return CPRA_INDEX if (path / "variants" / "cpra").is_dir() else SORTED_INDEX
+
+
 def local_path(root: zarr.Group) -> Path | None:
     """The local hierarchy behind wrappers, or None for HTTP (ADR 0098)."""
     store = _unwrapped(root.store)
@@ -274,10 +328,11 @@ def alid_mmap_sources(path: Path) -> dict[str, str]:
     Each pin is keyed by its file's path relative to the Store, spelt as a POSIX path, as a
     manifest derived on Linux spells it: compared as the platform's own string, every pin of a
     valid companion differed on Windows (ogquery#2)."""
+    names = index_names_at(path)
     root = json.loads((path / "zarr.json").read_bytes())
-    root["attributes"].pop(ALID_MMAP_ATTR, None)
+    root["attributes"].pop(names.mmap_attr, None)
     sources = {"zarr.json": hashlib.sha256(json_bytes(root)).hexdigest()}
-    for payload in ALID_MMAP_PAYLOADS:
+    for payload in names.payloads:
         # Metadata is mandatory even when a whole array directory was lost. Include every
         # other file too, so deleting, replacing or adding a shard changes the pinned set.
         metadata = path / payload.source / "zarr.json"
@@ -361,14 +416,15 @@ def alid_companion(root: zarr.Group) -> AlidCompanion | None:
     and by validation, not here; a consistently re-hashed forgery is outside reader detection.
     """
     path = local_path(root)
-    pointer = root.attrs.get(ALID_MMAP_ATTR)
-    if path is None or ALID_MMAP_ATTR not in root.attrs:
+    names = index_names_of(root)
+    pointer = root.attrs.get(names.mmap_attr)
+    if path is None or names.mmap_attr not in root.attrs:
         return None
     try:
         generation = alid_mmap_generation(pointer)
     except ValueError as error:
         raise alid_mmap_error(path / "zarr.json", f"generation {pointer!r}: {error}") from error
-    manifest_path = path / ALID_MMAP / generation / ALID_MMAP_MANIFEST
+    manifest_path = path / names.mmap / generation / ALID_MMAP_MANIFEST
     try:
         return _alid_companion(path, pointer)
     except (OSError, ValueError, TypeError, KeyError) as error:
@@ -393,7 +449,7 @@ def _companion_document(raw: bytes, pointer: Any) -> dict[str, Any]:
 
 
 def _companion_manifest(path: Path, pointer: Any) -> tuple[Path, dict[str, Any], int]:
-    directory = path / ALID_MMAP / alid_mmap_generation(pointer)
+    directory = path / index_names_at(path).mmap / alid_mmap_generation(pointer)
     manifest = _companion_document((directory / ALID_MMAP_MANIFEST).read_bytes(), pointer)
     count = manifest["count"]
     changed = alid_mmap_source_change(manifest["sources"], alid_mmap_sources(path))
@@ -408,7 +464,7 @@ def _companion_manifest(path: Path, pointer: Any) -> tuple[Path, dict[str, Any],
 def _alid_companion(path: Path, pointer: Any) -> AlidCompanion:
     directory, manifest, count = _companion_manifest(path, pointer)
     identities = []
-    for descriptor in ALID_MMAP_PAYLOADS:
+    for descriptor in index_names_at(path).payloads:
         payload = directory / descriptor.name
         # The identity is the opened file's, as `_MappedAlids` compares it when it maps the file:
         # a path's stat and a descriptor's can disagree, as on Windows with Python 3.14, which

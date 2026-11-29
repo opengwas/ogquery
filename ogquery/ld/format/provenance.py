@@ -6,17 +6,20 @@ mypy holds the builder (ogld#5), the writer (ogld#4) and validation to one shape
 each to its table, so neither can drift from the spec silently.
 """
 
-from __future__ import annotations
-
+# No `from __future__ import annotations`: a TypedDict's NotRequired keys must be seen at run
+# time, where `__required_keys__` is read (opengwasdb's `provenance.ploidy`, and its writer's
+# split of `Provenance` into what a producer gives and what a store derives).
+from collections.abc import Mapping
 from typing import Final, Literal, NotRequired, TypedDict
 
-FORMAT_VERSION: Final = "0.2.0"
+FORMAT_VERSION: Final = "0.3.0"
 
 #: The format versions this package reads: `0.1.0`, the stores built before the Partner Rows (no
 #: `partners/`; its `clump` and `proxies` read a Proxy Index, which opengwas/ogld#72 removed and
-#: nothing here reads now), and `0.2.0`, which adds them (ld-store §13). A store records one, and a
-#: reader refuses any other.
-READABLE_FORMATS: Final = ("0.1.0", FORMAT_VERSION)
+#: nothing here reads now), `0.2.0`, which adds them, and `0.3.0`, which keys variants by CPRA and
+#: signs r for ALT (ld-store §13; opengwasdb#462, `ogquery.ld.format.identity`). A store records
+#: one, and a reader refuses any other.
+READABLE_FORMATS: Final = ("0.1.0", "0.2.0", FORMAT_VERSION)
 
 
 class Encoding(TypedDict):
@@ -153,7 +156,8 @@ class Ploidy(TypedDict):
     `"0/2"`: a male's one X copy is written as a homozygote, so r from dosages needs no sex;
     `x_pars_grch38` are GRCh38's two PARs, as [start, end] pairs; `mac_min_haploid` is the MAC
     floor on Y and MT. An import also records `male_x_coding_evidence`, why its producer's X is
-    that coding.
+    that coding; a build from converted Y or MT filesets `conversions`, each fileset's record by
+    its pgen's name, whose keys opengwasdb's `Conversion` holds.
     """
 
     chromosomes: list[str]
@@ -164,6 +168,9 @@ class Ploidy(TypedDict):
     x_pars_grch38: list[list[int]]
     mac_min_haploid: int
     male_x_coding_evidence: NotRequired[str]
+    #: A build from converted Y or MT filesets: each fileset's conversion record, by its pgen's
+    #: name (opengwasdb's `Conversion`, which its writer and validation hold to its keys).
+    conversions: NotRequired[Mapping[str, Mapping[str, object]]]
 
 
 class VariantFilters(TypedDict):
@@ -188,7 +195,25 @@ class Counts(TypedDict):
     far_candidates: int
     far_pairs: int
     partner_entries: int
-    alids_left_out: int
+    #: The keys too wide for the index's slot: `alids_left_out` in a sorted store,
+    #: `cpras_left_out` in a CPRA store (format 0.3.0); a store records the one its form names.
+    alids_left_out: NotRequired[int]
+    cpras_left_out: NotRequired[int]
+
+
+class CpraSequenceEntry(TypedDict):
+    assembly: str
+    digest: str
+
+
+class CpraNormalFormEntry(TypedDict):
+    """A CPRA store's `cpra_normal_form` (ld-store §7, format 0.3.0): exactly a 0.4.0 Store
+    Release's entry (store-format §2), so one comparison serves a release against a store."""
+
+    alleles: str
+    signed_for: str
+    indels: str
+    sequence: CpraSequenceEntry
 
 
 class Build(TypedDict):
@@ -221,6 +246,8 @@ class Provenance(TypedDict):
     counts: Counts
     software: dict[str, str]
     build: Build
+    #: From format 0.3.0, and required there; absent before (`ogquery.ld.format.identity`).
+    cpra_normal_form: NotRequired[CpraNormalFormEntry]
 
 
 def release_of(version: object) -> tuple[int, ...] | None:

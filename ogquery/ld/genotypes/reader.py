@@ -24,13 +24,15 @@ import numpy as np
 import numpy.typing as npt
 from threadpoolctl import threadpool_limits
 
+from ogquery.format import CpraNormalForm
 from ogquery.ld.format import Codes, InputError, Provenance, REncoding
 from ogquery.ld.format.geometry import global_rows, local_rows, position_rows
 from ogquery.ld.genotypes.adjust import Block, r
-from ogquery.ld.genotypes.layout import KEY, VERSION, Fileset, mapped_arrays, open_filesets
+from ogquery.ld.genotypes.layout import KEY, READABLE, Fileset, mapped_arrays, open_filesets
 from ogquery.ld.genotypes.pgen import Genotypes, import_pgenlib
 from ogquery.ld.store.location import ChunkCache, OpenedStore, open_group
-from ogquery.ld.store.tables import Variants
+from ogquery.ld.store.reader import record_store_opened
+from ogquery.ld.store.tables import VariantRows
 from ogquery.ld.store.variants import VariantTable
 from ogquery.ld.store.workers import ComponentWorkers
 
@@ -182,7 +184,7 @@ class GenotypeReader(ComponentWorkers):
             raise InputError(
                 f"{opened.location}: not a Genotype Store: missing {KEY} or found ld_store"
             )
-        if root.metadata.zarr_format != 3 or record.get("format_version") != VERSION:
+        if root.metadata.zarr_format != 3 or record.get("format_version") not in READABLE:
             raise InputError(f"{opened.location}: unsupported Genotype Store format")
         import_pgenlib()
         path = Path(opened.location)
@@ -196,6 +198,7 @@ class GenotypeReader(ComponentWorkers):
         reader._arrays = mapped_arrays(path, record["arrays"])
         reader._query_workers = 1
         reader._closed = False
+        record_store_opened(reader.cpra_normal_form, reader.release_id)
         return reader
 
     def request(self) -> AbstractContextManager[object]:
@@ -218,6 +221,16 @@ class GenotypeReader(ComponentWorkers):
     def provenance(self) -> Provenance:
         """The root group's `genotype_store` attribute, as recorded (ld-store §7)."""
         return self._opened.provenance
+
+    @property
+    def cpra_normal_form(self) -> CpraNormalForm:
+        """The store's identity: sorted before format 0.2.0, CPRA from it (`VariantTable`)."""
+        return self._variant_table.cpra_normal_form
+
+    @property
+    def release_id(self) -> str:
+        """The name a join refusal gives this store: where it was opened from."""
+        return self.location
 
     @property
     def encoding(self) -> REncoding:
@@ -254,7 +267,7 @@ class GenotypeReader(ComponentWorkers):
     ) -> tuple[npt.NDArray[np.str_], npt.NDArray[np.int64]]:
         return self._variant_table.loci_of(rows)
 
-    def variants(self, rows: npt.NDArray[np.int64]) -> Variants:
+    def variants(self, rows: npt.NDArray[np.int64]) -> VariantRows:
         return self._variant_table.variants(rows)
 
     # ------------------------------------------------------------ the computed LD half

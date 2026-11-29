@@ -24,6 +24,7 @@ from typing import cast
 import numpy as np
 import numpy.typing as npt
 
+from ogquery.format import CpraNormalForm
 from ogquery.identity import normalise_chromosome
 from ogquery.ld.format import InputError, Provenance
 from ogquery.ld.query import clumping, matrices
@@ -33,7 +34,7 @@ from ogquery.ld.query.reader import Reader
 from ogquery.ld.query.results import Clumps, LDMatrix, Proxies
 from ogquery.ld.store.location import OpenedStore
 from ogquery.ld.store.reader import StoreReader, opened_ld
-from ogquery.ld.store.tables import Variants
+from ogquery.ld.store.tables import VariantRows
 from ogquery.opening import is_http, require_genotype
 
 
@@ -58,6 +59,18 @@ class LDStore:
 
     def __exit__(self, kind: object, value: object, traceback: object) -> None:
         self.close()
+
+    @property
+    def cpra_normal_form(self) -> CpraNormalForm:
+        """The store's identity (ld-store §2, §7; `ogquery.ld.format.identity`): `SORTED_FORM`
+        for a sorted store, whose r is signed for A1, and a CPRA store's recorded form, whose r
+        is signed for ALT. `ogquery.ld.format.require_ld_joinable` compares it with a release's."""
+        return self._reader.cpra_normal_form
+
+    @property
+    def release_id(self) -> str:
+        """The name a join refusal gives this store: where it was opened from."""
+        return self._reader.release_id
 
     @property
     def t_far(self) -> float:
@@ -96,7 +109,7 @@ class LDStore:
         with self._reader.request():
             return clumping.clump(self._reader, alids, score, r2=r2, kb=kb)
 
-    def variants_in(self, chrom: str, start: int, stop: int) -> Variants:
+    def variants_in(self, chrom: str, start: int, stop: int) -> VariantRows:
         """The Variant Set's variants on `chrom` with start ≤ position ≤ stop, in genomic order.
 
         What a `region` would hold, read from the variant table alone, so a caller can see how

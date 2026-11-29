@@ -47,6 +47,7 @@ import numpy as np
 import numpy.typing as npt
 import zarr
 
+from ogquery.format import CpraNormalForm, record_opened
 from ogquery.ld.format import (
     READABLE_FORMATS,
     Codes,
@@ -69,6 +70,7 @@ from ogquery.ld.format.geometry import (
     windows,
     within,
 )
+from ogquery.ld.format.identity import SORTED_FORM
 from ogquery.ld.store import layout
 from ogquery.ld.store.frames import FrameCache, PartnerFrames, open_partner_frames
 from ogquery.ld.store.location import (
@@ -80,7 +82,7 @@ from ogquery.ld.store.location import (
     open_group,
     runs_of,
 )
-from ogquery.ld.store.tables import Variants
+from ogquery.ld.store.tables import VariantRows
 from ogquery.ld.store.variants import VariantTable
 from ogquery.ld.store.workers import COMPONENT_WORKERS_MAX, ComponentWorkers
 
@@ -224,6 +226,7 @@ class StoreReader(ComponentWorkers):
             raise InputError(f"{opened.location}: {unimplemented}") from unimplemented
         reader = cls()
         reader._attach(opened, encoding, FrameCache(frame_cache_bytes))
+        record_store_opened(reader.cpra_normal_form, reader.release_id)
         return reader
 
     # The store's facts and its chunk cache are the `OpenedStore` the variant table holds too, so
@@ -315,6 +318,17 @@ class StoreReader(ComponentWorkers):
         return self._provenance
 
     @property
+    def cpra_normal_form(self) -> CpraNormalForm:
+        """The store's identity: sorted before format 0.3.0, CPRA from it (`VariantTable`)."""
+        return self._variant_table.cpra_normal_form
+
+    @property
+    def release_id(self) -> str:
+        """The name a join refusal gives this store: where it was opened from, as a refusal of it
+        names it (ld-store §9)."""
+        return self._location
+
+    @property
     def encoding(self) -> REncoding:
         """The encoding the store records, which every code it reads is decoded with (§3)."""
         return self._encoding
@@ -374,7 +388,7 @@ class StoreReader(ComponentWorkers):
         variant table's positions, and nothing of the LD components (opengwas/ogld#71)."""
         return self._variant_table.loci_of(rows)
 
-    def variants(self, rows: npt.NDArray[np.int64]) -> Variants:
+    def variants(self, rows: npt.NDArray[np.int64]) -> VariantRows:
         """The Variant Set's columns at `rows`, in the order given (ld-store §2)."""
         return self._variant_table.variants(rows)
 
@@ -761,6 +775,16 @@ class StoreReader(ComponentWorkers):
         """`rows`, if every one is a row of the Variant Set: the table's guard. An Absent ALID is
         −1 from `rows_of` and is no row (ld-store §8; `VariantTable.checked_rows`)."""
         return self._variant_table.checked_rows(rows)
+
+
+def record_store_opened(form: CpraNormalForm, release_id: str) -> None:
+    """Record a CPRA store's form as opened, so one opened beside a release of another form warns
+    (`MixedCpraNormalForms`; ADR 0108 §9, item 3); the join guard refuses (`require_ld_joinable`).
+    A sorted store is not recorded: a 0.3 release and a sorted store join by translation
+    (opengwasdb ADR 0106 §6), so opening the two together is not a mix to warn of, and a caller
+    that makes the warning an error must still clump a 0.3 release."""
+    if form != SORTED_FORM:
+        record_opened(form, release_id)
 
 
 def _opened_store(location: str | os.PathLike[str], cache_bytes: int | None) -> OpenedStore:

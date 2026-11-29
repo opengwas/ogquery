@@ -53,7 +53,7 @@ SURFACE: dict[str, tuple[Callable[..., Any], str]] = {
     ),
     "ogquery.ld.LDMatrix": (
         ogquery.ld.LDMatrix,
-        "(r: 'npt.NDArray[np.float64]', variants: 'Variants', absent: 'tuple[str, ...]', "
+        "(r: 'npt.NDArray[np.float64]', variants: 'VariantRows', absent: 'tuple[str, ...]', "
         "t_far: 'float', near_bp: 'int', far_bp: 'int', fill: 'float | None') -> None",
     ),
     "ogquery.ld.LDMatrix.kinds": (
@@ -95,7 +95,7 @@ SURFACE: dict[str, tuple[Callable[..., Any], str]] = {
     ),
     "ogquery.ld.LDStore.variants_in": (
         ogquery.ld.LDStore.variants_in,
-        "(self, chrom: 'str', start: 'int', stop: 'int') -> 'Variants'",
+        "(self, chrom: 'str', start: 'int', stop: 'int') -> 'VariantRows'",
     ),
     "ogquery.ld.LDStore.count_in": (
         ogquery.ld.LDStore.count_in,
