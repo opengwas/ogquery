@@ -381,6 +381,13 @@ class ByteGenome:
         The sidecar's recorded digest is never returned; `verify` compares the two."""
         return self._compute().sequence_digest
 
+    def data_sha256(self) -> str:
+        """The data file's SHA-256, in lower-case hex, computed from the bytes this handle
+        maps (read with `digest`, and cached with it). The sidecar's recorded value is never
+        returned; `verify` compares the two, so after `verify` a caller records this one,
+        never a second read of the sidecar file."""
+        return self._compute().data_sha256
+
     def verify(self) -> None:
         """Compare what the bytes give with what the sidecar records: each contig's
         SHA-256, the sequence digest and the data file's SHA-256. Raises

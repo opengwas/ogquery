@@ -49,11 +49,11 @@ import numpy as np
 import zarr
 from format_0_2 import _alids, _restamp
 
-from ogquery.alid_sidecar import AlidSidecar, encode_alids
+from ogquery.alid_sidecar import AlidSidecar, write_alid_sidecar
 from ogquery.cpra import trim_alleles
 from ogquery.cpra_sidecar import CPRA_SIDECAR_FILENAMES, SOURCE_CPRA_SIDECAR_FILENAMES
 from ogquery.npy_sidecar import release_maps
-from ogquery.source_alid_sidecar import SourceAlidSidecar, encode_source_alids
+from ogquery.source_alid_sidecar import SourceAlidSidecar, write_source_alid_sidecar
 
 #: A sequence digest as the manifest records one: 64 lower-case hex characters.
 DIGEST = "263979d2475a76b5396c58dbeee0138d3548cf5011f53f2189662466c789e258"
@@ -191,18 +191,8 @@ def as_0_4(
         assert trim_alleles(int(pos), ref, alt) == (int(pos), ref, alt), f"{cpra} is not normal"
     renamed = dict(zip(alids, cpras, strict=True))
     values = [None if s is None else renamed.get(s, s) for s in sources]
-    encoded = encode_alids(cpras)
-    for name, array in zip(
-        CPRA_SIDECAR_FILENAMES,
-        (encoded.utf8, encoded.offsets, encoded.keys, encoded.order),
-        strict=True,
-    ):
-        np.save(release / name, array)
-    source = encode_source_alids(values, cpras)
-    for name, array in zip(
-        SOURCE_CPRA_SIDECAR_FILENAMES, (source.state, source.utf8, source.offsets), strict=True
-    ):
-        np.save(release / name, array)
+    write_alid_sidecar(release, cpras, filenames=CPRA_SIDECAR_FILENAMES)
+    write_source_alid_sidecar(release, values, cpras, filenames=SOURCE_CPRA_SIDECAR_FILENAMES)
     for name in (*AlidSidecar.FILENAMES, *SourceAlidSidecar.FILENAMES):
         (release / name).unlink()
     for name in ("variant_rsid_bytes.npy", "variant_rsid_rows.npy"):

@@ -209,6 +209,16 @@ def test_the_digest_is_never_the_recorded_one(tmp_path: Path) -> None:
             genome.verify()
 
 
+def test_the_data_sha256_is_computed_from_the_bytes_never_recorded(tmp_path: Path) -> None:
+    path = _write(tmp_path / "g.bytes", [("1", ["GATCAAAA"]), ("MT", ["ACGT"])])
+    whole = hashlib.sha256(path.read_bytes()).hexdigest()
+    _edit_sidecar(path, lambda s: s.update(data_sha256="f" * 64))
+    with ByteGenome.open(path) as genome:
+        assert genome.data_sha256() == whole
+        with pytest.raises(ByteGenomeMismatch, match="data file"):
+            genome.verify()
+
+
 def test_verify_catches_one_flipped_byte(tmp_path: Path) -> None:
     path = _write(tmp_path / "g.bytes", [("1", ["GATCAAAA"]), ("MT", ["ACGT"])])
     data = bytearray(path.read_bytes())
