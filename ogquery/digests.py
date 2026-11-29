@@ -1150,15 +1150,21 @@ def array_differences(
     candidate: Mapping[str, Mapping[str, Any]],
     *,
     eaf_tolerance: float = 0.0,
+    eaf_logit_tolerance: float = 0.0,
 ) -> list[str]:
     """Where two `projected_arrays` disagree, as ``section/question/array``; none if equal.
 
     Every array is compared as the decoded numbers it holds: exactly, except `eaf`, which
     may differ by `eaf_tolerance` (ADR 0109 §5: the sum of both releases' steps), a finite,
-    non-negative number, or the comparison is refused. NaN at the same place is equal, and so
-    is the same infinity, anywhere; an infinity is never within a tolerance of a finite
-    value. A Rho answer is compared bitwise (§8b): a signed zero differs from its opposite.
-    A variant table is compared column by column, and its names apart from its numbers: a
+    non-negative number, or the comparison is refused. With `eaf_logit_tolerance` instead
+    (ADR 0109 §5 / D2: two releases agree on `eaf` within ``r_a/254 + r_b/254`` **in logit**),
+    `eaf` agrees where ``|logit(a) - logit(b)| <= eaf_logit_tolerance``, computed in float64,
+    for a pair strictly inside (0, 1); it is as finite and non-negative, and giving both
+    tolerances is refused. Under it 0 and 1 (infinite logit) agree only with the same value,
+    and a value outside [0, 1] never agrees, not even with itself: nothing is clipped.
+    NaN at the same place is equal, and so is the same infinity, anywhere; an infinity is
+    never within a tolerance of a finite value. A Rho answer is compared bitwise (§8b): a
+    signed zero differs from its opposite. A variant table is compared column by column, and its names apart from its numbers: a
     name that differs is reported as ``names/<section>/<question>/<column>`` and fails no
     number, so the proof can hold the name differences against the variants splice listed
     (§7). A refusal is compared by type and message. The sections and questions of the two
@@ -1173,6 +1179,17 @@ def array_differences(
             f"eaf_tolerance {eaf_tolerance!r} is not a finite, non-negative number: no "
             "comparison is made within it"
         )
+    logit_tolerance = float(eaf_logit_tolerance)
+    if not math.isfinite(logit_tolerance) or logit_tolerance < 0:
+        raise ValueError(
+            f"eaf_logit_tolerance {eaf_logit_tolerance!r} is not a finite, non-negative "
+            "number: no comparison is made within it"
+        )
+    if tolerance and logit_tolerance:
+        raise ValueError(
+            f"eaf_tolerance {eaf_tolerance!r} and eaf_logit_tolerance "
+            f"{eaf_logit_tolerance!r} are both non-zero: eaf is compared one way, not both"
+        )
     out: list[str] = []
     for section in sorted(set(reference) | set(candidate)):
         ours, theirs = reference.get(section, {}), candidate.get(section, {})
@@ -1183,14 +1200,18 @@ def array_differences(
             out += [
                 f"{section}/{name}/{field}"
                 for field in _array_fields_differing(
-                    ours[name], theirs[name], tolerance, bitwise=section == "rho"
+                    ours[name],
+                    theirs[name],
+                    tolerance,
+                    logit_tolerance,
+                    bitwise=section == "rho",
                 )
             ]
     return out
 
 
 def _array_fields_differing(
-    ours: Any, theirs: Any, eaf_tolerance: float, *, bitwise: bool
+    ours: Any, theirs: Any, eaf_tolerance: float, eaf_logit_tolerance: float, *, bitwise: bool
 ) -> list[str]:
     if isinstance(ours, Exception) or isinstance(theirs, Exception):
         same = (
@@ -1209,8 +1230,12 @@ def _array_fields_differing(
             out.append(field)
             continue
         a, b = np.asarray(ours[field]), np.asarray(theirs[field])
-        tolerance = eaf_tolerance if field == "eaf" else 0.0
-        agree = _bits_agree(a, b) if bitwise else _arrays_agree(a, b, tolerance)
+        if bitwise:
+            agree = _bits_agree(a, b)
+        elif field == "eaf" and eaf_logit_tolerance:
+            agree = _logit_agree(a, b, eaf_logit_tolerance)
+        else:
+            agree = _arrays_agree(a, b, eaf_tolerance if field == "eaf" else 0.0)
         if a.shape != b.shape or not agree:
             out.append(field)
     return out
@@ -1225,6 +1250,32 @@ def _bits_agree(a: np.ndarray, b: np.ndarray) -> bool:
         bits_a = np.ascontiguousarray(a).view(width)
         return bool(np.array_equal(bits_a, np.ascontiguousarray(b).view(width)))
     return bool(np.array_equal(a, b))
+
+
+def _logit_agree(a: np.ndarray, b: np.ndarray, tolerance: float) -> bool:
+    """Whether frequencies `a` and `b` agree within `tolerance` in logit (ADR 0109 §5 / D2).
+
+    NaN and infinities follow `_arrays_agree`; 0 and 1 agree only with the same value; a
+    finite value outside [0, 1] agrees with nothing."""
+    if a.shape != b.shape or a.dtype.kind != "f" or b.dtype.kind != "f":
+        return False
+    a, b = a.astype("float64"), b.astype("float64")
+    nan, infinite = np.isnan(a), np.isinf(a)
+    if not (np.array_equal(nan, np.isnan(b)) and np.array_equal(infinite, np.isinf(b))):
+        return False
+    if not np.array_equal(a[infinite], b[infinite]):
+        return False
+    finite = ~(nan | infinite)
+    a, b = a[finite], b[finite]
+    if np.any((a < 0) | (a > 1) | (b < 0) | (b > 1)):
+        return False
+    inside = (a > 0) & (a < 1) & (b > 0) & (b < 1)
+    if not np.array_equal(a[~inside], b[~inside]):
+        return False
+    x, y = a[inside], b[inside]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        gap = np.abs(np.log(x / (1 - x)) - np.log(y / (1 - y)))
+    return bool(np.all(gap <= tolerance))
 
 
 def _arrays_agree(a: np.ndarray, b: np.ndarray, tolerance: float) -> bool:
