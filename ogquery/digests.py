@@ -74,7 +74,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -133,6 +133,17 @@ ABSENT_RSIDS = ("rs0", "rs999999999")
 #: The `ABSENT_IDENTIFIERS` that are ALIDs: the absent identifiers a projected question set
 #: asks, since it asks by ALID alone (`questions`).
 ABSENT_ALIDS = tuple(i for i in ABSENT_IDENTIFIERS if not i.startswith("rs"))
+
+#: What a 0.4.0 release is asked in their place: `rs0` is refused there (spec §4.0), not
+#: absent, so the absent rsID is one no release names.
+_ABSENT_IDENTIFIERS_CPRA = ("1:1:A:C", "rs999999999")
+_ABSENT_RSIDS_CPRA = ("rs999999999",)
+
+
+def _is_cpra(variants: Mapping[int, Mapping[str, Any]]) -> bool:
+    """Whether `variants` (a `variants_table()`) are a 0.4.0 release's: they have a `cpra`."""
+    return any("cpra" in row for row in variants.values())
+
 
 #: The chromosomes a range probe looks for one the release lacks in, in their order.
 PROBED_CHROMOSOMES = (*(str(n) for n in range(1, 23)), "X", "Y", "MT")
@@ -272,7 +283,7 @@ def query_shapes(
     variants = q.variants_table() if variants is None else variants
     asked = reference_of(q, variants) if reference is None else reference
     ids = _held(q, asked.ids) if reference is not None else asked.ids
-    identifiers, absent = _posed(asked, reference)
+    identifiers, absent = _posed(asked, reference, _is_cpra(variants))
     shapes: dict[str, Callable[[], Any]] = {}
     for observed_only, flag in ((False, "all"), (True, "observed_only")):
         asking = _Asking(
@@ -382,7 +393,7 @@ def reference_of(q: Any, variants: dict[int, dict[str, Any]] | None = None) -> R
     narrowed = narrowed_range_question(records, len(analyses))
     return Reference(
         analyses={row["analysis_id"]: int(i) for i, row in analyses.items()},
-        variants={row["alid"]: int(i) for i, row in variants.items()},
+        variants={_variant_key(row): int(i) for i, row in variants.items()},
         ids=_spread(ordered, N_ANALYSES_ASKED),
         identifiers=_identifiers(_spread(records, N_VARIANTS_ASKED)),
         probed=probed_alids(variants),
@@ -417,7 +428,7 @@ class _Projector:
     ) -> None:
         self.reference = reference
         self.variants = _index_map(
-            {i: reference.variants.get(row["alid"], -1) for i, row in variants.items()}
+            {i: reference.variants.get(_variant_key(row), -1) for i, row in variants.items()}
         )
         self.analyses = _index_map(
             {i: reference.analyses.get(row["analysis_id"], -1) for i, row in analyses.items()}
@@ -538,20 +549,22 @@ def narrowed_range_question(
 
 
 def _identifiers(asked: list[dict[str, Any]]) -> list[str]:
-    """The asked variants' ALIDs, then the rsIDs of those that carry one."""
-    return [r["alid"] for r in asked] + [r["rsid"] for r in asked if r["rsid"]]
+    """The asked variants' ALIDs (CPRAs from 0.4.0), then the rsIDs of those that carry one."""
+    return [_variant_key(r) for r in asked] + [r["rsid"] for r in asked if r["rsid"]]
 
 
-def _posed(asked: Reference, reference: Reference | None) -> tuple[list[str], tuple[str, ...]]:
+def _posed(
+    asked: Reference, reference: Reference | None, cpra: bool = False
+) -> tuple[list[str], tuple[str, ...]]:
     """The variant identifiers the questions name, and the absent ones they add.
 
     A projected question set (`reference`) asks by ALID alone, never by rsID (ADR 0109
     §8b): a splice may rename a variant (§7), and a question posed by name would then ask
     about another row, or none, in one release than in the other. Names are compared on
     their own (`projected_arrays`, ``names``). Unprojected, every question is asked as it
-    always was."""
+    always was. A 0.4.0 release (`cpra`) is not asked `rs0`, which it refuses."""
     if reference is None:
-        return list(asked.identifiers), ABSENT_IDENTIFIERS
+        return list(asked.identifiers), _ABSENT_IDENTIFIERS_CPRA if cpra else ABSENT_IDENTIFIERS
     return [i for i in asked.identifiers if i in reference.variants], ABSENT_ALIDS
 
 
@@ -629,9 +642,15 @@ def _resolved(q: Any, result: Any) -> tuple[dict[str, str], dict[str, list[float
     return digests, {kind: [float(row[kind]) for row in rows] for kind in VALUES}
 
 
+def _variant_key(row: Mapping[str, Any]) -> str:
+    """The key a `variants_table()` row is asked by: its `cpra` on a 0.4.0 release, its `alid`
+    before (spec §21.5). The row's own columns say which, as they are the release's series'."""
+    return str(row["cpra"] if "cpra" in row else row["alid"])
+
+
 def probed_alids(variants: dict[int, dict[str, Any]]) -> list[str]:
     """The release's longest ALIDs, then the first at each of `PROBED_ALID_LENGTHS`."""
-    alids = [variants[key]["alid"] for key in sorted(variants)]
+    alids = [_variant_key(variants[key]) for key in sorted(variants)]
     by_length = sorted(range(len(alids)), key=lambda i: (-len(alids[i].encode()), i))
     chosen = [alids[i] for i in by_length[:N_LONGEST_PROBED]]
     for length in PROBED_ALID_LENGTHS:
@@ -798,14 +817,14 @@ def questions(
     never an empty answer."""
     asked = reference_of(q, variants) if reference is None else reference
     ids = asked.ids if reference is None else _held(q, asked.ids)
-    identifiers, absent = _posed(asked, reference)
+    identifiers, absent = _posed(asked, reference, _is_cpra(variants))
     yield from _shape_questions(q, variants, reference)
     yield from _probe_questions(q, asked.probed, ids)
     yield from _variant_read_questions(q, [*identifiers, *absent], asked.ranges)
     yield from _subset_questions(q, path, ids)
     if reference is None:
         # The misses ask by rsID, which a projected question set never does (`_posed`).
-        yield from _miss_questions(q, identifiers, ids)
+        yield from _miss_questions(q, identifiers, ids, _is_cpra(variants))
     yield from _range_probe_questions(q, asked.ranges)
     yield from _rho_questions(q, ids)
     for name, ask in refusal_questions(q, absent).items():
@@ -848,11 +867,14 @@ def _variant_read_questions(
         )
 
 
-def _miss_questions(q: Any, identifiers: list[str], ids: list[str]) -> Iterator[Question]:
+def _miss_questions(
+    q: Any, identifiers: list[str], ids: list[str], cpra: bool = False
+) -> Iterator[Question]:
     """Each absent rsID's PheWAS, and a lookup of the spread identifiers with them."""
-    for rsid in ABSENT_RSIDS:
+    absent = _ABSENT_RSIDS_CPRA if cpra else ABSENT_RSIDS
+    for rsid in absent:
         yield Question("misses", f"phewas/{rsid}", partial(q.phewas, rsid))
-    yield Question("misses", "lookup", partial(q.lookup, [*identifiers, *ABSENT_RSIDS], ids))
+    yield Question("misses", "lookup", partial(q.lookup, [*identifiers, *absent], ids))
 
 
 def _range_probe_questions(
@@ -1080,7 +1102,8 @@ def projected_arrays(
     - a count as a one-element array; a refusal as the exception itself, whose type and
       message are its answer.
 
-    **Names apart.** A variant's names, its `rsid` and `source_alid` (`NAME_COLUMNS`), are
+    **Names apart.** A variant's names, its `rsid` and `source_alid` (`source_cpra` from 0.4.0;
+    `_name_columns`), are
     not among a variant table's columns: they are under ``names``, keyed by
     ``<section>/<question>``, so a rename §7 permits fails no numeric comparison and the
     proof can hold each name difference against the list splice made. `release_digests` is
@@ -1108,6 +1131,13 @@ def projected_arrays(
 #: what `projected_arrays` puts apart from the numbers, under ``names``.
 NAME_COLUMNS = ("rsid", "source_alid")
 
+
+def _name_columns(fields: Collection[str]) -> tuple[str, ...]:
+    """`NAME_COLUMNS` of a variant table whose columns are `fields`: a 0.4.0 table (it has a
+    `cpra` column) names its source `source_cpra`, and any other table `source_alid`, so a
+    0.3 table gains no column."""
+    return ("rsid", "source_cpra") if "cpra" in fields else NAME_COLUMNS
+
 #: The `analyses.tsv` columns counted from the Clumps (ADR 0109 §4): a splice re-clumps, so a
 #: kept Analysis's may legitimately change, and §8b leaves them to validation's `clumps.*`
 #: rules. `array_differences` does not compare them.
@@ -1129,10 +1159,11 @@ def _put(
     fields = sorted({field for row in table.values() for field in row} - {key})
     columns: dict[str, np.ndarray] = {key: np.asarray(keys, dtype=np.int64)}
     names: dict[str, np.ndarray] = {}
-    for field in sorted({*fields, *(NAME_COLUMNS if named else ())}):
+    apart = _name_columns(fields) if named else ()
+    for field in sorted({*fields, *apart}):
         values = np.empty(len(keys), dtype=object)
         values[:] = [table[k].get(field) for k in keys]
-        (names if named and field in NAME_COLUMNS else columns)[field] = values
+        (names if field in apart else columns)[field] = values
     found[section][name] = columns
     if named:
         found["names"][f"{section}/{name}"] = names
@@ -1405,7 +1436,7 @@ def _readable(answer: Any) -> Any:
 
 def _readable_variants(variants: dict[int, dict[str, Any]], alids: list[str]) -> dict[str, Any]:
     """The Variant Table's first rows and the rows of the probed ALIDs `alids` that it holds."""
-    by_alid = {row["alid"]: key for key, row in variants.items()}
+    by_alid = {_variant_key(row): key for key, row in variants.items()}
     probed = {by_alid[alid]: variants[by_alid[alid]] for alid in alids if alid in by_alid}
     first = {key: variants[key] for key in sorted(variants)[:READABLE_ROWS]}
     return {
