@@ -83,6 +83,15 @@ reference) or `off_sequence` (an `N`, or a span leaving its contig). The same fi
 opengwasdb #518's alignment tool, which adds `lift_failed` for its own lift. Malformed input
 (an empty or non-ACGT allele, two alleles alike) is a caller's bug and raises instead.
 
+**Alignment**:
+`ogquery.align.align`: a user's table of variants (chromosome, position, `a1` the effect allele,
+`a2`, optionally a REF column) spelt as a Store spells them: its `cpra`, `ref`, `alt`,
+`effect_is_alt` (whether `a1` is ALT) and `status`, GRCh38, by `to_cpra` row for row. It adds to
+the **CPRA Status**' five `contig_not_primary` and `invalid_allele`, which `to_cpra` raises for
+as the caller's bug but a user's table is not. opengwasdb's `to-cpra` adds `lift_failed` for a
+GRCh37 table's lift.
+_Avoid_: harmonisation (it is not allele harmonising: nothing is complemented or guessed).
+
 **CPRA Normal Form**:
 The fact `ogquery.format.CpraNormalForm` states of a release: which alleles a key spells in which
 order (`alleles`), which allele a statistic is signed for (`signed_for`), how indels are spelt
