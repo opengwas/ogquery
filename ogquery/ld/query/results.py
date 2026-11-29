@@ -15,22 +15,23 @@ import numpy.typing as npt
 
 from ogquery.identity import chromosome_rank
 from ogquery.ld.format import answer_kinds
-from ogquery.ld.store.tables import Variants, check_columns, columns_of
+from ogquery.ld.store.tables import VariantRows, check_columns, columns_of
 
 
 @dataclass(frozen=True)
 class LDMatrix:
     """One signed-r matrix over `variants`, rows and columns in the same order (ld-store §8).
 
-    `r[i, j]` is the Stored r of variants i and j, signed to each one's A1, with 1 on the
-    diagonal. A pair the store does not hold is NaN, unless the caller passed `fill`, in
-    which case it is `fill`, recorded here. `absent` lists the requested ALIDs outside the
+    `r[i, j]` is the Stored r of variants i and j, signed for each one's A1 in a sorted store
+    and for its ALT in a CPRA store (ld-store §3), with 1 on the diagonal. A pair the store
+    does not hold is NaN, unless the caller passed `fill`, in which case it is `fill`, recorded
+    here. `absent` lists the requested ALIDs outside the
     Variant Set; they are not rows. `kinds()` says which answer each cell is, on a matrix
     made without a fill.
     """
 
     r: npt.NDArray[np.float64]
-    variants: Variants
+    variants: VariantRows
     absent: tuple[str, ...]
     t_far: float
     near_bp: int
@@ -69,8 +70,9 @@ class Proxies:
 
     A proxy is another Variant Set variant within the window with r̂² ≥ `r2_min`; a
     variant is never its own proxy. Rows are grouped by query in request order, then by
-    r² descending, distance ascending and proxy ALID. `r` is signed to each variant's A1;
-    `distance` is |position difference| in bp.
+    r² descending, distance ascending and proxy key. `r` is signed for each variant's ALT in a
+    CPRA store (format 0.3.0) and for its A1 in a sorted one (ld-store §3); `distance` is
+    |position difference| in bp.
     """
 
     query: npt.NDArray[np.str_]

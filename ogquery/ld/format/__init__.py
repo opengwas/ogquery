@@ -13,6 +13,16 @@ computes -- stays in opengwasdb, which imports this (ogquery#2; ADR 0002).
 
 from ogquery.ld.format.encoding import Codes, REncoding
 from ogquery.ld.format.geometry import near_row_lengths
+from ogquery.ld.format.identity import (
+    CPRA_COLUMNS,
+    LD_CPRA_SINCE,
+    SORTED_COLUMNS,
+    SORTED_FORM,
+    KeyColumns,
+    key_columns,
+    require_ld_joinable,
+    stored_form,
+)
 from ogquery.ld.format.provenance import (
     FORMAT_VERSION,
     PARTNER_ROWS_SINCE,
@@ -50,6 +60,14 @@ from ogquery.ld.format.semantics import (
 )
 
 __all__ = [
+    "CPRA_COLUMNS",
+    "LD_CPRA_SINCE",
+    "SORTED_COLUMNS",
+    "SORTED_FORM",
+    "KeyColumns",
+    "key_columns",
+    "require_ld_joinable",
+    "stored_form",
     "FORMAT_VERSION",
     "PARTNER_ROWS_SINCE",
     "READABLE_FORMATS",
