@@ -298,7 +298,7 @@ def _edit_sidecar(path: Path, edit: object) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
-@pytest.mark.parametrize("umask", [0o022, 0o002, 0o077, 0o027])
+@pytest.mark.parametrize("umask", [0o022, 0o002, 0o077, 0o027, 0o677, 0o777])
 def test_the_files_follow_the_umask_as_a_normal_file_creation_does(
     tmp_path: Path, umask: int
 ) -> None:

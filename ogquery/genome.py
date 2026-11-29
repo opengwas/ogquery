@@ -36,7 +36,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Final, Self
+from typing import Any, BinaryIO, Final, Self
 
 import numpy as np
 import numpy.typing as npt
@@ -135,9 +135,10 @@ def write_byte_genome(
     provenance = dict(provenance)
     temporaries: list[Path] = []
     try:
-        data_tmp = _temporary(path)
+        data_tmp, data_stream = _temporary(path, "wb")
         temporaries.append(data_tmp)
-        written = _write_contigs(data_tmp, contigs)
+        with data_stream:
+            written = _write_contigs(data_stream, contigs)
         document = {
             "format": FORMAT_NAME,
             "format_version": FORMAT_VERSION,
@@ -153,9 +154,9 @@ def write_byte_genome(
             "provenance": provenance,
         }
         text = json.dumps(document, indent=2, allow_nan=False) + "\n"
-        sidecar_tmp = _temporary(sidecar)
+        sidecar_tmp, stream = _temporary(sidecar, "w", encoding="utf-8", newline="\n")
         temporaries.append(sidecar_tmp)
-        with sidecar_tmp.open("w", encoding="utf-8", newline="\n") as stream:
+        with stream:
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
@@ -188,43 +189,46 @@ def _publish(temporary: Path, final: Path) -> None:
     temporary.unlink()
 
 
-def _temporary(path: Path) -> Path:
-    """A new, empty file beside ``path`` under a name nobody else holds, whose mode follows the
-    umask as a plain file creation's does: `tempfile.mkstemp` makes its files 0600, which would
-    make a genome built to be shared unreadable to whoever it is shared with. Created by
-    `O_EXCL`, so a name taken is never reused."""
+def _temporary(path: Path, mode: str, **options: Any) -> tuple[Path, Any]:
+    """A new file beside ``path`` under a name nobody else holds, opened for writing, and the
+    open stream: its mode follows the umask as a plain file creation's does (`tempfile.mkstemp`
+    makes its files 0600, which would leave a genome built to be shared unreadable to whoever it
+    is shared with). One `O_EXCL` creation, written through that descriptor, never reopened by
+    name: a umask that strips the owner's write bit (677, 777) leaves a file this descriptor can
+    still write, as a normal creation's does, and a name taken is never reused."""
     while True:
         name = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
         try:
-            os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+            descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
         except FileExistsError:
             continue
-        return name
+        return name, os.fdopen(descriptor, mode, **options)
 
 
-def _write_contigs(target: Path, contigs: Iterable[tuple[str, Iterable[str | bytes]]]) -> _Written:
+def _write_contigs(
+    stream: BinaryIO, contigs: Iterable[tuple[str, Iterable[str | bytes]]]
+) -> _Written:
     written: list[_Contig] = []
     whole = hashlib.sha256()
     offset = 0
-    with target.open("wb") as stream:
-        for label, chunks in contigs:
-            _require_next_label(label, written)
-            contig = hashlib.sha256()
-            length = 0
-            for chunk in chunks:
-                bases = _bases_of(label, chunk)
-                stream.write(bases)
-                contig.update(bases)
-                whole.update(bases)
-                length += len(bases)
-            if not length:
-                raise RefusedContig(f"contig {label} is empty: a byte genome holds no empty contig")
-            written.append(_Contig(label, offset, length, contig.hexdigest()))
-            offset += length
-        if not written:
-            raise RefusedContig("no contig was given: a byte genome holds at least one")
-        stream.flush()
-        os.fsync(stream.fileno())
+    for label, chunks in contigs:
+        _require_next_label(label, written)
+        contig = hashlib.sha256()
+        length = 0
+        for chunk in chunks:
+            bases = _bases_of(label, chunk)
+            stream.write(bases)
+            contig.update(bases)
+            whole.update(bases)
+            length += len(bases)
+        if not length:
+            raise RefusedContig(f"contig {label} is empty: a byte genome holds no empty contig")
+        written.append(_Contig(label, offset, length, contig.hexdigest()))
+        offset += length
+    if not written:
+        raise RefusedContig("no contig was given: a byte genome holds at least one")
+    stream.flush()
+    os.fsync(stream.fileno())
     return _Written(tuple(written), whole.hexdigest())
 
 
