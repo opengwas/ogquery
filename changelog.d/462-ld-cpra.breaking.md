@@ -11,3 +11,11 @@ have `keys`. New: `ogquery.ld.format.identity` (`stored_form`, `key_columns`,
 form (`format.record_opened`). A CPRA store refuses an untrimmed CPRA on a miss
 (`NotNormalCpra`). `Ploidy` gains `conversions` (NotRequired), and the provenance types are
 evaluated at run time, so their NotRequired keys are seen.
+
+Review round 1: the companion's names come from the store's version, passed down every
+companion read (`layout.index_names`, `alid_companion(root, names)`,
+`alid_mmap_sources(path, names)`), never from which directories exist. An LD Store's
+`cpra_normal_form` goes through the one entry parser, `ogquery.format.parse_cpra_normal_form`.
+Every LD Store and Genotype Store records its form at open, sorted ones too. `LDStore.matrix`,
+`proxies` and `clump` take an optional `release` and run the join guard first. `Proxies` and
+`LDMatrix` document r for ALT in a CPRA store.

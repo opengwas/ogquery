@@ -26,9 +26,9 @@ from ogquery.format import (
     CPRA_NORMAL_FORM_VALUES,
     CpraNormalForm,
     CpraNormalFormMismatch,
-    CpraSequence,
+    UnsupportedCpraNormalForm,
+    parse_cpra_normal_form,
 )
-from ogquery.genome import SHA256_HEX
 from ogquery.ld.format.semantics import InputError
 
 #: The LD Store format that keys variants by CPRA and signs r for ALT (ld-store §13).
@@ -106,30 +106,20 @@ def form_of_root(attrs: Mapping[str, Any], location: str) -> CpraNormalForm:
 
 
 def _declared(entry: object, assembly: object, version: object, location: str) -> CpraNormalForm:
-    where = f"{location}: {CPRA_NORMAL_FORM_KEY} of a store of format {version!r}"
-    expected = dict(CPRA_NORMAL_FORM_VALUES)
-    if not isinstance(entry, dict) or set(entry) != {*expected, "sequence"}:
+    """A CPRA store's recorded form, through the one entry parser a Store Release's goes through
+    (`ogquery.format.parse_cpra_normal_form`), refused as the reader's `InputError`."""
+    if entry is _ABSENT:
         raise InputError(
-            f"{where} must be an object of exactly {sorted([*expected, 'sequence'])} "
-            f"(ld-store §7); it is {'absent' if entry is _ABSENT else repr(entry)}"
+            f"{location}: a store of format {version!r} must record {CPRA_NORMAL_FORM_KEY} "
+            "(ld-store §7), and this one does not: it must be an object of exactly "
+            f"{sorted([*CPRA_NORMAL_FORM_VALUES, 'sequence'])}"
         )
-    for key, value in expected.items():
-        if entry[key] != value:
-            raise InputError(f"{where}: {key} must be {value!r}, not {entry[key]!r}")
-    sequence = entry["sequence"]
-    if not isinstance(sequence, dict) or set(sequence) != {"assembly", "digest"}:
-        raise InputError(f"{where}: sequence must be {{assembly, digest}}, not {sequence!r}")
-    if sequence["assembly"] != CPRA_ASSEMBLY or assembly != CPRA_ASSEMBLY:
-        raise InputError(
-            f"{where}: a CPRA store is on {CPRA_ASSEMBLY}, and this one's sequence is on "
-            f"{sequence['assembly']!r} with reference_assembly {assembly!r}"
+    try:
+        return parse_cpra_normal_form(
+            entry, reference_assembly=assembly, what=f"a store of format {version!r}"
         )
-    digest = sequence["digest"]
-    if not isinstance(digest, str) or not SHA256_HEX.fullmatch(digest):
-        raise InputError(f"{where}: sequence.digest must be 64 lower-case hex, not {digest!r}")
-    return CpraNormalForm(
-        entry["alleles"], entry["signed_for"], entry["indels"], CpraSequence(CPRA_ASSEMBLY, digest)
-    )
+    except UnsupportedCpraNormalForm as refused:
+        raise InputError(f"{location}: {refused}") from refused
 
 
 def cpra_entry(digest: str) -> dict[str, Any]:
@@ -168,14 +158,16 @@ def key_columns(form: CpraNormalForm) -> KeyColumns:
     raise ValueError(f"no LD store holds keys of the form {form.describe()}")
 
 
-class _HasForm(Protocol):
+class FormHolder(Protocol):
+    """Anything whose keys have a form: a `StoreRelease`, an `LDStore`, or a stand-in."""
+
     @property
     def cpra_normal_form(self) -> CpraNormalForm: ...
     @property
     def release_id(self) -> str: ...
 
 
-def require_ld_joinable(release: _HasForm, store: _HasForm) -> None:
+def require_ld_joinable(release: FormHolder, store: FormHolder) -> None:
     """Raise `CpraNormalFormMismatch` unless `release`'s variants may be looked up in `store`.
 
     They may when the two forms are equal: a 0.4.0 Store Release in a CPRA store on the same
@@ -201,6 +193,7 @@ def require_ld_joinable(release: _HasForm, store: _HasForm) -> None:
 __all__ = [
     "CPRA_COLUMNS",
     "CPRA_NORMAL_FORM_KEY",
+    "FormHolder",
     "GENOTYPE_CPRA_SINCE",
     "LD_CPRA_SINCE",
     "SORTED_COLUMNS",

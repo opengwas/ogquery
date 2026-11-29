@@ -27,15 +27,16 @@ import ogquery.ld
 from ogquery.ld.store import layout
 
 
-def with_companion(store: Path) -> Path:
-    """Publish a companion of `store`'s ALID index, as a Linux derivation publishes one."""
+def with_companion(store: Path, names: layout.IndexNames = layout.SORTED_INDEX) -> Path:
+    """Publish a companion of `store`'s key index, as a Linux derivation publishes one, under
+    the names of the store's version (`names`: a sorted store's by default)."""
     root = zarr.open_group(str(store), mode="r")
-    keys = np.asarray(root[layout.ALID_INDEX_ALID][:], dtype=np.uint8)
-    rows = np.asarray(root[layout.ALID_INDEX_ROW][:]).astype(layout.ALID_MMAP_ROW_DTYPE)
+    keys = np.asarray(root[names.key][:], dtype=np.uint8)
+    rows = np.asarray(root[names.row][:]).astype(layout.ALID_MMAP_ROW_DTYPE)
     count = len(rows)
     assert len(keys) == count * layout.ALID_INDEX_WIDTH
-    sources = layout.alid_mmap_sources(store)
-    partial = store / layout.ALID_MMAP / "partial"
+    sources = layout.alid_mmap_sources(store, names)
+    partial = store / names.mmap / "partial"
     partial.mkdir(parents=True)
     (partial / layout.ALID_MMAP_KEYS).write_bytes(keys.tobytes())
     (partial / layout.ALID_MMAP_ROWS).write_bytes(rows.tobytes())
@@ -45,9 +46,9 @@ def with_companion(store: Path) -> Path:
     raw = layout.json_bytes(layout.alid_mmap_manifest(count, sources, payloads))
     (partial / layout.ALID_MMAP_MANIFEST).write_bytes(raw)
     pointer = layout.alid_mmap_pointer(raw)
-    partial.rename(store / layout.ALID_MMAP / layout.alid_mmap_generation(pointer))
+    partial.rename(store / names.mmap / layout.alid_mmap_generation(pointer))
     document = json.loads((store / "zarr.json").read_bytes())
-    document["attributes"][layout.ALID_MMAP_ATTR] = pointer
+    document["attributes"][names.mmap_attr] = pointer
     (store / "zarr.json").write_bytes(layout.json_bytes(document))
     return store
 

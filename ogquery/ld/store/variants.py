@@ -220,7 +220,7 @@ class VariantTable:
         # Genotype Store 0.2.0 (ld-store §2, §13). It names the columns read below.
         self._form = form_of_root(root.attrs, opened.location)
         self._keys = key_columns(self._form)
-        self._index_names = layout.CPRA_INDEX if self._form != SORTED_FORM else layout.SORTED_INDEX
+        self._index_names = layout.index_names(self._form != SORTED_FORM)
         listed = chromosomes_listed(_group(root, "variants").attrs["chromosomes"])
         self._ranges = {name: (start, stop) for name, start, stop in listed}
         self._names = list(self._ranges)
@@ -379,7 +379,7 @@ class VariantTable:
                 raise self._alid_refusal("reader has been released")
             if not self._alid_checked:
                 try:
-                    companion = layout.alid_companion(self._opened.root)
+                    companion = layout.alid_companion(self._opened.root, self._index_names)
                     self._alid_mmap = None if companion is None else _MappedAlids(companion)
                 except Exception as failed:
                     # Keep text, not a traceback retaining the half-built table/mappings.

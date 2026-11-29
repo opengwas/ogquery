@@ -208,7 +208,7 @@ def test_a_cpra_store_without_its_form_is_refused_at_open(tmp_path: Path) -> Non
 
 def test_a_cpra_store_with_another_vocabulary_is_refused_at_open(tmp_path: Path) -> None:
     form = {**cpra_entry(DIGEST), "signed_for": "a1"}
-    with pytest.raises(InputError, match="signed_for must be 'alt'"):
+    with pytest.raises(InputError, match="signed_for of a store of format '0.3.0' must be 'alt'"):
         ogquery.ld.open(cpra_store(tmp_path / "store", form=form))
 
 
@@ -259,10 +259,64 @@ def test_opening_a_cpra_store_beside_a_sorted_form_warns(built: Path) -> None:
         warnings.simplefilter("always")
         ogquery.ld.open(built)
     assert any(issubclass(w.category, MixedCpraNormalForms) for w in caught)
-    # A sorted store beside a 0.3 release is a translated join, not a mix: it is not recorded.
-    _forget_opened_forms()
-    record_opened(RELEASE_0_3.cpra_normal_form, "r3")
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        ogquery.ld.open(TEST_STORE)
-    assert not any(issubclass(w.category, MixedCpraNormalForms) for w in caught)
+    # A sorted store is recorded too: a 0.4.0 release opened beside one warns (ADR 0108 §9,
+    # item 3), and so does a 0.3 release, whose forms differ though the two join by translation.
+    for release in (RELEASE_0_4, RELEASE_0_3):
+        _forget_opened_forms()
+        record_opened(release.cpra_normal_form, release.release_id)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            ogquery.ld.open(TEST_STORE)
+        assert any(issubclass(w.category, MixedCpraNormalForms) for w in caught), release
+
+
+# -- the companion is found by the store's version, never by its directories (ADR 0111 §2) ------
+
+
+def test_an_extra_cpra_directory_does_not_redirect_a_sorted_store_s_companion(
+    tmp_path: Path,
+) -> None:
+    from test_alid_companion import with_companion
+
+    store = with_companion(copy_store(tmp_path / "store"))
+    (store / "variants" / "cpra").mkdir()
+    reader = StoreReader.open(store)
+    try:
+        assert reader._variant_table._mapped_alids() is not None, "the sorted companion is used"
+    finally:
+        reader.close()
+
+
+def test_a_cpra_store_s_companion_is_found_under_its_cpra_names(
+    built: Path, tmp_path: Path
+) -> None:
+    from test_alid_companion import with_companion
+
+    store = with_companion(shutil.copytree(built, tmp_path / "store"), layout.CPRA_INDEX)
+    assert (store / "variants" / "cpra_mmap").is_dir()
+    reader = StoreReader.open(store)
+    try:
+        mapped = reader._variant_table._mapped_alids()
+        assert mapped is not None
+        variants = reader.variants(np.arange(40, dtype=np.int64))
+        assert isinstance(variants, CpraVariants)
+        assert reader.rows_of(list(variants.cpra)).tolist() == list(range(40))
+    finally:
+        reader.close()
+
+
+def test_matrix_proxies_and_clump_run_the_join_guard_given_the_release(built: Path) -> None:
+    cpra, old = ogquery.ld.open(built), ogquery.ld.open(TEST_STORE)
+    variants = cpra.variants_in("22", 1, 60_000_000)
+    assert isinstance(variants, CpraVariants)
+    names = list(variants.cpra[:5])
+    assert len(cpra.proxies(names, r2=0.5, kb=1000, release=RELEASE_0_4).query) >= 0
+    cpra.matrix(names, release=RELEASE_0_4)
+    for call in (
+        lambda: cpra.proxies(names, release=RELEASE_0_3),
+        lambda: cpra.matrix(names, release=RELEASE_0_3),
+        lambda: cpra.clump(names, np.ones(5), r2=0.5, kb=1000, release=RELEASE_0_3),
+        lambda: old.proxies(names, release=RELEASE_0_4),
+    ):
+        with pytest.raises(CpraNormalFormMismatch):
+            call()

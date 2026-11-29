@@ -285,16 +285,12 @@ CPRA_INDEX: Final = IndexNames(
 _INDEX_KEYS: Final = frozenset((SORTED_INDEX.key, CPRA_INDEX.key))
 
 
-def index_names_of(root: zarr.Group) -> IndexNames:
-    """The names a store's index takes: a CPRA store's where its variant table has a `cpra`
-    column, else a sorted store's. The table's columns follow its version, which validation holds
-    them to (`envelope.arrays`)."""
-    return CPRA_INDEX if root.get("variants/cpra") is not None else SORTED_INDEX
-
-
-def index_names_at(path: Path) -> IndexNames:
-    """`index_names_of` for a local store at `path`, from its directories alone."""
-    return CPRA_INDEX if (path / "variants" / "cpra").is_dir() else SORTED_INDEX
+def index_names(cpra: bool) -> IndexNames:
+    """The names a store's index, count and companion take: `CPRA_INDEX` for a CPRA store,
+    `SORTED_INDEX` for a sorted one. The caller says which from the store's recorded version
+    (`ogquery.ld.format.identity`), never from which directories happen to exist (ADR 0111 §2),
+    and passes the names down every companion read and write."""
+    return CPRA_INDEX if cpra else SORTED_INDEX
 
 
 def local_path(root: zarr.Group) -> Path | None:
@@ -322,13 +318,12 @@ def file_sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def alid_mmap_sources(path: Path) -> dict[str, str]:
+def alid_mmap_sources(path: Path, names: IndexNames) -> dict[str, str]:
     """Pin canonical content, not just metadata: a foreign companion must refuse (ADR 0098).
 
     Each pin is keyed by its file's path relative to the Store, spelt as a POSIX path, as a
     manifest derived on Linux spells it: compared as the platform's own string, every pin of a
     valid companion differed on Windows (ogquery#2)."""
-    names = index_names_at(path)
     root = json.loads((path / "zarr.json").read_bytes())
     root["attributes"].pop(names.mmap_attr, None)
     sources = {"zarr.json": hashlib.sha256(json_bytes(root)).hexdigest()}
@@ -408,7 +403,7 @@ class AlidCompanion:
     identity: tuple[tuple[str, tuple[int, ...]], ...]
 
 
-def alid_companion(root: zarr.Group) -> AlidCompanion | None:
+def alid_companion(root: zarr.Group, names: IndexNames) -> AlidCompanion | None:
     """Check source content pins and payload hashes before trusting any mapped byte.
 
     Absence and HTTP retain ADR 0096. A present pointer is a commitment: never silently fall
@@ -416,7 +411,6 @@ def alid_companion(root: zarr.Group) -> AlidCompanion | None:
     and by validation, not here; a consistently re-hashed forgery is outside reader detection.
     """
     path = local_path(root)
-    names = index_names_of(root)
     pointer = root.attrs.get(names.mmap_attr)
     if path is None or names.mmap_attr not in root.attrs:
         return None
@@ -426,7 +420,7 @@ def alid_companion(root: zarr.Group) -> AlidCompanion | None:
         raise alid_mmap_error(path / "zarr.json", f"generation {pointer!r}: {error}") from error
     manifest_path = path / names.mmap / generation / ALID_MMAP_MANIFEST
     try:
-        return _alid_companion(path, pointer)
+        return _alid_companion(path, pointer, names)
     except (OSError, ValueError, TypeError, KeyError) as error:
         raise alid_mmap_error(manifest_path, error) from error
 
@@ -448,11 +442,13 @@ def _companion_document(raw: bytes, pointer: Any) -> dict[str, Any]:
     return manifest
 
 
-def _companion_manifest(path: Path, pointer: Any) -> tuple[Path, dict[str, Any], int]:
-    directory = path / index_names_at(path).mmap / alid_mmap_generation(pointer)
+def _companion_manifest(
+    path: Path, pointer: Any, names: IndexNames
+) -> tuple[Path, dict[str, Any], int]:
+    directory = path / names.mmap / alid_mmap_generation(pointer)
     manifest = _companion_document((directory / ALID_MMAP_MANIFEST).read_bytes(), pointer)
     count = manifest["count"]
-    changed = alid_mmap_source_change(manifest["sources"], alid_mmap_sources(path))
+    changed = alid_mmap_source_change(manifest["sources"], alid_mmap_sources(path, names))
     if changed is not None:
         raise ValueError(f"canonical source {path / changed}: content pin differs")
     expected = alid_mmap_manifest(count, manifest["sources"], manifest["payloads"])
@@ -461,10 +457,10 @@ def _companion_manifest(path: Path, pointer: Any) -> tuple[Path, dict[str, Any],
     return directory, manifest, count
 
 
-def _alid_companion(path: Path, pointer: Any) -> AlidCompanion:
-    directory, manifest, count = _companion_manifest(path, pointer)
+def _alid_companion(path: Path, pointer: Any, names: IndexNames) -> AlidCompanion:
+    directory, manifest, count = _companion_manifest(path, pointer, names)
     identities = []
-    for descriptor in index_names_at(path).payloads:
+    for descriptor in names.payloads:
         payload = directory / descriptor.name
         # The identity is the opened file's, as `_MappedAlids` compares it when it maps the file:
         # a path's stat and a descriptor's can disagree, as on Windows with Python 3.14, which

@@ -70,8 +70,9 @@ class Proxies:
 
     A proxy is another Variant Set variant within the window with r̂² ≥ `r2_min`; a
     variant is never its own proxy. Rows are grouped by query in request order, then by
-    r² descending, distance ascending and proxy ALID. `r` is signed to each variant's A1;
-    `distance` is |position difference| in bp.
+    r² descending, distance ascending and proxy key. `r` is signed for each variant's ALT in a
+    CPRA store (format 0.3.0) and for its A1 in a sorted one (ld-store §3); `distance` is
+    |position difference| in bp.
     """
 
     query: npt.NDArray[np.str_]
