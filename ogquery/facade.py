@@ -89,7 +89,7 @@ from ogquery.associations import (
     DenseGridReader,
     SubsetReader,
 )
-from ogquery.cpra_query import VariantMiss, VariantMissWarning
+from ogquery.cpra_query import RsidAliasWarning, VariantMissWarning
 from ogquery.csr import RaggedCSRReader
 from ogquery.enums import CompletionState, PrimaryStorageLayout
 from ogquery.format import carries_variant_aliases
@@ -106,6 +106,7 @@ from ogquery.release import StoreRelease
 from ogquery.resolve import resolve_rows
 from ogquery.rho import DenseRhoReader, OverflowOnlyAnalysisError
 from ogquery.top_hits import TierRows, TopHitTier, TopHitTiers
+from ogquery.variant_axis import IdentifierResolution
 
 log = logging.getLogger(__name__)
 
@@ -423,13 +424,14 @@ class _StoreQueryBase:
         """Return all variants keyed by variant_index."""
         return _variants_table(self._variant_axis)
 
-    def _phewas_target(self, identifier: str) -> tuple[int | None, tuple[VariantMiss, ...]]:
+    def _phewas_target(self, identifier: str) -> tuple[int | None, IdentifierResolution]:
         """The one row `identifier` names (the lowest, where an rsID names several, as
         `VariantAxis.index_of` chooses), and the diagnostics of a miss that is never bare
-        (spec §4.0): resolved as `lookup` resolves, so no query drops them."""
+        (spec §4.0), and of a merged rsid's translation: resolved as `lookup` resolves, so no query
+        drops them."""
         resolved = self._variant_axis.resolve_identifiers([identifier])
         found = resolved.indices
-        return (int(found.min()) if len(found) else None), resolved.misses
+        return (int(found.min()) if len(found) else None), resolved
 
     def variant_count(self) -> int:
         """The number of variants in the release (the Variant Axis's length)."""
@@ -447,6 +449,9 @@ class _StoreQueryBase:
         for miss in resolved.misses:
             log.warning("%s", VariantMissWarning(miss))
             warnings.warn(VariantMissWarning(miss), stacklevel=2)
+        for alias in resolved.aliases:
+            log.warning("%s", RsidAliasWarning(alias))
+            warnings.warn(RsidAliasWarning(alias), stacklevel=2)
         return rows
 
     def variants_in_range(self, chromosome: str, start: int, end: int) -> dict[int, dict[str, Any]]:
@@ -595,10 +600,13 @@ class StoreQuery(_StoreQueryBase):
     @_stamped
     def phewas(self, identifier: str, *, observed_only: bool = False) -> Associations:
         """Return one variant across all analyses."""
-        index, misses = self._phewas_target(identifier)
+        index, resolved = self._phewas_target(identifier)
         if index is None:
-            return replace(Associations.empty(), misses=misses)
-        return replace(self._phewas_at(index, observed_only=observed_only), misses=misses)
+            return replace(
+                Associations.empty(), misses=resolved.misses, aliases=resolved.aliases
+            )
+        read = self._phewas_at(index, observed_only=observed_only)
+        return replace(read, misses=resolved.misses, aliases=resolved.aliases)
 
     def _phewas_at(self, variant_index: int, *, observed_only: bool = False) -> Associations:
         """`phewas` for a variant already named by Store-local Variant Index.
@@ -640,7 +648,7 @@ class StoreQuery(_StoreQueryBase):
         # per-identifier variants.tsv.gz open (issue #3).
         resolved = self._variant_axis.resolve_identifiers(identifiers)
         found = self._lookup_at(resolved.indices, analysis_ids, observed_only=observed_only)
-        return replace(found, misses=resolved.misses)
+        return replace(found, misses=resolved.misses, aliases=resolved.aliases)
 
     def _lookup_at(
         self, rows: np.ndarray, analysis_ids: list[str], *, observed_only: bool = False
@@ -857,13 +865,13 @@ class RaggedStoreQuery(_StoreQueryBase):
     @_stamped
     def phewas(self, identifier: str, *, observed_only: bool = False) -> Associations:
         """All analyses that have an association for a given variant identifier."""
-        index, misses = self._phewas_target(identifier)
+        index, resolved = self._phewas_target(identifier)
         if index is None:
-            return replace(self._empty(), misses=misses)
+            return replace(self._empty(), misses=resolved.misses, aliases=resolved.aliases)
         read = self._reader.read(
             Cells.variants([index]), observed_only=observed_only, expect_spaces=self._reader.spaces
         )
-        return replace(read, misses=misses)
+        return replace(read, misses=resolved.misses, aliases=resolved.aliases)
 
     @_stamped
     def top_hits(
@@ -913,14 +921,14 @@ class RaggedStoreQuery(_StoreQueryBase):
         analyses = [self._analysis_index(aid) for aid in analysis_ids]
         resolved = self._variant_axis.resolve_identifiers(identifiers)
         if not len(resolved.indices):
-            return replace(self._empty(), misses=resolved.misses)
+            return replace(self._empty(), misses=resolved.misses, aliases=resolved.aliases)
         wanted = np.array(sorted({int(i) for i in resolved.indices}), dtype=np.int32)
         read = self._reader.read(
             Cells.cross(wanted, analyses),
             observed_only=observed_only,
             expect_spaces=self._reader.spaces,
         )
-        return replace(read, misses=resolved.misses)
+        return replace(read, misses=resolved.misses, aliases=resolved.aliases)
 
 
 class HybridStoreQuery(_StoreQueryBase):
@@ -1078,17 +1086,19 @@ class HybridStoreQuery(_StoreQueryBase):
 
     @_stamped
     def phewas(self, identifier: str, *, observed_only: bool = False) -> Associations:
-        index, misses = self._phewas_target(identifier)
+        index, resolved = self._phewas_target(identifier)
         if index is None:
-            return replace(Associations.empty(), misses=misses)
+            return replace(
+                Associations.empty(), misses=resolved.misses, aliases=resolved.aliases
+            )
         on_panel, rows = self._panel_split(np.array([index], dtype=np.int64))
         if on_panel[0]:
             dense = self._remap_dense(
                 self._dense._phewas_at(int(rows[0]), observed_only=observed_only)
             )
-            return replace(dense, misses=misses)
+            return replace(dense, misses=resolved.misses, aliases=resolved.aliases)
         overflow = self._overflow_read(Cells.variants([index]), observed_only=observed_only)
-        return replace(overflow, misses=misses)
+        return replace(overflow, misses=resolved.misses, aliases=resolved.aliases)
 
     @_stamped
     def range_phewas(
@@ -1123,7 +1133,7 @@ class HybridStoreQuery(_StoreQueryBase):
         )
         off_panel = [int(i) for i in shared[~on_panel]]
         if not off_panel:
-            return replace(dense, misses=resolved.misses)
+            return replace(dense, misses=resolved.misses, aliases=resolved.aliases)
         # Each requested Analysis's sorted segment is binary-searched for the
         # wanted variants, in ascending Analysis order (#252).
         overflow = self._overflow_read(
@@ -1132,6 +1142,7 @@ class HybridStoreQuery(_StoreQueryBase):
         return replace(
             _analysis_major(Associations.concat([dense, overflow]), requested),
             misses=resolved.misses,
+            aliases=resolved.aliases,
         )
 
     @_stamped

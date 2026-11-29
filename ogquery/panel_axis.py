@@ -35,6 +35,7 @@ import numpy as np
 
 from ogquery.alid import ParsedAlid
 from ogquery.alid_index import ABSENT, AlidIndex
+from ogquery.cpra_query import RsidAlias
 from ogquery.format import CpraNormalForm
 from ogquery.guard import PANEL, IndexSpace, SpaceBound, require_space
 from ogquery.hybrid import DenseComponentSharesAxis, panel_rows
@@ -194,6 +195,13 @@ class PanelVariantAxis:
         (`VariantAxis.indices_by_identifiers`), those off the panel left out."""
         return self._to_panel(self._shared.indices_by_identifiers(identifiers))
 
+    def _rsids_on_panel(self, names: list[str]) -> tuple[list[int], list[RsidAlias]]:
+        """The shared axis's rsid rows (`VariantAxis._rsid_resolution`) in panel rows, those off
+        the panel left out; the translations are the shared axis's, whether or not their rows
+        are on the panel."""
+        rows, aliases = self._shared._rsid_resolution(names)
+        return self._to_panel(np.array(rows, dtype=np.int64)).tolist(), aliases
+
     def resolve_identifiers(self, identifiers: Sequence[str]) -> IdentifierResolution:
         """`VariantAxis.resolve_identifiers` in panel rows: the shared axis resolves, the
         rows off the panel are left out, and the misses are the shared axis's."""
@@ -206,12 +214,10 @@ class PanelVariantAxis:
                 release_id=self.index_space.identity.release_id,
                 form=self.cpra_normal_form,
                 space=self.index_space,
-                aliases=lambda names: self._to_panel(
-                    np.array(self._shared._indices_of_aliases(names), dtype=np.int64)
-                ).tolist(),
+                rsids=self._rsids_on_panel,
             )
         found = self._shared.resolve_identifiers(identifiers)
-        return IdentifierResolution(self._to_panel(found.indices), found.misses)
+        return IdentifierResolution(self._to_panel(found.indices), found.misses, found.aliases)
 
     @property
     def keys_are_cpra(self) -> bool:

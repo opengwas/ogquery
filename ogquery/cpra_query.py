@@ -12,7 +12,9 @@ The query rules of spec §4.0, which `VariantAxis` applies to a release of the 0
   release spells indels in (`indel_absent`).
 
 A `VariantMiss` rides `Associations.misses` and is issued by `variants()` as a
-`VariantMissWarning`.
+`VariantMissWarning`. An rsid dbSNP has merged finds its variant through the alias index, and
+the translation is reported the same way: an `RsidAlias` on `Associations.aliases`, issued by
+`variants()` as an `RsidAliasWarning`.
 """
 
 from __future__ import annotations
@@ -86,6 +88,29 @@ class VariantMiss:
         )
 
 
+@dataclass(frozen=True)
+class RsidAlias:
+    """An rsid asked that dbSNP has merged into another, which the answer is for (spec §4.0):
+    `identifier` as asked, `rsid` (`rsM`) the current rsid answered, `release_id` the
+    release's."""
+
+    identifier: str
+    rsid: str
+    release_id: str
+
+    def describe(self) -> str:
+        """One line naming the three fields, as the CLI prints it (spec §4.0)."""
+        return f"identifier={self.identifier} rsid={self.rsid} release_id={self.release_id}"
+
+
+class RsidAliasWarning(UserWarning):
+    """`variants()` issues each `RsidAlias` as one; the record is `alias`."""
+
+    def __init__(self, alias: RsidAlias) -> None:
+        self.alias = alias
+        super().__init__(f"rsid merged: {alias.describe()}")
+
+
 class VariantMissWarning(UserWarning):
     """`variants()` issues each `VariantMiss` as one; the record is `miss`."""
 
@@ -119,9 +144,27 @@ class ParsedCpra:
 RSID: Final = re.compile(r"rs[0-9]+")
 
 
+#: The largest rs number a 0.4.0 index holds: uint32's (spec §4.0). A larger one is absent.
+RSID_NUMBER_MAX: Final = 2**32 - 1
+
+
 def is_rsid(identifier: str) -> bool:
     """Whether `identifier` is an rsID: `rs` and digits, nothing else."""
     return RSID.fullmatch(str(identifier)) is not None
+
+
+def rsid_number(identifier: str) -> int:
+    """The rs number of the rsID `identifier` (`rs1235` is 1235), as dbSNP spells one: a decimal
+    number with no leading zero, and not rs0. `MalformedIdentity` naming it otherwise. A number
+    past `RSID_NUMBER_MAX` is returned as it is, for the caller to find absent."""
+    text = str(identifier)
+    digits = text[2:]
+    if not is_rsid(text) or digits.startswith("0"):
+        raise MalformedIdentity(
+            f"{text!r} is not an rsid: dbSNP spells one `rs` and a decimal number with no "
+            "leading zero, and rs0 names nothing (spec §4.0)"
+        )
+    return int(digits)
 
 
 def parse_cpra(identifier: str) -> ParsedCpra:

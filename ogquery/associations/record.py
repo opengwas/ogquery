@@ -27,7 +27,7 @@ from ogquery.guard import IndexSpace
 from ogquery.stats import AssociationStatistics, association_statistics
 
 if TYPE_CHECKING:
-    from ogquery.cpra_query import VariantMiss
+    from ogquery.cpra_query import RsidAlias, VariantMiss
     from ogquery.format import CpraNormalForm
 
 
@@ -363,6 +363,9 @@ class Associations(Mapping[str, np.ndarray]):
     #: §4.0, `VariantMiss`), in the order asked; empty when there are none. Not a key of
     #: the mapping view.
     misses: tuple[VariantMiss, ...] = ()
+    #: The merged rsids asked that were answered by their current rsid (spec §4.0,
+    #: `RsidAlias`), in the order asked; empty when there are none. Not a key of the mapping view.
+    aliases: tuple[RsidAlias, ...] = ()
 
     def __post_init__(self) -> None:
         fields = {
@@ -497,6 +500,7 @@ class Associations(Mapping[str, np.ndarray]):
             self.analysis_space,
             self.cpra_normal_form,
             self.misses,
+            self.aliases,
         )
 
     def where(self, keep: np.ndarray) -> Associations:
@@ -528,6 +532,7 @@ class Associations(Mapping[str, np.ndarray]):
             self.analysis_space,
             self.cpra_normal_form,
             self.misses,
+            self.aliases,
         )
 
     def in_genomic_order(self) -> Associations:
@@ -571,6 +576,7 @@ class Associations(Mapping[str, np.ndarray]):
             analysis_space=analysis_space,
             cpra_normal_form=next(iter(forms), None),
             misses=tuple(chain.from_iterable(p.misses for p in parts)),
+            aliases=tuple(chain.from_iterable(p.aliases for p in parts)),
         )
 
 

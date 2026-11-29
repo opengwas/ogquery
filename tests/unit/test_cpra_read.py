@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 from contract_reader import RELEASES
 from format_0_2 import GzipVariantTable
-from format_0_4 import DIGEST, as_0_4, cpra_of, cpras
+from format_0_4 import DIGEST, as_0_4, cpra_of, cpras, rsid_names
 
 from ogquery.alid_index import MissingAlidIndex
 from ogquery.alid_sidecar import AlidSidecar
@@ -34,7 +34,6 @@ from ogquery.identity import MalformedIdentity, UnsupportedChromosome
 from ogquery.npy_sidecar import release_maps
 from ogquery.release import open_release
 from ogquery.resolve import resolve_rows
-from ogquery.rsid_index import RsidIndexNotYetSupported
 from ogquery.source_alid_sidecar import SourceAlidSidecar
 
 pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalForms")
@@ -196,40 +195,13 @@ def test_resolved_rows_carry_one_column_order_and_no_effect_allele(pair):
         )
 
 
-def test_an_rsid_is_not_yet_supported_on_0_4_0(pair):
-    """#524's index has no layout: asking for an rsid, or for a row's, is a clear refusal and
-    never an empty answer or a `.`."""
-    old, new = pair
-    planted = Planted(old, new)
-    with _query(new) as q:
-        ids = _ids(q)
-        with pytest.raises(RsidIndexNotYetSupported, match=r"#524"):
-            q.lookup(["rs12345"], ids)
-        with pytest.raises(RsidIndexNotYetSupported, match=r"#524"):
-            q.variants(["rs12345"])
-        with pytest.raises(RsidIndexNotYetSupported, match=r"#524"):
-            q.variants_table()
-        found = q.lookup([planted.snv], ids)
-        with pytest.raises(RsidIndexNotYetSupported, match=r"#524"):
-            list(resolve_rows(q._analyses, q._variant_axis, found, include_variant_info=True))
-
-
-def _with_stand_in_rsids(query: Any) -> None:
-    """The one thing a 0.4.0 reader cannot yet name, a row's rsID (#524), supplied as `None`:
-    a stand-in for #524's index, so `variants()` and `variants_table()` can be read."""
-    axis = query._variant_axis
-    axis.rsids_by_indices = lambda rows, *, expect_space: np.full(
-        len(np.atleast_1d(rows)), None, dtype=object
-    )
-
-
 def test_a_variants_table_row_is_the_tables_columns_without_variant_index(pair):
     old, new = pair
     planted = Planted(old, new)
     sources = _sources(old)
+    rsids = rsid_names(new)
     renamed = dict(zip(planted.alids, planted.cpras, strict=True))
     with _query(new) as q:
-        _with_stand_in_rsids(q)
         table = q.variants_table()
         assert sorted(table) == list(range(len(planted.cpras)))
         for row, cpra in enumerate(planted.cpras):
@@ -240,7 +212,7 @@ def test_a_variants_table_row_is_the_tables_columns_without_variant_index(pair):
             want_source = None if sources[row] is None else renamed.get(sources[row], sources[row])
             assert table[row] == {
                 "chromosome": chrom, "position": int(pos), "ref": ref, "alt": alt,
-                "cpra": cpra, "rsid": None, "source_cpra": want_source,
+                "cpra": cpra, "rsid": rsids[row], "source_cpra": want_source,
             }
         # The variant-only reads equal `variants_table()` filtered to the rows asked.
         asked = q.variants([planted.snv, planted.indel])
@@ -293,6 +265,20 @@ def test_a_0_4_release_without_its_cpra_sidecar_is_refused_not_read_from_alids(p
         (four / name).unlink()
     with pytest.raises(MissingAlidIndex, match="CPRA index"):
         open_release(four).variant_axis(aliases=False)
+
+
+def test_the_missing_index_message_reads_a_cpra_index_and_an_alid_index(pair, tmp_path):
+    old, new = pair
+    cut = Path(shutil.copytree(new, tmp_path / "cut"))
+    for name in CPRA_SIDECAR_FILENAMES:
+        (cut / name).unlink()
+    with pytest.raises(MissingAlidIndex, match=r"carries a CPRA index in"):
+        open_release(cut).variant_axis(aliases=False)
+    older = Path(shutil.copytree(old, tmp_path / "older"))
+    for name in AlidSidecar.FILENAMES:
+        (older / name).unlink()
+    with pytest.raises(MissingAlidIndex, match=r"carries an ALID index in"):
+        open_release(older).variant_axis(aliases=False)
 
 
 # --- seam 4: the query contract, misses ------------------------------------------------
@@ -428,7 +414,6 @@ def test_variants_warns_each_miss_and_keeps_its_dict_answer(pair, caplog):
     old, new = pair
     planted = Planted(old, new)
     with _query(new) as q:
-        _with_stand_in_rsids(q)
         with pytest.warns(VariantMissWarning) as caught:
             rows = q.variants([planted.swapped, planted.snv, planted.absent_indel])
         assert list(rows) == [planted.snv_row]
@@ -535,14 +520,6 @@ def test_an_identifier_that_is_neither_a_cpra_nor_an_rsid_is_refused(observed, a
             q.lookup([asked], _ids(q))
         with pytest.raises(MalformedIdentity):
             q.phewas(asked)
-
-
-def test_an_rsid_still_reaches_the_rsid_path(pair):
-    _, new = pair
-    with _query(new) as q:
-        for rsid in ("rs1", "rs12345678901"):
-            with pytest.raises(RsidIndexNotYetSupported):
-                q.lookup([rsid], _ids(q))
 
 
 def _legacy_table(path: Path, *, aliases: bool) -> Any:

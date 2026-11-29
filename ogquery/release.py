@@ -37,6 +37,7 @@ from ogquery.enums import PrimaryStorageLayout
 from ogquery.format import (
     LAST_0_2_FORMAT_VERSION,
     CpraNormalForm,
+    MalformedDbsnpProvenance,
     carries_cpra,
     carries_variant_offsets,
     check_format_version,
@@ -330,10 +331,16 @@ def _require_hybrid_declarations_equal(release: StoreRelease) -> None:
     if release.manifest.primary_layout is PrimaryStorageLayout.HYBRID:
         component = release.path / "dense"
         if (component / "manifest.json").exists():
+            held = StoreManifest.load(component)
             require_equal_declarations(
                 release.manifest, str(release.path / "manifest.json"),
-                StoreManifest.load(component), str(component / "manifest.json"),
+                held, str(component / "manifest.json"),
             )
+            if "dbsnp" in held.provenance:
+                raise MalformedDbsnpProvenance(
+                    f"{component / 'manifest.json'} is a Hybrid's Dense Component, which "
+                    "declares no provenance.dbsnp: the root manifest does (spec §2)"
+                )
         return
     root = release_scope_of(release.path, manifest=release.manifest).hybrid_root
     if root is not None:

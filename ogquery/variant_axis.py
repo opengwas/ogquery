@@ -48,19 +48,23 @@ from ogquery.cpra_query import (
     INDEL_ABSENT,
     SWAPPED_ALLELES,
     ParsedCpra,
+    RsidAlias,
     VariantMiss,
     is_rsid,
     parse_cpra,
+    rsid_number,
 )
 from ogquery.cpra_sidecar import SourceCpraSidecar
 from ogquery.format import (
     CpraNormalForm,
+    MalformedDbsnpProvenance,
     carries_cpra,
     carries_position_sidecar,
     carries_source_alid_sidecar,
     carries_variant_aliases,
     carries_variant_offsets,
     cpra_normal_form,
+    dbsnp_counts,
 )
 from ogquery.guard import IndexSpace, ReleaseIdentity, require_space
 from ogquery.hybrid import DenseComponentSharesAxis, shared_axis_root
@@ -71,10 +75,11 @@ from ogquery.position_sidecar import MissingPositionSidecar, PositionSidecar
 from ogquery.rsid_index import (
     VARIANT_RSID_BYTES_FILENAME,
     VARIANT_RSID_ROWS_FILENAME,
+    MalformedRsidIndex,
     MissingRsidIndex,
     RsidIndex,
-    RsidIndexNotYetSupported,
 )
+from ogquery.rsid_integer_index import RsidAliasIndex, RsidIntegerIndex, open_rsid_indexes
 from ogquery.source_alid_sidecar import (
     MissingSourceAlidSidecar,
     SourceAlidSidecar,
@@ -259,12 +264,15 @@ AnyVariantRecord = VariantRecord | CpraVariantRecord
 
 @dataclass(frozen=True)
 class IdentifierResolution:
-    """The rows a list of identifiers names, and why any named none (`VariantMiss`)."""
+    """The rows a list of identifiers names, and why any named none (`VariantMiss`) or were
+    named by another rsid (`RsidAlias`)."""
 
     indices: np.ndarray
     #: One per identifier asked, in the order asked, for the misses spec §4.0 says are
     #: never bare. Always empty on a release before 0.4.0.
     misses: tuple[VariantMiss, ...] = ()
+    #: One per merged rsid asked, in the order asked (spec §4.0). Always empty before 0.4.0.
+    aliases: tuple[RsidAlias, ...] = ()
 
 
 def variant_table_path(store_path: str | Path) -> Path:
@@ -335,9 +343,10 @@ class VariantAxis:
         #: from its `format_version`, never from which files exist (spec §21.5).
         self._cpra = carries_cpra(format_version)
         self._form: CpraNormalForm | None = None
-        if self._cpra:
+        manifest = StoreManifest.load(self.store_path) if self._cpra else None
+        if manifest is not None:
             # Refused here, not at the first read, where the manifest's entry is not 0.4.0's.
-            self._form = cpra_normal_form(StoreManifest.load(self.store_path))
+            self._form = cpra_normal_form(manifest)
         # The ALID index the release's `format_version` carries, and no other
         # (`open_alid_index`): format 0.3.0's sidecar or the 0.2 series' fixed-width pair.
         # A release missing it is refused here, never read by scanning the table.
@@ -361,13 +370,21 @@ class VariantAxis:
         require_source_alid_sidecar_files(self.store_path, format_version)
         self._position_sidecar: PositionSidecar | None = None
         self._source_alid_sidecar: SourceAlidSidecar | None = None
-        # 0.4.0's rsID index and alias index are #524's, whose layout is not decided: a
-        # 0.4.0 axis opens none, and refuses every rsID read (`RsidIndexNotYetSupported`).
+        # A 0.4.0 release's rsid index is dbSNP's integer one and it has an alias index
+        # (`rsid_integer_index`, #524): both are required, and refused here if malformed.
+        self._alias_index: RsidAliasIndex | None = None
         # The rsID index (`rsid_index`), present on stores built after issue #109.
         # Absent on older 0.2 stores, where rsid lookups find nothing (as they did
         # before that index existed). On 0.3.0 it is also how a row's rsID is named,
         # so a 0.3.0 release without it is refused rather than read as naming none.
-        self._rsid_index = None if self._cpra else RsidIndex.open(self.store_path)
+        self._rsid_index: RsidIndex | None
+        if manifest is not None and self._form is not None:
+            self._rsid_index, self._alias_index = open_rsid_indexes(
+                self.store_path, self._n_variants
+            )
+            _require_dbsnp_counts(manifest, self._form, self._rsid_index, self._alias_index)
+        else:
+            self._rsid_index = RsidIndex.open(self.store_path)
         if self._rsid_index is not None:
             self._rsid_index.bind(self.index_space)
         if self._rsid_index is None and not self.reads_table and not self._cpra:
@@ -508,7 +525,9 @@ class VariantAxis:
         # `_write_rsid_index`), so a truncated query could only ever produce a
         # false match for a different variant: `rows_of` asks no such name.
         if self._cpra:
-            raise RsidIndexNotYetSupported("an rsID query")
+            # By the one rsid resolver, so a merged rsid finds its variant here too; the
+            # translation is `resolve_identifiers`', which is what reports it.
+            return np.array(self._rsid_resolution([alias])[0], dtype="int32")
         if self._rsid_index is None:
             return np.empty(0, dtype="int32")
         return self._rsid_index.rows_of(alias)
@@ -557,8 +576,50 @@ class VariantAxis:
             release_id=self.identity.release_id,
             form=self.cpra_normal_form,
             space=self.index_space,
-            aliases=self._indices_of_aliases,
+            rsids=self._rsid_resolution,
         )
+
+    def check_rsid_indexes(self) -> None:
+        """Read the rsid index and the alias index of a 0.4.0 release through and refuse what
+        spec §4.0 does not lay out (`RsidIntegerIndex.check`, `RsidAliasIndex.check`,
+        `RsidAliasIndex.check_against`): sorted, rows rising and none twice, every alias's
+        current rsid in the index and no merged one. Opening does not (the passes are 0.8 s
+        and 5.5 s of OGS-00011's size); the validator runs them (spec §20.0a), and so can a
+        caller that wants the answer before trusting the release.
+
+        Raises `TypeError` on a release before 0.4.0, which has no such indexes."""
+        if not isinstance(self._rsid_index, RsidIntegerIndex) or self._alias_index is None:
+            raise TypeError("only a format 0.4.0 release has an integer rsid index to check")
+        self._rsid_index.check()
+        self._alias_index.check()
+        self._alias_index.check_against(self._rsid_index)
+
+    def _rsid_resolution(self, identifiers: list[str]) -> tuple[list[int], list[RsidAlias]]:
+        """The rows the rsids of a 0.4.0 release name, in the order asked, and the translation
+        of each that dbSNP has merged (spec §4.0): one binary search of the rsid index, else
+        one of the alias index and one of the rsid index for the current number. An rsid
+        neither holds names no row and gives no diagnostic; an alias whose current rsid the
+        rsid index lacks is a malformed release, not an absent rsid."""
+        assert isinstance(self._rsid_index, RsidIntegerIndex) and self._alias_index is not None
+        release_id = self.identity.release_id
+        rows: list[int] = []
+        aliases: list[RsidAlias] = []
+        for identifier in identifiers:
+            number = rsid_number(identifier)
+            found = self._rsid_index.rows_of_number(number)
+            if not len(found):
+                current = self._alias_index.current_of(number)
+                if current is None:
+                    continue
+                found = self._rsid_index.rows_of_number(current)
+                if not len(found):
+                    raise MalformedRsidIndex(
+                        f"{identifier} is merged into rs{current}, which the release's rsid "
+                        "index lacks: the alias index and the rsid index disagree"
+                    )
+                aliases.append(RsidAlias(identifier, f"rs{current}", release_id))
+            rows.extend(int(row) for row in found)
+        return rows, aliases
 
     def _indices_of_alids(self, parsed_pairs: list[tuple[str, ParsedAlid]]) -> list[int]:
         """The rows the ALIDs name, in the order asked: the ALID index first, the exact
@@ -739,10 +800,8 @@ class VariantAxis:
         """
         require_space(self.index_space, expect_space, "a variant index")
         vi = np.asarray(variant_index, dtype=np.int64).reshape(-1)
-        if self._cpra:
-            raise RsidIndexNotYetSupported("naming a row's rsID")
         if not self.reads_table:
-            assert self._rsid_index is not None, "a 0.3.0 axis is refused without one"
+            assert self._rsid_index is not None, "a 0.3.0 or 0.4.0 axis is refused without one"
             return self._rsid_index.rsids(vi, self.n_variants, expect_space=self.index_space)
         return self._table_column(vi, "rsid")
 
@@ -986,22 +1045,25 @@ def resolve_cpra_identifiers(
     release_id: str,
     form: CpraNormalForm,
     space: IndexSpace,
-    aliases: Callable[[list[str]], list[int]],
+    rsids: Callable[[list[str]], tuple[list[int], list[RsidAlias]]],
 ) -> IdentifierResolution:
     """`identifiers` asked of a 0.4.0 axis whose CPRA index is `index`, in the rows `index`
     numbers (the one resolver of both `VariantAxis` and `PanelVariantAxis`, so a hit's or a
     miss's `variant_index` is always the index in the axis asked).
 
-    An rsID (`is_rsid`) is asked of `aliases`; anything else is a CPRA, refused unless
+    An rsID (`is_rsid`) is asked of `rsids`, which gives its rows and the translations of
+    merged ones, and is refused unless an rsid as dbSNP spells one (`rsid_number`); anything
+    else is a CPRA, refused unless
     well-formed (`MalformedIdentity`, `UnsupportedChromosome`) and normal by shape
     (`NotNormalCpra`), all before any row is looked for. An absent SNV or substitution whose
     swapped spelling names a row, and an absent indel, are `VariantMiss`es, in the order asked.
     """
     asked: list[tuple[str, ParsedCpra]] = []
-    rsids: list[str] = []
+    named: list[str] = []
     for identifier in identifiers:
         if is_rsid(identifier):
-            rsids.append(identifier)
+            rsid_number(identifier)  # refused here, before any row is looked for
+            named.append(identifier)
         else:
             asked.append((identifier, parse_cpra(identifier)))
     rows = index.search([parsed.cpra for _, parsed in asked])
@@ -1025,8 +1087,35 @@ def resolve_cpra_identifiers(
                 )
             )
     indices = [int(row) for row in rows.tolist() if row >= 0]
-    indices.extend(aliases(rsids))
-    return IdentifierResolution(np.array(indices, dtype="int32"), tuple(misses))
+    rsid_rows, translations = rsids(named)
+    indices.extend(rsid_rows)
+    return IdentifierResolution(
+        np.array(indices, dtype="int32"), tuple(misses), tuple(translations)
+    )
+
+
+def _require_dbsnp_counts(
+    manifest: StoreManifest,
+    form: CpraNormalForm,
+    index: RsidIntegerIndex,
+    aliases: RsidAliasIndex,
+) -> None:
+    """Refuse a release whose `provenance.dbsnp` is malformed (`dbsnp_counts`) or says other than
+    its arrays hold: `named` the rsid index's length, `aliases` the alias index's, and the three
+    variant counts summing to the release's variants (spec §20.0a `manifest.dbsnp`)."""
+    counts = dbsnp_counts(manifest, form)
+    if counts.named != len(index) or counts.aliases != len(aliases):
+        raise MalformedDbsnpProvenance(
+            f"provenance.dbsnp says named={counts.named} and aliases={counts.aliases}, but the "
+            f"rsid index holds {len(index)} entries and the alias index {len(aliases)}"
+        )
+    n_variants = index.n_rows
+    if counts.named + counts.absent + counts.disputed != n_variants:
+        raise MalformedDbsnpProvenance(
+            f"provenance.dbsnp.variants named + absent + disputed is "
+            f"{counts.named + counts.absent + counts.disputed}, not the release's "
+            f"{n_variants} variants"
+        )
 
 
 def _sidecar_rows(index: AlidIndex) -> int:

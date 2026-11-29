@@ -11,10 +11,14 @@ a 0.4.0 release, so this makes one from a 0.3.0 release, the way `format_0_2` ma
   (0.3.0's A1, the effect allele), so the stored values are the ones the 0.3.0 release holds
   and every read must give them back unchanged; an indel keeps its reference-first key,
   `A1` as REF. Every new CPRA is asserted normal by shape (`trim_alleles` changes nothing);
-- `variant_rsid_*` is deleted: 0.4.0's rsID index is #524's and no layout is decided, so the
-  reader opens none (a test supplies the one thing it needs, rsID names, by a stand-in);
+- `variant_rsid_bytes.npy` / `variant_rsid_rows.npy` are replaced by #524's integer rsid index
+  (`variant_rsid_index*.npy`, spec §4.0) holding each row's `rs<digits>` name, and its alias
+  index (`variant_rsid_alias_*.npy`), which `ALIASES` plants; a 0.3 cell that is not one
+  rsid (`rs77;rs78`, `.`) names no rsid. Row 6 is given row 5's rsid, so one rsid names two
+  rows, as a multi-allelic site's does;
 - each manifest (a Hybrid's Dense Component's too) is restamped 0.4.0 and gains
-  `cpra_normal_form`, `provenance.reference_sequence` and `provenance.admission` (§2); each
+  `cpra_normal_form`, `provenance.reference_sequence` and `provenance.admission` (§2), and the
+  root's `provenance.dbsnp` (a Dense Component declares none); each
   Indexed Variant Subset's `source_format_version` is restamped;
 - `variants.tsv.gz` is rewritten with 0.4.0's columns (`ref`, `alt`, `cpra`, `source_cpra`
   where 0.3's `effect_allele`, `other_allele`, `alid`, `source_alid` stood), plain gzip, which
@@ -35,6 +39,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 import shutil
 from collections.abc import Collection, Sequence
 from pathlib import Path
@@ -82,6 +87,77 @@ def admission_entry() -> dict[str, Any]:
     return {"rules": "admission/17", "dropped": {"ref_mismatch": 0, "contig_not_primary": 3}}
 
 
+#: The alias index a fixture release holds: merged rs number -> the rs number it was merged
+#: into, the first and last rs numbers the rsid index names. Neither merged number is in it.
+ALIASES: dict[int, str] = {7: "first", 4_000_000_000: "last"}
+
+RSID_INDEX_FILENAMES = ("variant_rsid_index.npy", "variant_rsid_index_rows.npy")
+RSID_ALIAS_FILENAMES = ("variant_rsid_alias_merged.npy", "variant_rsid_alias_current.npy")
+
+
+def dbsnp_entry(
+    named: int, aliases: int, n_variants: int, digest: str = DIGEST, disputed: int = 0
+) -> dict[str, Any]:
+    """A 0.4.0 root manifest's `provenance.dbsnp` (spec §4.0): seven keys."""
+    return {
+        "build": "157",
+        "reference": "GRCh38.p14",
+        "vcf": {
+            "name": "GCF_000001405.40.gz", "bytes": 1234, "md5": "ab" * 16, "sha256": "cd" * 32,
+        },
+        "merged": {
+            "name": "refsnp-merged.json.bz2", "bytes": 567, "md5": "ef" * 16, "sha256": "01" * 32,
+        },
+        "table": {
+            "format": "opengwasdb-dbsnp-rsids", "format_version": 1, "sequence_digest": digest,
+        },
+        "variants": {
+            "named": named, "absent": n_variants - named - disputed, "disputed": disputed,
+        },
+        "aliases": aliases,
+    }
+
+
+def rsid_numbers(cells: Sequence[str]) -> list[int | None]:
+    """Each 0.3 table cell's rs number, None where it is not exactly one `rs<digits>`."""
+    out: list[int | None] = []
+    for cell in cells:
+        found = re.fullmatch(r"rs([1-9][0-9]*)", cell)
+        out.append(None if found is None else int(found.group(1)))
+    return out
+
+
+def write_rsid_indexes(release: Path, numbers: Sequence[int | None]) -> dict[int, int]:
+    """The rsid index of `numbers` (each row's rs number or None) and `ALIASES`' alias index,
+    written as spec §4.0 lays them out; returns the alias pairs written."""
+    named = sorted((n, row) for row, n in enumerate(numbers) if n is not None)
+    np.save(release / RSID_INDEX_FILENAMES[0], np.array([n for n, _ in named], dtype="<u4"))
+    np.save(release / RSID_INDEX_FILENAMES[1], np.array([r for _, r in named], dtype="<i4"))
+    held = [n for n, _ in named]
+    pairs = {
+        merged: held[0] if end == "first" else held[-1] for merged, end in ALIASES.items()
+    }
+    assert not set(pairs) & set(held), "a merged rs number names no live row"
+    np.save(release / RSID_ALIAS_FILENAMES[0], np.array(sorted(pairs), dtype="<u4"))
+    np.save(
+        release / RSID_ALIAS_FILENAMES[1], np.array([pairs[m] for m in sorted(pairs)], dtype="<u4")
+    )
+    return pairs
+
+
+def rsid_names(release: Path) -> list[str | None]:
+    """Every row's rsid as the release's rsid index names it (`rsN`, None for a row it does
+    not name), read from the arrays alone."""
+    numbers = np.load(release / RSID_INDEX_FILENAMES[0])
+    rows = np.load(release / RSID_INDEX_FILENAMES[1])
+    n = len(cpras(release))
+    out: list[str | None] = [None] * n
+    for number, row in zip(numbers.tolist(), rows.tolist(), strict=True):
+        assert out[row] is None
+        out[row] = f"rs{number}"
+    return out
+
+
 def cpra_of(alid: str) -> str:
     """The 0.4.0 key of the 0.3.0 row `alid`: an SNV REF:ALT with ALT its A1, an indel as it was."""
     chrom, pos, a1, a2 = alid.split(":")
@@ -107,6 +183,7 @@ def as_0_4(
     assert manifest["format_version"] == "0.3.0", f"{release} is not a 0.3.0 release"
     alids = _alids(release)
     sources = _sources(release, alids)
+    numbers = _rsid_numbers_of_table(release)
     cpras = [cpra_of(alid) for alid in alids] if keys is None else list(keys)
     assert len(cpras) == len(alids)
     for cpra in cpras:
@@ -130,25 +207,42 @@ def as_0_4(
         (release / name).unlink()
     for name in ("variant_rsid_bytes.npy", "variant_rsid_rows.npy"):
         (release / name).unlink()
-    _write_table(release, cpras, values)
+    write_rsid_indexes(release, numbers)
+    _write_table(release, cpras, values, numbers)
     if resign:
         _resign(release, resign)
-    _restamp_manifest(release / "manifest.json")
+    named = int(len(np.load(release / RSID_INDEX_FILENAMES[0])))
+    aliases = int(len(np.load(release / RSID_ALIAS_FILENAMES[0])))
+    _restamp_manifest(release / "manifest.json", dbsnp_entry(named, aliases, len(cpras)))
     if (release / "dense" / "manifest.json").exists():
         _restamp_manifest(release / "dense" / "manifest.json")
-    for subset in sorted((release / "data.zarr" / "indexed_subsets").glob("*/zarr.json")):
-        _restamp(subset, "source_format_version", "0.4.0")
+    for zarr_root in (release / "data.zarr", release / "dense" / "data.zarr"):
+        for subset in sorted((zarr_root / "indexed_subsets").glob("*/zarr.json")):
+            _restamp(subset, "source_format_version", "0.4.0")
     return release
 
 
-def _write_table(release: Path, cpras: list[str], sources: list[str | None]) -> None:
+def _rsid_numbers_of_table(release: Path) -> list[int | None]:
+    """Each row's rs number from the 0.3 table, with row 6 given row 5's: one rsid, two rows."""
+    with gzip.open(release / "variants.tsv.gz", "rt", encoding="utf-8", newline="") as f:
+        cells = [line.rstrip("\n").split("\t")[6] for line in f if not line.startswith("#")]
+    numbers = rsid_numbers(cells)
+    assert numbers[5] is not None and numbers[6] is not None, "rows 5 and 6 name an rsid each"
+    numbers[6] = numbers[5]
+    return numbers
+
+
+def _write_table(
+    release: Path, cpras: list[str], sources: list[str | None], numbers: list[int | None]
+) -> None:
     """`variants.tsv.gz` as 0.4.0 spells it: the table's columns keep their positions, and
     `ref`, `alt`, `cpra` and `source_cpra` stand where 0.3's allele, ALID and source columns did."""
     with gzip.open(release / "variants.tsv.gz", "rt", encoding="utf-8", newline="") as f:
         old = [line.rstrip("\n").split("\t") for line in f if not line.startswith("#")]
     lines = ["#chromosome\tposition\tvariant_index\tref\talt\tcpra\trsid\tsource_cpra"]
-    for fields, cpra, source in zip(old, cpras, sources, strict=True):
-        chrom, pos, index, _a1, _a2, _alid, rsid, _source = fields
+    for fields, cpra, source, number in zip(old, cpras, sources, numbers, strict=True):
+        chrom, pos, index, _a1, _a2, _alid, _rsid, _source = fields
+        rsid = "." if number is None else f"rs{number}"
         c, p, ref, alt = cpra.split(":")
         assert (c, p) == (chrom, pos), "a row keeps its position"
         lines.append("\t".join([chrom, pos, index, ref, alt, cpra, rsid, source or "."]))
@@ -203,11 +297,13 @@ def _sources(release: Path, alids: list[str]) -> list[str | None]:
     return values
 
 
-def _restamp_manifest(path: Path) -> None:
+def _restamp_manifest(path: Path, dbsnp: dict[str, Any] | None = None) -> None:
     _restamp(path, "format_version", "0.4.0")
     manifest = json.loads(path.read_text(encoding="utf-8"))
     assembly = manifest["reference_assembly"]
     manifest["cpra_normal_form"] = normal_form_entry(assembly)
     manifest["provenance"]["reference_sequence"] = reference_sequence_entry(assembly)
     manifest["provenance"]["admission"] = admission_entry()
+    if dbsnp is not None:
+        manifest["provenance"]["dbsnp"] = dbsnp
     path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

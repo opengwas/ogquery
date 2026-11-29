@@ -9,6 +9,7 @@ reads anything else (ADR 0038 §2). What a writer stamps and refuses to write is
 from __future__ import annotations
 
 import logging
+import re
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -662,6 +663,110 @@ def _require_admission(admission: Any) -> None:
             f"{where}.dropped must be an object of reasons to JSON integers of at least 0 "
             f"(spec §2); this one is {dropped!r}"
         )
+
+
+class MalformedDbsnpProvenance(UnsupportedFormatVersion):
+    """A 0.4.0 release whose `provenance.dbsnp` is absent, malformed, forbidden (a Hybrid's Dense
+    Component carries none), or says other than its rsid and alias indexes hold (spec §2, §4.0)."""
+
+
+@dataclass(frozen=True)
+class DbsnpCounts:
+    """What `provenance.dbsnp` says the release's rsid indexes hold: `named` is the rsid index's
+    length, `aliases` the alias index's, and `named + absent + disputed` the variant count."""
+
+    named: int
+    absent: int
+    disputed: int
+    aliases: int
+
+
+_DBSNP_KEYS = {"build", "reference", "vcf", "merged", "table", "variants", "aliases"}
+_DBSNP_FILE_KEYS = {"name", "bytes", "md5", "sha256"}
+_MD5_HEX = re.compile(r"[0-9a-f]{32}")
+
+
+def dbsnp_counts(manifest: _HasManifestFields, form: CpraNormalForm) -> DbsnpCounts:
+    """The counts of a 0.4.0 root manifest's `provenance.dbsnp`, after the shape and types spec
+    §2 and §4.0 give it are checked: seven keys, none null; each file's name and integer size and
+    32- and 64-hex checksums; the table's format and `sequence_digest`, equal to the form's; the
+    counts integers of at least 0. The counts' agreement with the arrays is the axis's to check
+    (it holds the arrays); the deep content is the engine's rules' (§20.0a)."""
+    where = "provenance.dbsnp"
+    entry = manifest.provenance.get("dbsnp", ABSENT)
+    if not isinstance(entry, dict) or set(entry) != _DBSNP_KEYS:
+        raise MalformedDbsnpProvenance(
+            f"a 0.4.0 release must declare {where}, an object of exactly {sorted(_DBSNP_KEYS)} "
+            f"(spec §2, §4.0); this one is {entry!r}"
+        )
+    for key in ("build", "reference"):
+        if not isinstance(entry[key], str):
+            raise MalformedDbsnpProvenance(
+                f"{where}.{key} must be a JSON string; got {entry[key]!r}"
+            )
+    for key in ("vcf", "merged"):
+        _require_dbsnp_file(entry[key], f"{where}.{key}")
+    table = entry["table"]
+    if not isinstance(table, dict) or set(table) != {"format", "format_version", "sequence_digest"}:
+        raise MalformedDbsnpProvenance(
+            f"{where}.table must be an object of exactly ['format', 'format_version', "
+            f"'sequence_digest']; this one is {table!r}"
+        )
+    if table["format"] != "opengwasdb-dbsnp-rsids":
+        raise MalformedDbsnpProvenance(
+            f"{where}.table.format must be 'opengwasdb-dbsnp-rsids'; got {table['format']!r}"
+        )
+    if _not_count(table["format_version"]) or table["format_version"] != 1:
+        raise MalformedDbsnpProvenance(
+            f"{where}.table.format_version must be the integer 1; got {table['format_version']!r}"
+        )
+    if form.sequence is None or table["sequence_digest"] != form.sequence.digest:
+        raise MalformedDbsnpProvenance(
+            f"{where}.table.sequence_digest is {table['sequence_digest']!r}, not "
+            "cpra_normal_form.sequence.digest (spec §4.0 requires them equal)"
+        )
+    variants = entry["variants"]
+    if not isinstance(variants, dict) or set(variants) != {"named", "absent", "disputed"}:
+        raise MalformedDbsnpProvenance(
+            f"{where}.variants must be an object of exactly ['absent', 'disputed', 'named']; "
+            f"this one is {variants!r}"
+        )
+    for key, value in variants.items():
+        if _not_count(value):
+            raise MalformedDbsnpProvenance(
+                f"{where}.variants.{key} must be a JSON integer of at least 0; got {value!r}"
+            )
+    if _not_count(entry["aliases"]):
+        raise MalformedDbsnpProvenance(
+            f"{where}.aliases must be a JSON integer of at least 0; got {entry['aliases']!r}"
+        )
+    return DbsnpCounts(
+        variants["named"], variants["absent"], variants["disputed"], entry["aliases"]
+    )
+
+
+def _not_count(value: Any) -> bool:
+    return isinstance(value, bool) or not isinstance(value, int) or value < 0
+
+
+def _require_dbsnp_file(entry: Any, where: str) -> None:
+    if not isinstance(entry, dict) or set(entry) != _DBSNP_FILE_KEYS:
+        raise MalformedDbsnpProvenance(
+            f"{where} must be an object of exactly {sorted(_DBSNP_FILE_KEYS)}; "
+            f"this one is {entry!r}"
+        )
+    if not isinstance(entry["name"], str):
+        raise MalformedDbsnpProvenance(f"{where}.name must be a JSON string; got {entry['name']!r}")
+    if _not_count(entry["bytes"]):
+        raise MalformedDbsnpProvenance(
+            f"{where}.bytes must be a JSON integer of at least 0; got {entry['bytes']!r}"
+        )
+    for key, pattern, width in (("md5", _MD5_HEX, 32), ("sha256", SHA256_HEX, 64)):
+        value = entry[key]
+        if not isinstance(value, str) or not pattern.fullmatch(value):
+            raise MalformedDbsnpProvenance(
+                f"{where}.{key} must be {width} lower-case hex characters; got {value!r}"
+            )
 
 
 def cpra_declarations(manifest: _HasManifestFields) -> tuple[Any, Any, Any]:

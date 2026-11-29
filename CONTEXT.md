@@ -102,6 +102,16 @@ It rides `Associations.misses` and `variants()` warns it as `VariantMissWarning`
 and an absent SNV whose swap names no row, give none; a CPRA that `trim_alleles` would change is
 refused (`NotNormalCpra`), not missed.
 
+**Rsid Alias**:
+An rsid dbSNP has merged into another, asked of a 0.4.0 release: its alias index
+(`variant_rsid_alias_*.npy`) gives the current rsid, whose rows answer, and the translation is
+reported, never silent: an `RsidAlias` (`identifier` as asked, `rsid` the current one,
+`release_id`) on `Associations.aliases`, warned by `variants()` as `RsidAliasWarning`. A row
+answered carries its current rsid. An rsid the release holds under neither name is a plain
+absence; `rs0` and a leading zero are refused (`MalformedIdentity`). The rsid index is integers
+(`rs1235` is 1235), one binary search each, and its order is checked by the validator, not at open
+(`VariantAxis.check_rsid_indexes`).
+
 **Clean Install**:
 A fresh virtual environment into which `pip install ogquery` was run with source builds
 refused: it must hold ogquery, numpy, zarr, numcodecs and their own dependencies, and

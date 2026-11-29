@@ -1,0 +1,510 @@
+"""A 0.4.0 release's rsid index and alias index, read (issue opengwas/ogquery#19, part 2;
+spec §1.1, §2, §4.0, §19, §20.0a; ADR 0110).
+
+The fixture releases (`format_0_4`) hold #524's four arrays and `provenance.dbsnp`. Each test
+asserts what the fixture plants before it asserts about it: the rs numbers it asks for are in
+the index, the merged ones are in the alias index only, and one rsid names two rows.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import warnings
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from contract_reader import RELEASES
+from format_0_4 import (
+    ALIASES,
+    RSID_ALIAS_FILENAMES,
+    RSID_INDEX_FILENAMES,
+    cpras,
+    dbsnp_entry,
+    rsid_names,
+)
+
+from ogquery.cpra_query import RsidAlias, RsidAliasWarning, VariantMissWarning
+from ogquery.format import MalformedDbsnpProvenance
+from ogquery.identity import MalformedIdentity
+from ogquery.release import open_release
+from ogquery.resolve import resolve_rows
+from ogquery.rsid_index import MalformedRsidIndex, MissingRsidIndex
+
+pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalForms")
+
+LAYOUTS = [
+    "dense_observed",
+    "dense_completed",
+    "ragged_observed",
+    "ragged_completed",
+    "hybrid_observed",
+    "hybrid_completed",
+]
+
+
+@pytest.fixture(params=LAYOUTS)
+def new(request: pytest.FixtureRequest, built_0_4: Any) -> Path:
+    return Path(built_0_4(request.param))
+
+
+def _query(path: Path) -> Any:
+    return open_release(path).query()
+
+
+def _ids(query: Any) -> list[str]:
+    return [row["analysis_id"] for row in query.analyses_table().values()]
+
+
+class Planted:
+    """What a fixture release's rsid arrays hold, read from the arrays alone."""
+
+    def __init__(self, release: Path) -> None:
+        self.names = rsid_names(release)
+        self.numbers = np.load(release / RSID_INDEX_FILENAMES[0]).tolist()
+        merged = np.load(release / RSID_ALIAS_FILENAMES[0]).tolist()
+        current = np.load(release / RSID_ALIAS_FILENAMES[1]).tolist()
+        assert merged == sorted(ALIASES) and len(current) == len(ALIASES)
+        self.aliases = dict(zip(merged, current, strict=True))
+        # Row 5 and row 6 share an rsid: a multi-allelic site's.
+        self.shared = self.names[5]
+        assert self.shared is not None and self.names[6] == self.shared
+        self.shared_rows = [r for r, n in enumerate(self.names) if n == self.shared]
+        assert self.shared_rows == [5, 6]
+        # A row that names one rsid alone.
+        self.single_row = 10
+        self.single = self.names[self.single_row]
+        assert self.single is not None and self.names.count(self.single) == 1
+        self.merged = min(self.aliases)
+        self.current = f"rs{self.aliases[self.merged]}"
+        assert f"rs{self.merged}" not in self.names, "a merged rsid names no live row"
+        assert self.current in self.names
+        self.current_rows = [r for r, n in enumerate(self.names) if n == self.current]
+        # A row the index does not name: the table's `.`.
+        self.unnamed = [r for r, n in enumerate(self.names) if n is None]
+        assert self.unnamed, "the fixture plants a row with no rsid"
+
+
+# --- seam 1: a hit, an alias, a miss, rs0 -----------------------------------------------
+
+
+def test_an_rsid_names_its_rows_by_one_search_of_the_integer_index(new):
+    planted = Planted(new)
+    axis = open_release(new).variant_axis(aliases=False)
+    for rsid, rows in ((planted.single, [planted.single_row]), (planted.shared, [5, 6])):
+        resolved = axis.resolve_identifiers([rsid])
+        assert resolved.indices.tolist() == rows
+        assert resolved.aliases == () and resolved.misses == ()
+
+
+def test_lookup_by_rsid_gives_the_rows_and_no_alias(new):
+    planted = Planted(new)
+    with _query(new) as q:
+        found = q.lookup([planted.shared], _ids(q))
+        assert found.count > 0
+        assert set(found.variant_index.tolist()) <= {5, 6}
+        assert found.aliases == () and found.misses == ()
+
+
+def test_a_merged_rsid_finds_its_current_rows_and_reports_the_translation(new):
+    planted = Planted(new)
+    asked = f"rs{planted.merged}"
+    release_id = open_release(new).release_id
+    with _query(new) as q:
+        found = q.lookup([asked], _ids(q))
+        assert found.count > 0
+        assert set(found.variant_index.tolist()) <= set(planted.current_rows)
+        assert found.aliases == (RsidAlias(asked, planted.current, release_id),)
+        rows = list(
+            resolve_rows(q._analyses, q._variant_axis, found, include_variant_info=True)
+        )
+    assert {row["rsid"] for row in rows} == {planted.current}, "never the merged one asked"
+
+
+def test_variants_warns_each_translation_as_an_rsid_alias_warning(new):
+    planted = Planted(new)
+    asked = f"rs{planted.merged}"
+    with _query(new) as q, warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        rows = q.variants([asked, planted.single])
+    aliases = [w.message for w in caught if isinstance(w.message, RsidAliasWarning)]
+    assert [w.alias.identifier for w in aliases] == [asked]
+    assert aliases[0].alias.rsid == planted.current
+    assert not [w for w in caught if isinstance(w.message, VariantMissWarning)]
+    assert set(rows) == {*planted.current_rows, planted.single_row}
+    assert {rows[r]["rsid"] for r in planted.current_rows} == {planted.current}
+
+
+def test_phewas_by_a_merged_rsid_reports_it_too(new):
+    planted = Planted(new)
+    asked = f"rs{planted.merged}"
+    with _query(new) as q:
+        found = q.phewas(asked)
+        assert found.aliases and found.aliases[0].identifier == asked
+        assert found.aliases[0].rsid == planted.current
+        assert set(found.variant_index.tolist()) == {min(planted.current_rows)}
+
+
+@pytest.mark.parametrize(
+    "asked", ["rs999999999", "rs4294967295", "rs4294967296", "rs99999999999999"]
+)
+def test_an_absent_rsid_gives_no_row_and_no_diagnostic(new, asked):
+    """Plain absence, a number past uint32 included (spec §4.0): no row, no alias, no miss."""
+    with _query(new) as q:
+        found = q.lookup([asked], _ids(q))
+        assert found.count == 0 and found.aliases == () and found.misses == ()
+        assert q.variants([asked]) == {}
+
+
+@pytest.mark.parametrize("asked", ["rs0", "rs00", "rs007", "rs01"])
+def test_rs0_and_a_leading_zero_are_refused(new, asked):
+    with _query(new) as q:
+        with pytest.raises(MalformedIdentity, match=asked):
+            q.lookup([asked], _ids(q))
+        with pytest.raises(MalformedIdentity, match=asked):
+            q.phewas(asked)
+
+
+def test_a_malformed_rsid_is_refused_before_any_row_is_looked_for(new):
+    planted = Planted(new)
+    with _query(new) as q:
+        with pytest.raises(MalformedIdentity):
+            q.lookup([planted.single, "rs0"], _ids(q))
+
+
+def test_a_rows_rsid_cell_comes_from_the_index(new):
+    planted = Planted(new)
+    with _query(new) as q:
+        table = q.variants_table()
+    assert [table[row]["rsid"] for row in sorted(table)] == planted.names
+    axis = open_release(new).variant_axis(aliases=False)
+    got = axis.rsids_by_indices(
+        np.arange(axis.n_variants), expect_space=axis.index_space
+    ).tolist()
+    assert got == planted.names
+
+
+def test_a_resolved_row_names_its_rsid_or_dot(new):
+    planted = Planted(new)
+    cpra_list = cpras(new)
+    asked = [cpra_list[planted.single_row], cpra_list[planted.unnamed[0]]]
+    with _query(new) as q:
+        found = q.lookup(asked, _ids(q))
+        rows = list(
+            resolve_rows(q._analyses, q._variant_axis, found, include_variant_info=True)
+        )
+    by_cpra = {row["cpra"]: row["rsid"] for row in rows}
+    assert by_cpra[asked[0]] == planted.single
+    assert by_cpra.get(asked[1], ".") == "."
+
+
+def test_an_rsid_and_a_cpra_asked_together_keep_the_cpras_first(new):
+    planted = Planted(new)
+    cpra_list = cpras(new)
+    axis = open_release(new).variant_axis(aliases=False)
+    resolved = axis.resolve_identifiers([planted.single, cpra_list[20]])
+    assert resolved.indices.tolist() == [20, planted.single_row]
+
+
+# --- seam 2: each of the open refusals ---------------------------------------------------
+
+
+def _copy(built_0_4: Any, tmp_path: Path, name: str = "ragged_observed") -> Path:
+    return Path(shutil.copytree(built_0_4(name), tmp_path / "copy"))
+
+
+def _resave(release: Path, name: str, edit: Any) -> None:
+    array = np.load(release / name)
+    np.save(release / name, edit(array))
+
+
+def _refused(release: Path, error: type[Exception], match: str) -> None:
+    with pytest.raises(error, match=match):
+        open_release(release).variant_axis(aliases=False)
+
+
+def _checked(release: Path, match: str) -> None:
+    """Opening is cheap and does not read the arrays through; `check_rsid_indexes` does."""
+    axis = open_release(release).variant_axis(aliases=False)
+    with pytest.raises(MalformedRsidIndex, match=match):
+        axis.check_rsid_indexes()
+
+
+@pytest.mark.parametrize("name", [*RSID_INDEX_FILENAMES, *RSID_ALIAS_FILENAMES])
+def test_a_missing_file_of_the_four_is_refused(built_0_4, tmp_path, name):
+    release = _copy(built_0_4, tmp_path)
+    (release / name).unlink()
+    _refused(release, MissingRsidIndex, name)
+
+
+@pytest.mark.parametrize(
+    ("name", "dtype"),
+    [
+        (RSID_INDEX_FILENAMES[0], "<i4"),
+        (RSID_INDEX_FILENAMES[0], "<u8"),
+        (RSID_INDEX_FILENAMES[1], "<u4"),
+        (RSID_INDEX_FILENAMES[1], "<i8"),
+        (RSID_ALIAS_FILENAMES[0], "<i4"),
+        (RSID_ALIAS_FILENAMES[1], "<u8"),
+        (RSID_INDEX_FILENAMES[0], ">u4"),
+    ],
+)
+def test_a_wrong_dtype_is_refused(built_0_4, tmp_path, name, dtype):
+    release = _copy(built_0_4, tmp_path)
+    _resave(release, name, lambda a: a.astype(dtype))
+    _refused(release, MalformedRsidIndex, name)
+
+
+@pytest.mark.parametrize("name", [*RSID_INDEX_FILENAMES, *RSID_ALIAS_FILENAMES])
+def test_a_two_dimensional_array_is_refused(built_0_4, tmp_path, name):
+    release = _copy(built_0_4, tmp_path)
+    _resave(release, name, lambda a: a.reshape(-1, 1))
+    _refused(release, MalformedRsidIndex, name)
+
+
+def test_files_of_unequal_length_are_refused(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    _resave(release, RSID_INDEX_FILENAMES[1], lambda a: a[:-1])
+    _refused(release, MalformedRsidIndex, "length")
+    other = tmp_path / "other"
+    shutil.copytree(built_0_4("ragged_observed"), other)
+    _resave(other, RSID_ALIAS_FILENAMES[1], lambda a: a[:-1])
+    _refused(other, MalformedRsidIndex, "length")
+
+
+def test_an_unsorted_rsid_index_is_refused(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+
+    def swap(a: np.ndarray) -> np.ndarray:
+        a = a.copy()
+        a[[3, 4]] = a[[4, 3]]
+        return a
+
+    _resave(release, RSID_INDEX_FILENAMES[0], swap)
+    _checked(release, "sorted")
+
+
+def test_an_rs_number_of_zero_is_refused(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    _resave(
+        release, RSID_INDEX_FILENAMES[0], lambda a: np.concatenate([[0], a[1:]]).astype(a.dtype)
+    )
+    _refused(release, MalformedRsidIndex, "rs0")
+
+
+def test_rows_that_do_not_rise_within_an_rs_number_are_refused(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    planted = Planted(release)
+    slots = [k for k, n in enumerate(planted.numbers) if f"rs{n}" == planted.shared]
+    assert len(slots) == 2
+
+    def swap(a: np.ndarray) -> np.ndarray:
+        a = a.copy()
+        a[slots] = a[slots[::-1]]
+        return a
+
+    _resave(release, RSID_INDEX_FILENAMES[1], swap)
+    _checked(release, "does not rise")
+
+
+def test_a_row_outside_the_axis_is_refused(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    n = len(cpras(release))
+
+    def outside(a: np.ndarray) -> np.ndarray:
+        a = a.copy()
+        a[-1] = n
+        return a
+
+    _resave(release, RSID_INDEX_FILENAMES[1], outside)
+    _checked(release, "outside")
+
+
+def test_a_row_named_twice_is_refused(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+
+    def twice(a: np.ndarray) -> np.ndarray:
+        a = a.copy()
+        a[0] = a[1] = 3
+        return a
+
+    _resave(release, RSID_INDEX_FILENAMES[1], twice)
+    _checked(release, "twice|rise")
+
+
+def test_merged_numbers_that_do_not_strictly_rise_are_refused(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    _resave(release, RSID_ALIAS_FILENAMES[0], lambda a: a[::-1].copy())
+    _refused(release, MalformedRsidIndex, "strictly rising")
+    other = tmp_path / "other"
+    shutil.copytree(built_0_4("ragged_observed"), other)
+    _resave(other, RSID_ALIAS_FILENAMES[0], lambda a: np.array([7, 7], dtype=a.dtype))
+    _refused(other, MalformedRsidIndex, "strictly rising")
+
+
+def test_an_alias_of_rs0_is_refused(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    _resave(release, RSID_ALIAS_FILENAMES[1], lambda a: np.array([0, a[1]], dtype=a.dtype))
+    _checked(release, "rs0")
+    other = tmp_path / "other"
+    shutil.copytree(built_0_4("ragged_observed"), other)
+    _resave(other, RSID_ALIAS_FILENAMES[0], lambda a: np.array([0, a[1]], dtype=a.dtype))
+    _refused(other, MalformedRsidIndex, "rs0|strictly")
+
+
+def test_an_alias_whose_current_rsid_is_not_in_the_store_is_refused(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    absent = 3_999_999_999
+    assert absent not in Planted(release).numbers
+    _resave(release, RSID_ALIAS_FILENAMES[1], lambda a: np.array([a[0], absent], dtype=a.dtype))
+    _checked(release, f"rs{absent}")
+
+
+def test_a_merged_number_that_is_a_live_rsid_is_refused(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    live = Planted(release).numbers[3]
+    _resave(release, RSID_ALIAS_FILENAMES[0], lambda a: np.array([a[0], live], dtype=a.dtype))
+    _checked(release, f"rs{live}")
+
+
+def _edit_manifest(release: Path, edit: Any) -> None:
+    path = release / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    edit(manifest)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_a_manifest_without_provenance_dbsnp_is_refused(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    _edit_manifest(release, lambda m: m["provenance"].pop("dbsnp"))
+    _refused(release, MalformedDbsnpProvenance, "provenance.dbsnp")
+
+
+@pytest.mark.parametrize(
+    ("edit", "match"),
+    [
+        (lambda d: d.pop("aliases"), "aliases"),
+        (lambda d: d.update(extra=1), "extra"),
+        (lambda d: d.update(build=157), "build"),
+        (lambda d: d["vcf"].update(md5="AB" * 16), "vcf.md5"),
+        (lambda d: d["merged"].update(sha256="cd" * 16), "merged.sha256"),
+        (lambda d: d["merged"].update(bytes="5"), "merged.bytes"),
+        (lambda d: d["table"].update(format_version=2), "table.format_version"),
+        (lambda d: d["table"].update(format="other"), "table.format"),
+        (lambda d: d["table"].update(sequence_digest="ef" * 32), "sequence_digest"),
+        (lambda d: d["variants"].update(named=-1), "variants.named"),
+        (lambda d: d["variants"].update(absent=True), "variants.absent"),
+        (lambda d: d.update(aliases=1.5), "aliases"),
+    ],
+)
+def test_a_malformed_provenance_dbsnp_is_refused(built_0_4, tmp_path, edit, match):
+    release = _copy(built_0_4, tmp_path)
+    _edit_manifest(release, lambda m: edit(m["provenance"]["dbsnp"]))
+    _refused(release, MalformedDbsnpProvenance, match)
+
+
+def test_the_manifests_counts_must_equal_the_arrays(built_0_4, tmp_path):
+    for n, (key, edit) in enumerate(
+        (
+        ("named", lambda d: d["variants"].update(named=d["variants"]["named"] + 1,
+                                                 absent=d["variants"]["absent"] - 1)),
+        ("aliases", lambda d: d.update(aliases=d["aliases"] + 1)),
+        (r"named \+ absent", lambda d: d["variants"].update(absent=d["variants"]["absent"] + 1)),
+        )
+    ):
+        release = Path(shutil.copytree(built_0_4("ragged_observed"), tmp_path / f"r{n}"))
+        _edit_manifest(release, lambda m, edit=edit: edit(m["provenance"]["dbsnp"]))
+        _refused(release, MalformedDbsnpProvenance, key)
+
+
+def test_a_dense_component_declares_no_dbsnp(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
+    # Absent passes: the fixture's component declares none and opens.
+    open_release(release / "dense")
+    path = release / "dense" / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["provenance"]["dbsnp"] = dbsnp_entry(1, 1, 1)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(MalformedDbsnpProvenance, match="Dense Component"):
+        open_release(release)
+
+
+def test_a_0_3_release_has_no_dbsnp_requirement():
+    open_release(RELEASES / "dense_observed").variant_axis(aliases=False)
+
+
+# --- seam 3: 0.3 reads its string index unchanged ----------------------------------------
+
+
+def test_a_0_3_release_still_reads_its_string_index():
+    axis = open_release(RELEASES / "dense_observed").variant_axis(aliases=False)
+    assert axis.indices_by_alias("rs1003").tolist() == [3]
+    assert axis.rsids_by_indices(np.array([3, 0]), expect_space=axis.index_space).tolist() == [
+        "rs1003",
+        None,
+    ]
+    resolved = axis.resolve_identifiers(["rs1003"])
+    assert resolved.indices.tolist() == [3] and resolved.aliases == ()
+
+
+# --- what a reader checks where it uses the arrays, though opening does not --------------
+
+
+def test_an_alias_to_an_rsid_the_index_lacks_raises_when_asked_not_an_empty_answer(
+    built_0_4, tmp_path
+):
+    release = _copy(built_0_4, tmp_path)
+    planted = Planted(release)
+    _resave(
+        release,
+        RSID_ALIAS_FILENAMES[1],
+        lambda a: np.array([3_999_999_999, a[1]], dtype=a.dtype),
+    )
+    with _query(release) as q:
+        with pytest.raises(MalformedRsidIndex, match="rs3999999999"):
+            q.lookup([f"rs{planted.merged}"], _ids(q))
+        # An rsid that is not that alias is unaffected.
+        assert q.lookup([planted.single], _ids(q)).count > 0
+
+
+def test_a_row_outside_the_axis_raises_when_its_rsid_is_asked(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    planted = Planted(release)
+    n = len(cpras(release))
+    slot = planted.numbers.index(int(planted.single[2:]))
+
+    def outside(a: np.ndarray) -> np.ndarray:
+        a = a.copy()
+        a[slot] = n
+        return a
+
+    _resave(release, RSID_INDEX_FILENAMES[1], outside)
+    with _query(release) as q:
+        with pytest.raises(MalformedRsidIndex, match="outside"):
+            q.lookup([planted.single], _ids(q))
+
+
+def test_a_sound_release_passes_the_full_check(new):
+    open_release(new).variant_axis(aliases=False).check_rsid_indexes()
+
+
+def test_a_0_3_release_has_no_integer_index_to_check():
+    axis = open_release(RELEASES / "dense_observed").variant_axis(aliases=False)
+    with pytest.raises(TypeError, match="0.4.0"):
+        axis.check_rsid_indexes()
+
+
+def test_associations_carry_their_aliases_through_take_remap_and_concat(new):
+    planted = Planted(new)
+    asked = f"rs{planted.merged}"
+    with _query(new) as q:
+        found = q.lookup([asked], _ids(q))
+    assert found.aliases
+    assert found.take(slice(0, 1)).aliases == found.aliases
+    assert found.where(np.ones(found.count, dtype=bool)).aliases == found.aliases
+    from ogquery.associations import Associations
+
+    both = Associations.concat([found, found])
+    assert both.aliases == found.aliases + found.aliases
