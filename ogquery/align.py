@@ -194,8 +194,9 @@ def _clean_snvs(
     declaration that names one of them or none."""
     one_base = (np.char.str_len(first) == 1) & (np.char.str_len(second) == 1)
     bases = np.isin(first, list(VALID_BASES)) & np.isin(second, list(VALID_BASES))
-    clean: npt.NDArray[np.bool_] = one_base & bases & (first != second)
-    return clean & (declared != _CONTRADICTED)
+    named: npt.NDArray[np.bool_] = declared != _CONTRADICTED
+    clean: npt.NDArray[np.bool_] = one_base & bases & (first != second) & named
+    return clean
 
 
 def _align_one(
@@ -204,7 +205,7 @@ def _align_one(
     """One row through `to_cpra`: ``(status, cpra, ref, alt, effect_is_alt)``."""
     try:
         first, second = normalise_allele(a1), normalise_allele(a2)
-        declared = _declared(first, second, ref)
+        declared = declared_reference(first, second, ref)
         result = to_cpra(label, pos, first, second, sequence=genome, declared_ref=declared)
     except VariantNormalisationError:
         return AlignStatus.INVALID_ALLELE, None, None, None, None
@@ -213,7 +214,10 @@ def _align_one(
     return AlignStatus.OK, result.cpra, result.ref, result.alt, result.a1_is_alt
 
 
-def _declared(first: str, second: str, ref: str | None) -> Declared:
+def declared_reference(first: str, second: str, ref: str | None) -> Declared:
+    """Which of the (normalised) alleles ``ref`` declares the reference: ``"a1"``, ``"a2"``, or
+    None where it declares none (None or empty). A REF that is neither raises
+    `VariantNormalisationError`, which `align` reports as `INVALID_ALLELE`."""
     given = "" if ref is None else ref.strip().upper()
     if not given:
         return None
