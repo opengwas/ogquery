@@ -3,7 +3,6 @@ opengwas/opengwasdb#522)."""
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 import numpy as np
@@ -24,28 +23,62 @@ def _differ(a: float, b: float, **tolerance: float) -> bool:
     return bool(found)
 
 
-def _logit(p: float) -> float:
-    return math.log(p / (1 - p))
-
-
-def _at_logit_distance(p: float, distance: float) -> float:
-    return 1 / (1 + math.exp(-(_logit(p) + distance)))
-
-
 def test_a_pair_the_subtraction_forgives_differs_in_logit() -> None:
-    assert abs(_logit(0.011) - _logit(0.010)) == pytest.approx(0.0963, abs=1e-4)
+    # logit(0.011) - logit(0.010) = -4.498799058824342 - -4.59511985013459 = 0.0963 (math.log).
     assert not _differ(0.010, 0.011, eaf_tolerance=DELTA)
     assert _differ(0.010, 0.011, eaf_logit_tolerance=DELTA)
 
 
-@pytest.mark.parametrize("centre", [0.5, 0.02])
-def test_a_hair_inside_agrees_and_a_hair_outside_differs(centre: float) -> None:
-    inside = _at_logit_distance(centre, DELTA * (1 - 1e-6))
-    outside = _at_logit_distance(centre, DELTA * (1 + 1e-6))
+# (centre, a value at logit distance DELTA * (1 - 1e-4), one at DELTA * (1 + 1e-4)): each value is
+# expit(logit(centre) + DELTA * factor), computed once in 40-digit decimal arithmetic.
+HAIRS = [
+    (0.5, 0.50196729309803823, 0.50196768659194524),
+    (0.02, 0.020154820567559462, 0.020154851651885283),
+]
+
+
+@pytest.mark.parametrize(("centre", "inside", "outside"), HAIRS)
+def test_a_hair_inside_agrees_and_a_hair_outside_differs(
+    centre: float, inside: float, outside: float
+) -> None:
     assert not _differ(centre, inside, eaf_logit_tolerance=DELTA)
     assert _differ(centre, outside, eaf_logit_tolerance=DELTA)
     assert not _differ(inside, centre, eaf_logit_tolerance=DELTA)
     assert _differ(outside, centre, eaf_logit_tolerance=DELTA)
+
+
+def test_a_float32_pair_at_the_threshold() -> None:
+    # float32 values whose logit distance from 0.5 is 0.0077913 (inside DELTA) and 0.0079487
+    # (outside), from expit(DELTA * 0.99) and expit(DELTA * 1.01) in decimal arithmetic.
+    centre = np.array([0.5], np.float32)
+    inside = np.array([0.501947820186615], np.float32)
+    outside = np.array([0.5019871592521667], np.float32)
+
+    def found(other: np.ndarray) -> list[str]:
+        return digests.array_differences(
+            {"s": {"q": {"eaf": centre}}}, {"s": {"q": {"eaf": other}}}, eaf_logit_tolerance=DELTA
+        )
+
+    assert found(inside) == []
+    assert found(outside) == ["s/q/eaf"]
+
+
+def test_a_longdouble_just_above_one_is_not_rounded_onto_one() -> None:
+    one = np.longdouble(1)
+    above = np.nextafter(one, np.longdouble(2))
+    assert above > one
+    for delta in (DELTA, 1e9):
+        found = digests.array_differences(
+            {"s": {"q": {"eaf": np.array([one])}}},
+            {"s": {"q": {"eaf": np.array([above])}}},
+            eaf_logit_tolerance=delta,
+        )
+        assert found == ["s/q/eaf"]
+
+
+def test_a_non_float_eaf_differs_in_logit_mode() -> None:
+    ints = {"s": {"q": {"eaf": np.array([0, 1])}}}
+    assert digests.array_differences(ints, ints, eaf_logit_tolerance=DELTA) == ["s/q/eaf"]
 
 
 @pytest.mark.parametrize("delta", [0.0, DELTA, 1e9])

@@ -84,6 +84,7 @@ import numpy as np
 
 from ogquery.analyses import UnknownAnalysisError
 from ogquery.associations import Associations
+from ogquery.encoding import codec
 from ogquery.guard import IndexSpace, ReleaseIdentity
 from ogquery.identity import VariantNormalisationError
 from ogquery.indexed import list_indexed_subsets
@@ -1159,9 +1160,11 @@ def array_differences(
     non-negative number, or the comparison is refused. With `eaf_logit_tolerance` instead
     (ADR 0109 §5 / D2: two releases agree on `eaf` within ``r_a/254 + r_b/254`` **in logit**),
     `eaf` agrees where ``|logit(a) - logit(b)| <= eaf_logit_tolerance``, computed in float64,
-    for a pair strictly inside (0, 1); it is as finite and non-negative, and giving both
-    tolerances is refused. Under it 0 and 1 (infinite logit) agree only with the same value,
-    and a value outside [0, 1] never agrees, not even with itself: nothing is clipped.
+    for a pair strictly inside (0, 1); it is as finite and non-negative. Zero turns a
+    tolerance off; two non-zero tolerances conflict and are refused. Under it 0 and 1
+    (infinite logit) agree only with the same value, and a value outside [0, 1] never agrees,
+    not even with itself: nothing is clipped, and a float wider than float64 or a dtype that
+    is not floating differs.
     NaN at the same place is equal, and so is the same infinity, anywhere; an infinity is
     never within a tolerance of a finite value. A Rho answer is compared bitwise (§8b): a
     signed zero differs from its opposite. A variant table is compared column by column, and
@@ -1252,29 +1255,43 @@ def _bits_agree(a: np.ndarray, b: np.ndarray) -> bool:
     return bool(np.array_equal(a, b))
 
 
+def _finite_pairs(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """The finite values of two float arrays, or None where they already disagree.
+
+    The one owner of the special-value rules: shapes equal; NaN at the same places; the same
+    infinity at the same places. An infinity is never matched with a finite value."""
+    if a.shape != b.shape:
+        return None
+    nan = np.isnan(a)
+    if not np.array_equal(nan, np.isnan(b)):
+        return None
+    infinite = np.isinf(a)
+    if not np.array_equal(infinite, np.isinf(b)) or not np.array_equal(a[infinite], b[infinite]):
+        return None
+    finite = ~(nan | infinite)
+    return a[finite], b[finite]
+
+
 def _logit_agree(a: np.ndarray, b: np.ndarray, tolerance: float) -> bool:
     """Whether frequencies `a` and `b` agree within `tolerance` in logit (ADR 0109 §5 / D2).
 
-    NaN and infinities follow `_arrays_agree`; 0 and 1 agree only with the same value; a
-    finite value outside [0, 1] agrees with nothing."""
-    if a.shape != b.shape or a.dtype.kind != "f" or b.dtype.kind != "f":
+    The special-value rules are `_finite_pairs`'; 0 and 1 agree only with the same value; a
+    finite value outside [0, 1] agrees with nothing, tested in the array's own dtype before
+    any widening, so a value just above 1 cannot round onto it. A float wider than float64
+    is never compared (it differs), and neither is a dtype that is not floating."""
+    if a.dtype.kind != "f" or b.dtype.kind != "f" or max(a.itemsize, b.itemsize) > 8:
         return False
-    a, b = a.astype("float64"), b.astype("float64")
-    nan, infinite = np.isnan(a), np.isinf(a)
-    if not (np.array_equal(nan, np.isnan(b)) and np.array_equal(infinite, np.isinf(b))):
+    pairs = _finite_pairs(a, b)
+    if pairs is None:
         return False
-    if not np.array_equal(a[infinite], b[infinite]):
+    x, y = pairs
+    if np.any((x < 0) | (x > 1) | (y < 0) | (y > 1)):
         return False
-    finite = ~(nan | infinite)
-    a, b = a[finite], b[finite]
-    if np.any((a < 0) | (a > 1) | (b < 0) | (b > 1)):
+    x, y = x.astype("float64"), y.astype("float64")
+    inside = (x > 0) & (x < 1) & (y > 0) & (y < 1)
+    if not np.array_equal(x[~inside], y[~inside]):
         return False
-    inside = (a > 0) & (a < 1) & (b > 0) & (b < 1)
-    if not np.array_equal(a[~inside], b[~inside]):
-        return False
-    x, y = a[inside], b[inside]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        gap = np.abs(np.log(x / (1 - x)) - np.log(y / (1 - y)))
+    gap = np.abs(codec.logit(x[inside]) - codec.logit(y[inside]))
     return bool(np.all(gap <= tolerance))
 
 
@@ -1282,16 +1299,10 @@ def _arrays_agree(a: np.ndarray, b: np.ndarray, tolerance: float) -> bool:
     if a.shape != b.shape:
         return False
     if a.dtype.kind == "f" and b.dtype.kind == "f":
-        nan = np.isnan(a)
-        if not np.array_equal(nan, np.isnan(b)):
+        pairs = _finite_pairs(a, b)
+        if pairs is None:
             return False
-        infinite = np.isinf(a)
-        if not np.array_equal(infinite, np.isinf(b)) or not np.array_equal(
-            a[infinite], b[infinite]
-        ):
-            return False
-        finite = ~(nan | infinite)
-        return bool(np.all(np.abs(a[finite].astype("float64") - b[finite]) <= tolerance))
+        return bool(np.all(np.abs(pairs[0].astype("float64") - pairs[1]) <= tolerance))
     if a.dtype.kind == "O" or b.dtype.kind == "O":
         return all(_values_equal(x, y) for x, y in zip(a.ravel(), b.ravel(), strict=True))
     return bool(np.array_equal(a, b))
