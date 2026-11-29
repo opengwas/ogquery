@@ -1167,8 +1167,8 @@ def array_differences(
     signed zero differs from its opposite. A variant table is compared column by column, and
     its names apart from its numbers: a name that differs is reported as
     ``names/<section>/<question>/<column>`` and fails no number, so the proof can hold the
-    name differences against the variants splice listed (§7). A refusal is compared by type and message. The sections and questions of the two
-    must be the same.
+    name differences against the variants splice listed (§7). A refusal
+    is compared by type and message. The sections and questions of the two must be the same.
 
     **Not compared:** the columns counted from the Clumps, `RECLUMPED_COLUMNS`
     (``n_loci_5e8``, ``n_unclumped_5e8``). ADR 0109 §8b: Clumps are re-clumped, not compared
