@@ -51,6 +51,7 @@ class CpraSidecar(AlidSidecar):
 
     FILENAMES: ClassVar[tuple[str, ...]] = CPRA_SIDECAR_FILENAMES
     WHAT: ClassVar[str] = "CPRA sidecar"
+    KEY: ClassVar[str] = "CPRA"
 
 
 class SourceCpraSidecar(SourceAlidSidecar):
@@ -59,3 +60,4 @@ class SourceCpraSidecar(SourceAlidSidecar):
 
     FILENAMES: ClassVar[tuple[str, ...]] = SOURCE_CPRA_SIDECAR_FILENAMES
     WHAT: ClassVar[str] = "source_cpra sidecar"
+    SOURCE: ClassVar[str] = "source_cpra"

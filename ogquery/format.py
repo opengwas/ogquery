@@ -613,6 +613,14 @@ def _require_declarations(manifest: _HasManifestFields, form: CpraNormalForm) ->
     `provenance.admission`, each of the JSON types spec §2 gives. Their content is the engine's
     validation rules' (§20.0a); here only what a reader relies on is checked: the entries are
     there, their shape and types, and the two equalities §2 states."""
+    require_reference_sequence(manifest, form)
+    require_admission(manifest.provenance.get("admission", ABSENT))
+
+
+def require_reference_sequence(manifest: _HasManifestFields, form: CpraNormalForm) -> None:
+    """`provenance.reference_sequence` is declared, of spec §2's keys and types, and equal to
+    `form`'s sequence where §2 says (`UnsupportedCpraNormalForm` otherwise). One of the two
+    declaration checks `cpra_normal_form` makes, public so a validator judges each by itself."""
     provenance = manifest.provenance
     where = "provenance.reference_sequence"
     sequence = provenance.get("reference_sequence", ABSENT)
@@ -646,10 +654,11 @@ def _require_declarations(manifest: _HasManifestFields, form: CpraNormalForm) ->
             f"{where}.sha256 must be 64 lower-case hex characters (spec §2); this one is "
             f"{sequence['sha256']!r}"
         )
-    _require_admission(provenance.get("admission", ABSENT))
 
 
-def _require_admission(admission: Any) -> None:
+def require_admission(admission: Any) -> None:
+    """`provenance.admission` is `{rules, dropped}`, `rules` a string and `dropped` reasons
+    to JSON integers of at least 0 (spec §2; `UnsupportedCpraNormalForm` otherwise)."""
     where = "provenance.admission"
     if not isinstance(admission, dict) or set(admission) != {"rules", "dropped"}:
         raise UnsupportedCpraNormalForm(
