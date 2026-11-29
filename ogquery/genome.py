@@ -31,7 +31,7 @@ import hashlib
 import json
 import os
 import re
-import tempfile
+import secrets
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -189,9 +189,17 @@ def _publish(temporary: Path, final: Path) -> None:
 
 
 def _temporary(path: Path) -> Path:
-    handle, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    os.close(handle)
-    return Path(name)
+    """A new, empty file beside ``path`` under a name nobody else holds, whose mode follows the
+    umask as a plain file creation's does: `tempfile.mkstemp` makes its files 0600, which would
+    make a genome built to be shared unreadable to whoever it is shared with. Created by
+    `O_EXCL`, so a name taken is never reused."""
+    while True:
+        name = path.parent / f".{path.name}.{secrets.token_hex(8)}.tmp"
+        try:
+            os.close(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+        except FileExistsError:
+            continue
+        return name
 
 
 def _write_contigs(target: Path, contigs: Iterable[tuple[str, Iterable[str | bytes]]]) -> _Written:

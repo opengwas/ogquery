@@ -1,0 +1,1 @@
+**`write_byte_genome` creates its files with the process's umask**, as a plain file creation does, not 0600 as `tempfile.mkstemp` made them, which left a genome built for a team unreadable to it (opengwas/ogquery#19). The missing-index message reads "carries an ALID index" (it read "a ALID") and "a CPRA index" on a 0.4.0 release.

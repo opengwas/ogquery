@@ -285,3 +285,24 @@ def _edit_sidecar(path: Path, edit: object) -> None:
     document = json.loads(sidecar.read_text(encoding="utf-8"))
     edit(document)  # type: ignore[operator]
     sidecar.write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+@pytest.mark.parametrize("umask", [0o022, 0o002, 0o077, 0o027])
+def test_the_files_follow_the_umask_as_a_normal_file_creation_does(
+    tmp_path: Path, umask: int
+) -> None:
+    """`mkstemp` makes its files 0600, whatever the umask: a genome built for a team to read is
+    unreadable to it. The writer's files take the mode a plain `open` would give them."""
+    previous = os.umask(umask)
+    try:
+        written = _write(tmp_path / "g.bytes", [("1", ["GATC"])])
+        plain = tmp_path / "plain"
+        plain.write_bytes(b"x")
+    finally:
+        os.umask(previous)
+    want = plain.stat().st_mode & 0o777
+    assert want == 0o666 & ~umask
+    assert written.stat().st_mode & 0o777 == want
+    assert sidecar_path(written).stat().st_mode & 0o777 == want
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["g.bytes", "g.bytes.json", "plain"]

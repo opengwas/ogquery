@@ -218,9 +218,9 @@ def open_alid_index(store_path: str | Path, format_version: str) -> AlidIndex:
     kind = alid_index_kind(format_version)
     opened = kind.open(store_path)
     if opened is None:
-        name = "CPRA" if carries_cpra(format_version) else "ALID"
+        name = "a CPRA" if carries_cpra(format_version) else "an ALID"
         raise MissingAlidIndex(
-            f"{store_path}: format_version {format_version} carries a {name} index in "
+            f"{store_path}: format_version {format_version} carries {name} index in "
             f"{', '.join(kind.FILENAMES)}, which is missing; the release is incomplete. "
             "Rebuild it, or rewrite it from an intact source (spec §1, §4)"
         )
