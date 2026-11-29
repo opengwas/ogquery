@@ -23,7 +23,11 @@ from ogquery.guard import ReleaseIdentity
 from ogquery.manifest import StoreManifest
 from ogquery.release import open_release
 from ogquery.top_hits import (
+    ANCESTRY_STORE_ENTRY_KEYS,
+    ANCESTRY_STORES,
     CLUMPS_ATTRIBUTE_KEYS,
+    MT_ENTRY_KEYS,
+    MT_STORES,
     Y_ENTRY_KEYS,
     Y_STORES,
     MalformedClumps,
@@ -31,6 +35,7 @@ from ogquery.top_hits import (
     TopHitTier,
     TopHitTiers,
     declares_clumps_of,
+    ld_stores_problem,
 )
 
 OFFSETS = [0, 2, 2, 5]
@@ -294,3 +299,87 @@ def test_a_malformed_ld_stores_y_is_refused_by_name(
     tier = _tier(root, _with_y(value)(root))
     with pytest.raises(MalformedClumps, match=named):
         tier.clumps(expect_space=tier.index_space)
+
+
+def _mt_entry() -> dict[str, Any]:
+    """An `ld_stores_mt` entry: the same keys as an `ld_stores_y` entry (§18.1)."""
+    return {key: 1 for key in sorted(MT_ENTRY_KEYS)}
+
+
+def _with_mt(value: Any) -> Callable[..., Any]:
+    return _attribute(lambda attrs: attrs["clumps"].update({MT_STORES: value}))
+
+
+def test_the_mt_entry_keys_are_the_y_entry_keys() -> None:
+    assert MT_ENTRY_KEYS == Y_ENTRY_KEYS
+
+
+def test_a_clumps_group_without_ld_stores_mt_reads(root: zarr.Group) -> None:
+    tier = _tier(root)
+    clumps = tier.clumps(expect_space=tier.index_space)
+    assert clumps is not None
+    assert MT_STORES not in clumps.attribute
+
+
+@pytest.mark.parametrize("value", [{}, {"EUR": _mt_entry(), "AFR": _mt_entry()}],
+                         ids=["no-ancestry-has-one", "two-ancestries"])
+def test_a_clumps_group_with_ld_stores_mt_reads_it_whole(root: zarr.Group, value: Any) -> None:
+    tier = _tier(root, _with_mt(value)(root))
+    clumps = tier.clumps(expect_space=tier.index_space)
+    assert clumps is not None
+    assert clumps.attribute[MT_STORES] == value
+
+
+def _mt_entry_without(key: str) -> dict[str, Any]:
+    entry = _mt_entry()
+    del entry[key]
+    return entry
+
+
+@pytest.mark.parametrize(("value", "named"), [
+    (None, r"ld_stores_mt is None, not an object"),
+    ([_mt_entry()], r"ld_stores_mt is \[.*\], not an object"),
+    ({"EUR": 1}, r"ld_stores_mt\['EUR'\] is 1, not an object"),
+    ({"EUR": _mt_entry_without("r_scale")}, r"ld_stores_mt\['EUR'\] lacks \['r_scale'\]"),
+    ({"EUR": _mt_entry_without("n") | {"extra": 1}, "AFR": _mt_entry()},
+     r"ld_stores_mt\['EUR'\] lacks \['n'\]"),
+], ids=["null", "array", "entry-not-object", "missing-key", "one-of-two"])
+def test_a_malformed_ld_stores_mt_is_refused_by_name(
+    root: zarr.Group, value: Any, named: str
+) -> None:
+    tier = _tier(root, _with_mt(value)(root))
+    with pytest.raises(MalformedClumps, match=named):
+        tier.clumps(expect_space=tier.index_space)
+
+
+def test_a_malformed_ld_stores_mt_is_refused_beside_a_sound_ld_stores_y(
+    root: zarr.Group,
+) -> None:
+    def both(group: zarr.Group) -> Any:
+        _with_y({"EUR": _y_entry()})(group)
+        return _with_mt({"EUR": 1})(group)
+
+    tier = _tier(root, both(root))
+    with pytest.raises(MalformedClumps, match=r"ld_stores_mt\['EUR'\] is 1"):
+        tier.clumps(expect_space=tier.index_space)
+
+
+@pytest.mark.parametrize("store", sorted(ANCESTRY_STORES))
+def test_every_entry_key_of_a_store_is_required_of_its_entries(
+    root: zarr.Group, store: str
+) -> None:
+    keys = ANCESTRY_STORES[store]
+    for key in sorted(keys):
+        entry = {k: 1 for k in keys if k != key}
+        attribute = {store: {"EUR": entry}}
+        assert ld_stores_problem(attribute, "w", store) == f"w's {store}['EUR'] lacks [{key!r}]"
+
+
+def test_the_ancestry_stores_are_ld_stores_y_and_ld_stores_mt() -> None:
+    assert ANCESTRY_STORES == {Y_STORES: Y_ENTRY_KEYS, MT_STORES: MT_ENTRY_KEYS}
+    assert Y_ENTRY_KEYS == ANCESTRY_STORE_ENTRY_KEYS == MT_ENTRY_KEYS
+
+
+def test_a_key_that_is_not_an_ancestry_store_is_refused() -> None:
+    with pytest.raises(KeyError, match="ld_stores_x"):
+        ld_stores_problem({"ld_stores_x": {}}, "w", "ld_stores_x")

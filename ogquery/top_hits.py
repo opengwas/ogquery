@@ -172,8 +172,17 @@ CLUMPS_ENTRY_KEYS = frozenset({
 Y_STORES = "ld_stores_y"
 #: An `ld_stores_y` entry's keys: an `ld_stores` entry's, without the row counts, which the
 #: ancestry's `ld_stores` entry holds for all its Analyses' rows, Y's among them (§18.1).
-Y_ENTRY_KEYS = CLUMPS_ENTRY_KEYS - {
+ANCESTRY_STORE_ENTRY_KEYS = CLUMPS_ENTRY_KEYS - {
     "analyses", "rows_clumped", "rows_absent", "rows_ambiguous", "indel_rows_by_sorted_spelling",
+}
+Y_ENTRY_KEYS = ANCESTRY_STORE_ENTRY_KEYS
+#: The attribute's MT Stores, by ancestry (§18.1): written always, optional when read, like
+#: `Y_STORES`, and with entries of the same keys as a Y entry.
+MT_STORES = "ld_stores_mt"
+MT_ENTRY_KEYS = ANCESTRY_STORE_ENTRY_KEYS
+#: Each per-ancestry store key of the attribute with the keys its entries must hold.
+ANCESTRY_STORES: Mapping[str, frozenset[str]] = {
+    Y_STORES: Y_ENTRY_KEYS, MT_STORES: MT_ENTRY_KEYS,
 }
 
 
@@ -413,25 +422,37 @@ def clumps_attribute_problem(default: Any) -> str | None:
     missing = sorted(CLUMPS_ATTRIBUTE_KEYS - set(attribute))
     if missing:
         return f"{where}'s {CLUMPS_ATTRIBUTE!r} attribute lacks {missing}"
-    return y_stores_problem(attribute, where)
+    for key in ANCESTRY_STORES:
+        problem = ld_stores_problem(attribute, where, key)
+        if problem:
+            return problem
+    return None
+
+
+def ld_stores_problem(attribute: Mapping[str, Any], where: str, key: str) -> str | None:
+    """What is wrong with the attribute's per-ancestry stores under `key` (`Y_STORES` or
+    `MT_STORES`; any other key is a `KeyError`), if it holds any: an object of entries, each an
+    object with every key `ANCESTRY_STORES` gives that key (§18.1, ADR 0109). The key is
+    optional, so a group without it reads; what its entries' values mean is validation's to
+    judge."""
+    entry_keys = ANCESTRY_STORES[key]
+    if key not in attribute:
+        return None
+    stores = attribute[key]
+    if not isinstance(stores, Mapping):
+        return f"{where}'s {key} is {stores!r}, not an object"
+    for ancestry, entry in sorted(stores.items()):
+        if not isinstance(entry, Mapping):
+            return f"{where}'s {key}[{ancestry!r}] is {entry!r}, not an object"
+        lacking = sorted(entry_keys - set(entry))
+        if lacking:
+            return f"{where}'s {key}[{ancestry!r}] lacks {lacking}"
+    return None
 
 
 def y_stores_problem(attribute: Mapping[str, Any], where: str) -> str | None:
-    """What is wrong with the attribute's `ld_stores_y`, if it holds one: an object of entries,
-    each an object with every key of `Y_ENTRY_KEYS` (§18.1, ADR 0109). The key is optional, so a
-    group without it reads; what its entries' values mean is validation's to judge."""
-    if Y_STORES not in attribute:
-        return None
-    stores = attribute[Y_STORES]
-    if not isinstance(stores, Mapping):
-        return f"{where}'s {Y_STORES} is {stores!r}, not an object"
-    for ancestry, entry in sorted(stores.items()):
-        if not isinstance(entry, Mapping):
-            return f"{where}'s {Y_STORES}[{ancestry!r}] is {entry!r}, not an object"
-        lacking = sorted(Y_ENTRY_KEYS - set(entry))
-        if lacking:
-            return f"{where}'s {Y_STORES}[{ancestry!r}] lacks {lacking}"
-    return None
+    """What is wrong with the attribute's `ld_stores_y`: `ld_stores_problem` under `Y_STORES`."""
+    return ld_stores_problem(attribute, where, Y_STORES)
 
 
 def declares_clumps_of(declaration: Any, key: str) -> bool:
