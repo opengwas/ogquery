@@ -147,12 +147,25 @@ def _unrising_pairs(
                 yield before, after
 
 
-def write_alid_sidecar(store_path: str | Path, alids: Sequence[str]) -> None:
-    """Write the four sidecar files for `alids` (one per row, in row order) into `store_path`."""
+def write_alid_sidecar(
+    store_path: str | Path,
+    alids: Sequence[str],
+    *,
+    filenames: Sequence[str] = ALID_SIDECAR_FILENAMES,
+) -> None:
+    """Write the four sidecar files for `alids` (one per row, in row order) into `store_path`.
+
+    ``filenames`` names the four files: the ALID sidecar's by default, the CPRA sidecar's
+    (`ogquery.cpra_sidecar.CPRA_SIDECAR_FILENAMES`) for a 0.4.0 release, which is this
+    layout under other names."""
+    if len(filenames) != len(ALID_SIDECAR_FILENAMES):
+        raise ValueError(
+            f"the sidecar is {len(ALID_SIDECAR_FILENAMES)} files, not {len(filenames)}"
+        )
     encoded = encode_alids(alids)
     store = Path(store_path)
     arrays = (encoded.utf8, encoded.offsets, encoded.keys, encoded.order)
-    for name, array in zip(ALID_SIDECAR_FILENAMES, arrays, strict=True):
+    for name, array in zip(filenames, arrays, strict=True):
         np.save(store / name, array)
 
 

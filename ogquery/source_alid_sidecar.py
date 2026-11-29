@@ -158,14 +158,26 @@ def _encoded(row: int, value: str | None) -> bytes:
 
 
 def write_source_alid_sidecar(
-    store_path: str | Path, values: Sequence[str | None], alids: Sequence[str]
+    store_path: str | Path,
+    values: Sequence[str | None],
+    alids: Sequence[str],
+    *,
+    filenames: Sequence[str] = SOURCE_ALID_SIDECAR_FILENAMES,
 ) -> None:
     """Write the three sidecar files for `values` (one per row, in row order, beside
-    each row's ALID in `alids`) into `store_path`."""
+    each row's ALID in `alids`) into `store_path`.
+
+    ``filenames`` names the three files: the `source_alid` sidecar's by default, the
+    `source_cpra` sidecar's (`ogquery.cpra_sidecar.SOURCE_CPRA_SIDECAR_FILENAMES`) for a
+    0.4.0 release, which is this layout under other names."""
+    if len(filenames) != len(SOURCE_ALID_SIDECAR_FILENAMES):
+        raise ValueError(
+            f"the sidecar is {len(SOURCE_ALID_SIDECAR_FILENAMES)} files, not {len(filenames)}"
+        )
     encoded = encode_source_alids(values, alids)
     store = Path(store_path)
     arrays = (encoded.state, encoded.utf8, encoded.offsets)
-    for name, array in zip(SOURCE_ALID_SIDECAR_FILENAMES, arrays, strict=True):
+    for name, array in zip(filenames, arrays, strict=True):
         np.save(store / name, array)
 
 
