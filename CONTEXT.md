@@ -107,10 +107,13 @@ An rsid dbSNP has merged into another, asked of a 0.4.0 release: its alias index
 (`variant_rsid_alias_*.npy`) gives the current rsid, whose rows answer, and the translation is
 reported, never silent: an `RsidAlias` (`identifier` as asked, `rsid` the current one,
 `release_id`) on `Associations.aliases`, warned by `variants()` as `RsidAliasWarning`. A row
-answered carries its current rsid. An rsid the release holds under neither name is a plain
+answered carries its current rsid. "Never silent" holds for queries, which report through
+`resolve_identifiers`; the axis's row-only methods (`indices_by_alias`, `index_of`,
+`by_identifier`, `indices_by_identifiers`) translate without reporting, and say so. An rsid the release holds under neither name is a plain
 absence; `rs0` and a leading zero are refused (`MalformedIdentity`). The rsid index is integers
-(`rs1235` is 1235), one binary search each, and its order is checked by the validator, not at open
-(`VariantAxis.check_rsid_indexes`).
+(`rs1235` is 1235), one binary search each, and its order and forbidden values are checked once on first use, before any answer, and the
+cross-index checks by the validator (`VariantAxis.check_rsid_indexes`). TEMPORARY (epic #525): a
+0.4.0 release with neither rsid files nor `provenance.dbsnp` opens, and raises on any rsid.
 
 **Clean Install**:
 A fresh virtual environment into which `pip install ogquery` was run with source builds

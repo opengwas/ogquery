@@ -61,6 +61,7 @@ CONDITIONAL: dict[str, str] = {
     "ogquery.alid_index.FixedWidthAlidIndex.alids": _BOUND,
     "ogquery.panel_axis.PanelAlidIndex.alids": _BOUND,
     "ogquery.rsid_index.RsidIndex.rsids": _BOUND,
+    "ogquery.rsid_integer_index.RsidIntegerIndex.rsids": _BOUND,
     "ogquery.position_sidecar.PositionSidecar.chromosomes_of": _BOUND,
     "ogquery.position_sidecar.PositionSidecar.placements": _BOUND,
     "ogquery.position_sidecar.PositionSidecar.misplaced": _BOUND,

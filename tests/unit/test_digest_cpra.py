@@ -44,7 +44,10 @@ def test_a_0_4_release_is_answered_and_digested(new):
     assert answers["variant_reads"]
 
 
-def test_a_0_4_projection_puts_the_source_cpra_apart_as_a_name(new):
+def test_a_0_4_projection_puts_the_source_cpra_apart_as_a_name(built_0_4):
+    """One layout: the projection's naming does not depend on it, and each smoke test above
+    already digests every layout (this probe is the costly one)."""
+    new = Path(built_0_4("ragged_observed"))
     with digests.open_query(new) as q:
         reference = digests.reference_of(q)
     arrays = digests.projected_arrays(new, reference)

@@ -79,7 +79,13 @@ from ogquery.rsid_index import (
     MissingRsidIndex,
     RsidIndex,
 )
-from ogquery.rsid_integer_index import RsidAliasIndex, RsidIntegerIndex, open_rsid_indexes
+from ogquery.rsid_integer_index import (
+    RsidAliasIndex,
+    RsidIntegerIndex,
+    open_rsid_indexes,
+    require_rsid_support_consistent,
+    rsid_pending,
+)
 from ogquery.source_alid_sidecar import (
     MissingSourceAlidSidecar,
     SourceAlidSidecar,
@@ -378,7 +384,15 @@ class VariantAxis:
         # before that index existed). On 0.3.0 it is also how a row's rsID is named,
         # so a 0.3.0 release without it is refused rather than read as naming none.
         self._rsid_index: RsidIndex | None
+        #: TEMPORARY (epic #525): a 0.4.0 release before #524's stage B has no rsid support.
+        self._rsid_pending = False
         if manifest is not None and self._form is not None:
+            self._rsid_pending = not require_rsid_support_consistent(
+                self.store_path, manifest.provenance
+            )
+        if self._rsid_pending:
+            self._rsid_index = None
+        elif manifest is not None and self._form is not None:
             self._rsid_index, self._alias_index = open_rsid_indexes(
                 self.store_path, self._n_variants
             )
@@ -498,6 +512,11 @@ class VariantAxis:
         rsid names want `indices_by_identifiers`, which returns all of them.
         A caller that needs only the row's index wants `index_of`, which reads
         no Variant Table row.
+
+        On a 0.4.0 release a merged rsid is translated to its current one **without being
+        reported**: this method returns rows only. A query that must report the translation
+        asks `resolve_identifiers`, whose `IdentifierResolution.aliases` carries each
+        `RsidAlias`.
         """
         parsed = None if self._cpra else parse_canonical_alid(identifier)
         if parsed is not None:
@@ -510,6 +529,11 @@ class VariantAxis:
 
         The lowest row among those `indices_by_identifiers` finds, so it reads no
         Variant Table row a search index could answer.
+
+        On a 0.4.0 release a merged rsid is translated to its current one **without being
+        reported**: this method returns rows only. A query that must report the translation
+        asks `resolve_identifiers`, whose `IdentifierResolution.aliases` carries each
+        `RsidAlias`.
         """
         indices = self.indices_by_identifiers([identifier])
         return int(indices.min()) if len(indices) else None
@@ -520,6 +544,11 @@ class VariantAxis:
         Empty when the store has no rsid index (built before issue #109), when
         the rsid is unknown, or when `alias` is the table's blank marker `.` --
         a row with no rsid is not reachable by asking for one.
+
+        On a 0.4.0 release a merged rsid is translated to its current one **without being
+        reported**: this method returns rows only. A query that must report the translation
+        asks `resolve_identifiers`, whose `IdentifierResolution.aliases` carries each
+        `RsidAlias`.
         """
         # An identifier too long to encode was never indexed (see
         # `_write_rsid_index`), so a truncated query could only ever produce a
@@ -550,6 +579,11 @@ class VariantAxis:
         the rsids' rows, each rsid's rows ascending, in the order the rsids were
         asked. A Dense `lookup` keeps this order; a Ragged or Hybrid `lookup`
         returns its associations in row order whatever it was asked.
+
+        On a 0.4.0 release a merged rsid is translated to its current one **without being
+        reported**: this method returns rows only. A query that must report the translation
+        asks `resolve_identifiers`, whose `IdentifierResolution.aliases` carries each
+        `RsidAlias`.
         """
         return self.resolve_identifiers(identifiers).indices
 
@@ -588,6 +622,8 @@ class VariantAxis:
         caller that wants the answer before trusting the release.
 
         Raises `TypeError` on a release before 0.4.0, which has no such indexes."""
+        if self._rsid_pending:
+            raise rsid_pending(self.store_path)
         if not isinstance(self._rsid_index, RsidIntegerIndex) or self._alias_index is None:
             raise TypeError("only a format 0.4.0 release has an integer rsid index to check")
         self._rsid_index.check()
@@ -600,6 +636,10 @@ class VariantAxis:
         one of the alias index and one of the rsid index for the current number. An rsid
         neither holds names no row and gives no diagnostic; an alias whose current rsid the
         rsid index lacks is a malformed release, not an absent rsid."""
+        if self._rsid_pending and identifiers:
+            raise rsid_pending(self.store_path)
+        if not identifiers:
+            return [], []
         assert isinstance(self._rsid_index, RsidIntegerIndex) and self._alias_index is not None
         release_id = self.identity.release_id
         rows: list[int] = []
@@ -800,6 +840,8 @@ class VariantAxis:
         """
         require_space(self.index_space, expect_space, "a variant index")
         vi = np.asarray(variant_index, dtype=np.int64).reshape(-1)
+        if self._rsid_pending:
+            raise rsid_pending(self.store_path)
         if not self.reads_table:
             assert self._rsid_index is not None, "a 0.3.0 or 0.4.0 axis is refused without one"
             return self._rsid_index.rsids(vi, self.n_variants, expect_space=self.index_space)

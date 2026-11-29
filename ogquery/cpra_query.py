@@ -156,7 +156,8 @@ def is_rsid(identifier: str) -> bool:
 def rsid_number(identifier: str) -> int:
     """The rs number of the rsID `identifier` (`rs1235` is 1235), as dbSNP spells one: a decimal
     number with no leading zero, and not rs0. `MalformedIdentity` naming it otherwise. A number
-    past `RSID_NUMBER_MAX` is returned as it is, for the caller to find absent."""
+    past `RSID_NUMBER_MAX` is returned as `RSID_NUMBER_MAX + 1`, whatever its length (a decimal
+    string is never converted past ten digits), for the caller to find absent (spec §4.0)."""
     text = str(identifier)
     digits = text[2:]
     if not is_rsid(text) or digits.startswith("0"):
@@ -164,7 +165,7 @@ def rsid_number(identifier: str) -> int:
             f"{text!r} is not an rsid: dbSNP spells one `rs` and a decimal number with no "
             "leading zero, and rs0 names nothing (spec §4.0)"
         )
-    return int(digits)
+    return int(digits) if len(digits) <= len(str(RSID_NUMBER_MAX)) else RSID_NUMBER_MAX + 1
 
 
 def parse_cpra(identifier: str) -> ParsedCpra:

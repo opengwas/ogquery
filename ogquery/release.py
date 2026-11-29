@@ -50,6 +50,7 @@ from ogquery.guard import ReleaseIdUnknown
 from ogquery.hybrid import DENSE_TO_SHARED_FILENAME
 from ogquery.manifest import StoreManifest, release_scope_of
 from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
+from ogquery.rsid_integer_index import require_rsid_support_consistent
 from ogquery.top_hits import TopHitTiers
 from ogquery.variant_axis import (
     LegacyTableOpener,
@@ -322,6 +323,17 @@ def open_release(path: str | Path, *, legacy: LegacyTableOpener | None = None) -
     return release
 
 
+def _require_no_dbsnp_on_component(component: StoreManifest, where: Path) -> None:
+    """Refuse a Hybrid's Dense Component that carries `provenance.dbsnp`, null included: the
+    root manifest carries it and the component's does not (spec §2). The one check both entry
+    points call: opening the Hybrid's root, and opening the component directly."""
+    if "dbsnp" in component.provenance:
+        raise MalformedDbsnpProvenance(
+            f"{where} is a Hybrid's Dense Component, which declares no provenance.dbsnp: "
+            "the root manifest does (spec §2)"
+        )
+
+
 def _require_hybrid_declarations_equal(release: StoreRelease) -> None:
     """A 0.4.0 Hybrid declares its form, reference sequence and admission in both manifests,
     its root's and its Dense Component's, each equal in the two (spec §2): refused here, from
@@ -336,11 +348,8 @@ def _require_hybrid_declarations_equal(release: StoreRelease) -> None:
                 release.manifest, str(release.path / "manifest.json"),
                 held, str(component / "manifest.json"),
             )
-            if "dbsnp" in held.provenance:
-                raise MalformedDbsnpProvenance(
-                    f"{component / 'manifest.json'} is a Hybrid's Dense Component, which "
-                    "declares no provenance.dbsnp: the root manifest does (spec §2)"
-                )
+            _require_no_dbsnp_on_component(held, component / "manifest.json")
+        require_rsid_support_consistent(release.path, release.manifest.provenance)
         return
     root = release_scope_of(release.path, manifest=release.manifest).hybrid_root
     if root is not None:
@@ -348,3 +357,6 @@ def _require_hybrid_declarations_equal(release: StoreRelease) -> None:
             release.manifest, str(release.path / "manifest.json"),
             StoreManifest.load(root), str(root / "manifest.json"),
         )
+        _require_no_dbsnp_on_component(release.manifest, release.path / "manifest.json")
+    else:
+        require_rsid_support_consistent(release.path, release.manifest.provenance)

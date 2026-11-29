@@ -12,7 +12,7 @@ Four plain `.npy` files beside the Variant Table, all one-dimensional, read memo
 `RsidAliasIndex` answers a merged number with its current one. `open_rsid_indexes` opens
 both and refuses a release whose four files are not what §4.0 lays out, before any query.
 
-**What is checked at open, and what is not.** Opening reads no array whole, as every other
+**What is checked when, and what is not.** Opening reads no array whole, as every other
 sidecar's open does not: dtypes, one dimension, equal lengths, the first rs number at least 1,
 the ends in order, and `provenance.dbsnp`'s counts against the lengths. The checks that read an
 array through are `check()` and `RsidAliasIndex.check_against`, which a caller asks for
@@ -20,9 +20,16 @@ array through are `check()` and `RsidAliasIndex.check_against`, which a caller a
 `variant_table.rsid_alias_index`, spec §20.0a). Measured on a synthetic index of OGS-00011's
 size, 46,473,066 entries, and an alias index of 5,000,000 (warm): the rsid index's pass takes
 0.84 s, the alias index's own 0.01 s, and `check_against`, a binary search per alias, 5.5 s;
-against an open that otherwise takes milliseconds, and far more on a cold disk. What a reader
-cannot leave to the validator it checks where it uses it: a row outside the axis, and an alias
-whose current rsid the rsid index lacks, raise `MalformedRsidIndex` when asked, never an empty
+against an open that otherwise takes milliseconds, and far more on a cold disk.
+
+A binary search trusts the order, so a disordered index would answer a bare miss for a number
+it holds: **order and forbidden values are checked once, on first use** of each index in a
+process, before any answer is given (`_verify`): the rs numbers non-decreasing, none 0, every
+row pointer inside the axis; the merged numbers strictly rising, none 0, no current number 0.
+That is the 0.84 s on first use, then nothing (the pass is remembered by the files' identity, so
+a second open of the same release does not repeat it). The cross-index checks stay with the
+validator and `check_rsid_indexes`. What neither covers is checked where it is used: an alias
+whose current rsid the rsid index lacks raises `MalformedRsidIndex` when asked, never an empty
 answer.
 
 This module imports numpy and the standard library only.
@@ -30,11 +37,15 @@ This module imports numpy and the standard library only.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 from ogquery.cpra_query import RSID_NUMBER_MAX, rsid_number
+from ogquery.format import MalformedDbsnpProvenance
+from ogquery.guard import IndexSpace
 from ogquery.rsid_index import MalformedRsidIndex, MissingRsidIndex, RsidIndex
 
 VARIANT_RSID_NUMBERS_FILENAME = "variant_rsid_index.npy"
@@ -52,8 +63,25 @@ RSID_ALIAS_FILENAMES: tuple[str, str] = (
     VARIANT_RSID_ALIAS_CURRENT_FILENAME,
 )
 
-#: Entries one step of an open-time pass reads at once.
+#: Entries one step of a pass over an array reads at once.
 _CHUNK = 1 << 22
+
+#: The arrays whose order and values a process has already verified, by file identity
+#: (`_identity`), so a release opened again is not read through again.
+_VERIFIED: set[tuple[Any, ...]] = set()
+
+
+def _identity(*arrays: np.ndarray, extra: Any = None) -> tuple[Any, ...] | None:
+    """What names these memory-mapped arrays' files as they are now (path, size, modified
+    time), or None for an array not backed by a file, which is always verified afresh."""
+    parts: list[Any] = [extra]
+    for array in arrays:
+        filename = getattr(array, "filename", None)
+        if filename is None:
+            return None
+        status = os.stat(filename)
+        parts.append((str(filename), status.st_size, status.st_mtime_ns))
+    return tuple(parts)
 
 
 def _require_array(array: np.ndarray, name: str, dtype: str) -> None:
@@ -82,6 +110,14 @@ def _rising(array: np.ndarray, name: str, *, strictly: bool) -> None:
         previous = int(block[-1])
 
 
+def _require_numbers(array: np.ndarray, name: str, *, strictly: bool) -> None:
+    """Refuse `array` unless its numbers are at least 1 (rs0 is no rsid) and rise."""
+    for lo in range(0, len(array), _CHUNK):
+        if int(np.asarray(array[lo : lo + _CHUNK]).min()) < 1:
+            raise MalformedRsidIndex(f"{name} names rs0, which is no rsid")
+    _rising(array, name, strictly=strictly)
+
+
 class RsidIntegerIndex(RsidIndex):
     """A 0.4.0 release's rsid index, memory-mapped: `numbers` (``<u4``) and `rows` (``<i4``)."""
 
@@ -100,16 +136,46 @@ class RsidIntegerIndex(RsidIndex):
             )
         super().__init__(numbers, rows)
         self.n_rows = n_rows
+        self._verified = False
+
+    @classmethod
+    def open(cls, store_path: str | Path) -> RsidIndex | None:
+        """Refused: this index is opened with its alias index and the axis's length by
+        `open_rsid_indexes`, not from a path alone as 0.3's string index is."""
+        raise TypeError("a 0.4.0 rsid index is opened by open_rsid_indexes, with its alias index")
+
+    def _verify(self) -> None:
+        """Refuse an index whose order or values a search cannot trust, once per process: an
+        rs number below 1 or out of order, a row pointer outside the axis (`MalformedRsidIndex`).
+        Called before any answer, so a disordered index never gives a bare miss."""
+        if self._verified:
+            return
+        key = _identity(self.names, self.rows, extra=("rsid_index", self.n_rows))
+        if key is None or key not in _VERIFIED:
+            _require_numbers(self.names, VARIANT_RSID_NUMBERS_FILENAME, strictly=False)
+            for lo in range(0, len(self.rows), _CHUNK):
+                rows = np.asarray(self.rows[lo : lo + _CHUNK])
+                if int(rows.min()) < 0 or int(rows.max()) >= self.n_rows:
+                    raise MalformedRsidIndex(
+                        f"{VARIANT_RSID_NUMBER_ROWS_FILENAME} names rows {int(rows.min())}.."
+                        f"{int(rows.max())}, outside the axis of {self.n_rows}"
+                    )
+            if key is not None:
+                _VERIFIED.add(key)
+        self._verified = True
+
+    def rsids(
+        self, rows: np.ndarray, n_rows: int, *, expect_space: IndexSpace | None = None
+    ) -> np.ndarray:
+        """Each of `rows`' rsid (`RsidIndex.rsids`), after the index's first-use check."""
+        self._verify()
+        return super().rsids(rows, n_rows, expect_space=expect_space)
 
     def check(self) -> None:
         """Refuse an index §4.0 does not lay out: rs numbers not sorted or below 1, a row
         outside the axis, rows not rising among one rs number's, or a row named twice. One
         streaming pass over each file."""
-        if len(self.names) and int(self.names[0]) < 1:
-            raise MalformedRsidIndex(
-                f"{VARIANT_RSID_NUMBERS_FILENAME} names rs0, which is no rsid"
-            )
-        _rising(self.names, VARIANT_RSID_NUMBERS_FILENAME, strictly=False)
+        _require_numbers(self.names, VARIANT_RSID_NUMBERS_FILENAME, strictly=False)
         seen = np.zeros(self.n_rows, dtype=bool)
         named = 0
         previous_row, previous_number = -1, -1
@@ -140,15 +206,10 @@ class RsidIntegerIndex(RsidIndex):
         """Every row the rs number `number` names, ascending, as int32; none for a number the
         index lacks or one past uint32 (absent, spec §4.0). A row outside the axis, which only
         a corrupt index holds, raises."""
+        self._verify()
         if not len(self.names) or not 1 <= number <= RSID_NUMBER_MAX:
             return np.empty(0, dtype="int32")
-        key = np.uint32(number)
-        lo = int(np.searchsorted(self.names, key, side="left"))
-        hi = int(np.searchsorted(self.names, key, side="right"))
-        rows = np.asarray(self.rows[lo:hi], dtype="int32")
-        if rows.size and (int(rows.min()) < 0 or int(rows.max()) >= self.n_rows):
-            raise MalformedRsidIndex(f"the rsid index names rows outside the axis of {self.n_rows}")
-        return rows
+        return self._rows_named(np.uint32(number))
 
     def rows_of(self, rsid: str) -> np.ndarray:
         """Every row the rsID `rsid` names (`rows_of_number`); `MalformedIdentity` for what is
@@ -179,6 +240,19 @@ class RsidAliasIndex:
             )
         self.merged = merged
         self.current = current
+        self._verified = False
+
+    def _verify(self) -> None:
+        """Refuse merged numbers that do not strictly rise, or any number below 1, once per
+        process (`RsidIntegerIndex._verify`), before an alias is answered."""
+        if self._verified:
+            return
+        key = _identity(self.merged, self.current, extra="rsid_alias_index")
+        if key is None or key not in _VERIFIED:
+            self.check()
+            if key is not None:
+                _VERIFIED.add(key)
+        self._verified = True
 
     def __len__(self) -> int:
         return len(self.merged)
@@ -186,11 +260,7 @@ class RsidAliasIndex:
     def check(self) -> None:
         """Refuse merged numbers that do not strictly rise or are below 1, and a current
         number below 1 (rs0 is no rsid)."""
-        if len(self.merged) and int(self.merged[0]) < 1:
-            raise MalformedRsidIndex(
-                f"{VARIANT_RSID_ALIAS_MERGED_FILENAME} names rs0, which is no rsid"
-            )
-        _rising(self.merged, VARIANT_RSID_ALIAS_MERGED_FILENAME, strictly=True)
+        _require_numbers(self.merged, VARIANT_RSID_ALIAS_MERGED_FILENAME, strictly=True)
         for lo in range(0, len(self.current), _CHUNK):
             block = np.asarray(self.current[lo : lo + _CHUNK])
             if int(block.min()) < 1:
@@ -230,6 +300,7 @@ class RsidAliasIndex:
     def current_of(self, number: int) -> int | None:
         """The current rs number the merged `number` was merged into, or None where it is not
         a merged number (or is past uint32's range)."""
+        self._verify()
         if not len(self.merged) or not 1 <= number <= RSID_NUMBER_MAX:
             return None
         at = int(np.searchsorted(self.merged, np.uint32(number)))
@@ -258,3 +329,40 @@ def open_rsid_indexes(
     index = RsidIntegerIndex(numbers, rows, n_rows)
     aliases = RsidAliasIndex(merged, current)
     return index, aliases
+
+
+def require_rsid_support_consistent(store_path: str | Path, provenance: dict[str, Any]) -> bool:
+    """Whether the 0.4.0 release at `store_path` carries rsid support, refusing one that carries
+    half of it: its four files and its `provenance.dbsnp` go together (spec §2, §4.0).
+
+    TEMPORARY (epic #525): until #524's stage B, the engine's 0.4.0 builds write neither, so a
+    release with **neither** is let through, and returns False: it reads by CPRA, and any rsid
+    query or rsid cell on it raises (`rsid_pending`). A release with the files and no declaration,
+    or the declaration and no file at all, is refused here, at open, never read as having none.
+    A release with the declaration and only some of the files is refused by `open_rsid_indexes`.
+    """
+    store = Path(store_path)
+    present = [n for n in (*RSID_NUMBER_FILENAMES, *RSID_ALIAS_FILENAMES) if (store / n).exists()]
+    declared = "dbsnp" in provenance
+    if present and not declared:
+        raise MalformedDbsnpProvenance(
+            f"{store}: a 0.4.0 release with an rsid index ({', '.join(present)}) must declare "
+            "provenance.dbsnp (spec §2, §4.0); this one declares none"
+        )
+    if declared and not present:
+        raise MissingRsidIndex(
+            f"{store}: provenance.dbsnp is declared but none of the rsid index and alias index "
+            f"files are there ({', '.join(RSID_NUMBER_FILENAMES + RSID_ALIAS_FILENAMES)}); "
+            "the release is incomplete. Rebuild it"
+        )
+    return declared
+
+
+def rsid_pending(store_path: str | Path) -> MissingRsidIndex:
+    """The refusal an rsid query, or a row's rsid cell, raises on a 0.4.0 release with no rsid
+    index. TEMPORARY (epic #525): until #524's stage B, the engine writes none."""
+    return MissingRsidIndex(
+        f"{store_path}: this 0.4.0 release has no rsid index and no provenance.dbsnp, because "
+        "the engine builds that write them (#524, stage B) are not in yet; it reads by CPRA "
+        "only, and an rsid is neither looked up nor named. Rebuild it once #524 lands"
+    )

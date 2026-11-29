@@ -508,3 +508,170 @@ def test_associations_carry_their_aliases_through_take_remap_and_concat(new):
 
     both = Associations.concat([found, found])
     assert both.aliases == found.aliases + found.aliases
+
+
+# --- round 1: order and forbidden values are checked on first use, before any answer -----
+
+
+def _first_use_refused(release: Path, rsid: str, match: str) -> None:
+    """Opening does not read the arrays through; the first rsid answer does, and refuses."""
+    with _query(release) as q:
+        with pytest.raises(MalformedRsidIndex, match=match):
+            q.lookup([rsid], _ids(q))
+
+
+def test_swapped_interior_entries_raise_instead_of_a_bare_miss(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    numbers = np.load(release / RSID_INDEX_FILENAMES[0])
+    rows = np.load(release / RSID_INDEX_FILENAMES[1])
+    a, b = 3, 4
+    assert 0 < a < len(numbers) - 2 and numbers[a] < numbers[b]
+    numbers[[a, b]], rows[[a, b]] = numbers[[b, a]].copy(), rows[[b, a]].copy()
+    np.save(release / RSID_INDEX_FILENAMES[0], numbers)
+    np.save(release / RSID_INDEX_FILENAMES[1], rows)
+    asked = f"rs{int(numbers[b])}"  # the one the search now misses
+    _first_use_refused(release, asked, "sorted")
+
+
+def test_an_interior_rs0_raises_on_first_use(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    planted = Planted(release)
+    _resave(release, RSID_INDEX_FILENAMES[0], lambda a: _set(a, 3, 0))
+    _first_use_refused(release, planted.single, "rs0|sorted")
+
+
+def _set(array: np.ndarray, at: int, value: int) -> np.ndarray:
+    array = array.copy()
+    array[at] = value
+    return array
+
+
+def test_a_row_outside_the_axis_raises_on_first_use_whatever_is_asked(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    n = len(cpras(release))
+    _resave(release, RSID_INDEX_FILENAMES[1], lambda a: _set(a, 3, n))
+    # An rsid the index lacks: before, a bare miss; now the index is refused first.
+    _first_use_refused(release, "rs999999999", "outside")
+
+
+def test_an_unsorted_alias_index_raises_on_first_use(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    planted = Planted(release)
+    first, last = np.load(release / RSID_ALIAS_FILENAMES[0])[[0, -1]].tolist()
+    # Ends in order, interior entries not: only a pass over the array sees it.
+    np.save(
+        release / RSID_ALIAS_FILENAMES[0],
+        np.array([first, 3_000_000_000, 2_000_000_000, last], dtype="<u4"),
+    )
+    current = int(planted.aliases[first])
+    np.save(release / RSID_ALIAS_FILENAMES[1], np.array([current] * 4, dtype="<u4"))
+    manifest_aliases = 4
+    _edit_manifest(release, lambda m: m["provenance"]["dbsnp"].update(aliases=manifest_aliases))
+    _first_use_refused(release, "rs2000000000", "strictly rising")
+
+
+def test_an_interior_alias_of_rs0_raises_on_first_use(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    planted = Planted(release)
+    _resave(release, RSID_ALIAS_FILENAMES[1], lambda a: _set(a, 1, 0))
+    _first_use_refused(release, f"rs{planted.merged}", "rs0")
+
+
+def test_the_first_use_check_runs_once_per_index(built_0_4, tmp_path, monkeypatch):
+    from ogquery import rsid_integer_index as module
+
+    release = _copy(built_0_4, tmp_path)
+    calls = []
+    original = module._rising
+    monkeypatch.setattr(
+        module, "_rising", lambda *a, **k: (calls.append(1), original(*a, **k))[1]
+    )
+    planted = Planted(release)
+    axis = open_release(release).variant_axis(aliases=False)
+    assert not calls, "opening reads no array through"
+    for _ in range(3):
+        axis.resolve_identifiers([planted.single])
+        axis.resolve_identifiers([f"rs{planted.merged}"])
+    assert len(calls) == 2  # the rsid index's, and the alias index's
+
+
+# --- round 1: an oversized rsid is absent ------------------------------------------------
+
+
+@pytest.mark.parametrize("digits", [11, 12, 5_000])
+def test_an_oversized_rsid_is_a_bare_miss(new, digits):
+    asked = "rs1" + "0" * (digits - 1)
+    with _query(new) as q:
+        found = q.lookup([asked], _ids(q))
+        assert found.count == 0 and found.aliases == () and found.misses == ()
+
+
+# --- round 1: a Dense Component declares no dbsnp, from either entry point ---------------
+
+
+@pytest.mark.parametrize("value", [None, "entry"])
+def test_a_dense_component_with_dbsnp_is_refused_opened_directly(built_0_4, tmp_path, value):
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
+    path = release / "dense" / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["provenance"]["dbsnp"] = None if value is None else dbsnp_entry(1, 1, 1)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(MalformedDbsnpProvenance, match="Dense Component"):
+        open_release(release / "dense")
+    with pytest.raises(MalformedDbsnpProvenance, match="Dense Component"):
+        open_release(release)
+
+
+# --- round 1: TEMPORARY (epic #525): a 0.4.0 release with neither index nor declaration --
+
+
+def _without_rsid_support(release: Path) -> None:
+    for name in (*RSID_INDEX_FILENAMES, *RSID_ALIAS_FILENAMES):
+        (release / name).unlink()
+    _edit_manifest(release, lambda m: m["provenance"].pop("dbsnp"))
+
+
+def test_a_release_with_neither_index_nor_declaration_still_opens_and_reads_by_cpra(
+    built_0_4, tmp_path
+):
+    release = _copy(built_0_4, tmp_path)
+    _without_rsid_support(release)
+    cpra_list = cpras(release)
+    with _query(release) as q:
+        assert q.lookup([cpra_list[20]], _ids(q)).count > 0
+
+
+def test_an_rsid_asked_of_that_release_raises_naming_524(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    _without_rsid_support(release)
+    with _query(release) as q:
+        with pytest.raises(MissingRsidIndex, match="#524"):
+            q.lookup(["rs1005"], _ids(q))
+
+
+def test_an_rsid_cell_of_that_release_raises_naming_524(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    _without_rsid_support(release)
+    with _query(release) as q:
+        with pytest.raises(MissingRsidIndex, match="#524"):
+            q.variants_table()
+    axis = open_release(release).variant_axis(aliases=False)
+    with pytest.raises(MissingRsidIndex, match="#524"):
+        axis.rsids_by_indices(np.arange(2), expect_space=axis.index_space)
+    with pytest.raises(MissingRsidIndex, match="#524"):
+        axis.check_rsid_indexes()
+
+
+def test_the_index_without_the_declaration_is_refused_at_open(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    _edit_manifest(release, lambda m: m["provenance"].pop("dbsnp"))
+    with pytest.raises(MalformedDbsnpProvenance, match="provenance.dbsnp"):
+        open_release(release)
+
+
+def test_the_declaration_without_any_index_file_is_refused_at_open(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path)
+    for name in (*RSID_INDEX_FILENAMES, *RSID_ALIAS_FILENAMES):
+        (release / name).unlink()
+    with pytest.raises(MissingRsidIndex, match="provenance.dbsnp is declared"):
+        open_release(release)

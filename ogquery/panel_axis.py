@@ -187,12 +187,15 @@ class PanelVariantAxis:
         release_maps(self)
 
     def index_of(self, identifier: str) -> int | None:
+        """The lowest panel row `identifier` names, or None (a merged rsid is translated without
+        being reported: `indices_by_identifiers`)."""
         rows = self.indices_by_identifiers([identifier])
         return int(rows.min()) if len(rows) else None
 
     def indices_by_identifiers(self, identifiers: Sequence[str]) -> np.ndarray:
         """The panel rows the identifiers name, in the shared axis's order
-        (`VariantAxis.indices_by_identifiers`), those off the panel left out."""
+        (`VariantAxis.indices_by_identifiers`), those off the panel left out. A merged rsid is
+        translated without being reported; `resolve_identifiers` reports it."""
         return self._to_panel(self._shared.indices_by_identifiers(identifiers))
 
     def _rsids_on_panel(self, names: list[str]) -> tuple[list[int], list[RsidAlias]]:
@@ -236,6 +239,8 @@ class PanelVariantAxis:
         return self._shared.source_column
 
     def indices_by_alias(self, alias: str) -> np.ndarray:
+        """The panel rows the rsid `alias` names (a merged rsid is translated without being
+        reported: `VariantAxis.indices_by_alias`)."""
         return self._to_panel(self._shared.indices_by_alias(alias))
 
     def range_indices(self, chromosome: str, start: int, end: int) -> np.ndarray:
@@ -341,6 +346,8 @@ class PanelVariantAxis:
         return out
 
     def by_identifier(self, identifier: str) -> AnyVariantRecord | None:
+        """The panel row `identifier` names (`index_of`: a merged rsid is translated without
+        being reported)."""
         index = self.index_of(identifier)
         return None if index is None else self.by_index(index, expect_space=self.index_space)
 

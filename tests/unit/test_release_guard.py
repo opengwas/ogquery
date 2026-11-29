@@ -261,6 +261,10 @@ def entry_points() -> dict[str, tuple[Any, Callable[[Any], Any]]]:
             axis.index_space,
             lambda e: axis.rsid_index.rsids(rows, axis.n_variants, expect_space=e),
         ),
+        "RsidIntegerIndex.rsids": (
+            axis.index_space,
+            lambda e: _integer_rsid_index(axis).rsids(rows, axis.n_variants, expect_space=e),
+        ),
         "PositionSidecar.chromosomes_of": (
             axis.index_space,
             lambda e: axis.position_sidecar.chromosomes_of(rows, expect_space=e),
@@ -615,3 +619,16 @@ def test_a_restored_reference_asks_the_same_questions() -> None:
         digests.release_digests(path, reference=reference),
         digests.release_digests(path, reference=again),
     )
+
+
+def _integer_rsid_index(axis):
+    """A 0.4.0 rsid index over `axis`'s rows (one rs number per row), bound to its space."""
+    import numpy as np
+
+    from ogquery.rsid_integer_index import RsidIntegerIndex
+
+    n = axis.n_variants
+    index = RsidIntegerIndex(
+        np.arange(1, n + 1, dtype="<u4"), np.arange(n, dtype="<i4"), n
+    )
+    return index.bind(axis.index_space)
