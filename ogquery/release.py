@@ -37,6 +37,7 @@ from ogquery.enums import PrimaryStorageLayout
 from ogquery.format import (
     LAST_0_2_FORMAT_VERSION,
     CpraNormalForm,
+    UnsupportedCpraNormalForm,
     carries_cpra,
     carries_variant_offsets,
     check_format_version,
@@ -303,13 +304,25 @@ class StoreRelease(ReleasePaths):
         return query_release(self)
 
 
-def open_release(path: str | Path, *, legacy: LegacyTableOpener | None = None) -> StoreRelease:
+def open_release(
+    path: str | Path,
+    *,
+    legacy: LegacyTableOpener | None = None,
+    refuse_declarations: bool = True,
+) -> StoreRelease:
     """Open a local Store Release directory, read-only.
 
     The function intentionally opens exactly the path supplied by the
     caller. Release discovery and default selection belong to a higher-level
     catalogue. Raises ``UnsupportedFormatVersion`` if the release declares a
     format_version this build cannot interpret (ADR 0038 §2).
+
+    ``refuse_declarations=False`` leaves one refusal out: a 0.4.0 release whose manifest
+    declarations (`cpra_normal_form`, `provenance.reference_sequence`,
+    `provenance.admission`) are wrong is opened rather than refused, for a validator that
+    judges each declaration by its own rule. The release is then not recorded as opened in
+    this process (`record_opened` needs a form). Every other check stands: the format
+    version, and a Hybrid's two manifests holding equal declarations.
     """
     store_path = Path(path)
     manifest = StoreManifest.load(store_path)
@@ -317,7 +330,13 @@ def open_release(path: str | Path, *, legacy: LegacyTableOpener | None = None) -
     release = StoreRelease(path=store_path, manifest=manifest, legacy=legacy)
     _require_hybrid_declarations_equal(release)
     # Refused here when the entry is absent, present where it is forbidden, or not 0.4.0's.
-    record_opened(release.cpra_normal_form, manifest.release_id)
+    try:
+        form = release.cpra_normal_form
+    except UnsupportedCpraNormalForm:
+        if refuse_declarations:
+            raise
+        return release
+    record_opened(form, manifest.release_id)
     return release
 
 

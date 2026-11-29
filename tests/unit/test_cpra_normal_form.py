@@ -478,3 +478,65 @@ def test_a_refused_open_is_refused_again_on_retry(dense_0_3, dense_0_4):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         open_release(dense_0_4)
+
+
+def test_a_wrong_declaration_opens_when_the_declaration_refusal_is_left_out(dense_0_4):
+    """`refuse_declarations=False` (opengwasdb's `validate`, which judges each declaration by
+    its own rule): the wrong declaration is opened, the default still refuses it, and the
+    format version is checked as ever."""
+    _edit(dense_0_4, lambda m: m["cpra_normal_form"]["sequence"].update(digest="A" * 64))
+    with pytest.raises(UnsupportedCpraNormalForm):
+        open_release(dense_0_4)
+    release = open_release(dense_0_4, refuse_declarations=False)
+    assert release.manifest.cpra_normal_form_entry["sequence"]["digest"] == "A" * 64
+    with pytest.raises(UnsupportedCpraNormalForm):
+        _ = release.cpra_normal_form
+
+    _edit(dense_0_4, lambda m: m.update(format_version="9.9.9"))
+    with pytest.raises(UnsupportedFormatVersion):
+        open_release(dense_0_4, refuse_declarations=False)
+
+
+def test_a_valid_release_opened_without_the_declaration_refusal_is_recorded_as_opened(
+    dense_0_4, dense_0_3, caplog
+):
+    open_release(dense_0_4, refuse_declarations=False)
+    with pytest.warns(MixedCpraNormalForms):
+        open_release(dense_0_3)
+
+
+def test_the_two_declaration_checks_are_public_and_each_judges_its_own_entry(dense_0_4):
+    from ogquery.format import require_admission, require_reference_sequence
+
+    manifest = StoreManifest.load(dense_0_4)
+    form = cpra_normal_form(manifest)
+    require_reference_sequence(manifest, form)
+    require_admission(manifest.provenance["admission"])
+    with pytest.raises(UnsupportedCpraNormalForm, match="provenance.admission"):
+        require_admission({"rules": 17, "dropped": {}})
+    bad = dict(manifest.provenance["reference_sequence"], sha256="abc")
+    manifest.provenance["reference_sequence"] = bad
+    with pytest.raises(UnsupportedCpraNormalForm, match="sha256"):
+        require_reference_sequence(manifest, form)
+
+
+def test_a_0_4_0_sidecar_fault_names_the_cpra_files_and_never_the_alid_ones(dense_0_4):
+    """Spec §21.5: every 0.4.0 name that said ALID says CPRA, a refusal's included."""
+    import numpy as np
+
+    from ogquery.cpra_sidecar import CpraSidecar, SourceCpraSidecar
+
+    keys = np.load(dense_0_4 / "variant_cpra_keys.npy")
+    np.save(dense_0_4 / "variant_cpra_keys.npy", keys[::-1].copy())
+    sidecar = CpraSidecar.open(dense_0_4)
+    found = list(sidecar.problems(sidecar.n_rows, sidecar.n_rows))
+    assert found and all("variant_cpra_keys.npy" in m or "CPRA" in m for m in found), found
+    assert not any("alid" in m.lower() for m in found), found
+
+    state = np.load(dense_0_4 / "variant_source_cpra_state.npy")
+    state[0] = 7
+    np.save(dense_0_4 / "variant_source_cpra_state.npy", state)
+    source = SourceCpraSidecar.open(dense_0_4)
+    [fault] = source.problems(source.n_rows)
+    assert "variant_source_cpra_state.npy holds state 7" in fault
+    assert "alid" not in fault.lower()
