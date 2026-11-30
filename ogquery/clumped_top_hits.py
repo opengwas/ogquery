@@ -164,7 +164,7 @@ def _stored_configuration(entry: Mapping[str, Any], kb: float) -> ClumpConfigura
 def _stored_entries(
     attribute: Mapping[str, Any], ancestry: str, where: str
 ) -> dict[str, Mapping[str, Any]]:
-    """Read only configuration and identity, since each Hybrid component counts its own rows."""
+    """Read configuration and identity, ignoring the recorded location and row counts."""
     entries: dict[str, Mapping[str, Any]] = {}
     if attribute["kb"] != _STORED_KB:
         raise MalformedClumps(f"{where}: invalid stored Clumps window {attribute['kb']!r}")
@@ -176,7 +176,9 @@ def _stored_entries(
             entry = stores[ancestry]
             if not isinstance(entry, Mapping) or not ANCESTRY_STORE_ENTRY_KEYS <= entry.keys():
                 raise MalformedClumps(f"{where}: malformed stored Clumps {key} for {ancestry!r}")
-            entries[chrom] = {name: entry[name] for name in ANCESTRY_STORE_ENTRY_KEYS}
+            entries[chrom] = {
+                name: entry[name] for name in ANCESTRY_STORE_ENTRY_KEYS if name != "location"
+            }
     if "" not in entries and entries:
         raise MalformedClumps(
             f"{where}: haploid Clumps without a primary LD Store for {ancestry!r}"

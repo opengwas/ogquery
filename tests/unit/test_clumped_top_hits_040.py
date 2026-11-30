@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 import zarr
 
 from ogquery.release import open_release
+from ogquery.top_hits import MalformedClumps
 
 
 def _assign_ancestry(path: Path, analysis_id: str = "trait_a") -> None:
@@ -83,8 +85,11 @@ def _fixture_entry() -> dict[str, Any]:
     }
 
 
-def test_stored_hybrid_clump_has_an_alt_signed_overflow_member(
-    copy_built_0_4: Callable[[str], Path],
+@pytest.mark.parametrize(
+    "overflow_digest", ["a" * 64, "b" * 64], ids=["same-digest", "different-digest"],
+)
+def test_stored_hybrid_clumps_use_the_recorded_ld_identity(
+    copy_built_0_4: Callable[[str], Path], overflow_digest: str,
 ) -> None:
     path = copy_built_0_4("hybrid_observed")
     _assign_ancestry(path)
@@ -92,12 +97,19 @@ def test_stored_hybrid_clump_has_an_alt_signed_overflow_member(
     _write_clumps(
         path / "dense", [0, -1, -1, -1, -1, -1, -1, -1], [511, *[-32768] * 7], entry,
     )
-    _write_clumps(path, [0, -1, -1, -1], [-408, *[-32768] * 3], entry)
+    overflow_entry = {
+        **entry, "location": "another-location", "provenance_sha256": overflow_digest,
+    }
+    _write_clumps(path, [0, -1, -1, -1], [-408, *[-32768] * 3], overflow_entry)
     with open_release(path).query() as query:
         whole = query.top_hits(analysis_id="trait_a")
         assert whole.variant_index.tolist() == [0, 50, 100, 150, 200, 250, 300, 350]
         assert whole.cpra_normal_form is not None and whole.cpra_normal_form.signed_for == "alt"
 
+        if overflow_digest != entry["provenance_sha256"]:
+            with pytest.raises(MalformedClumps, match="configurations disagree across components"):
+                query.top_hits(analysis_id="trait_a", clump=True)
+            return
         result = query.top_hits(analysis_id="trait_a", clump=True, limit=1)
 
     # The second row comes from the Overflow and refers to the Dense Component's lead.
