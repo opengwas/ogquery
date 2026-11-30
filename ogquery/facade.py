@@ -100,7 +100,6 @@ from ogquery.indexed import (
     IndexedSubsetLayoutError,
     rescope_indexed_subset_error,
 )
-from ogquery.manifest import release_identity
 from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
 from ogquery.release import StoreRelease
 from ogquery.resolve import resolve_rows
@@ -515,7 +514,7 @@ class StoreQuery(_StoreQueryBase):
         self._analyses = (
             analyses
             if analyses is not None
-            else AnalysesIndex(store.path, table=store.analyses_path)
+            else AnalysesIndex(store.path, table=store.analyses_path, _scope=store._scope)
         )
         self._root = store.arrays()
         # The Store Variant Table, with a 0.2 release's `index.sqlite`
@@ -535,10 +534,11 @@ class StoreQuery(_StoreQueryBase):
             store.manifest.encoding,
             source=f"Dense Store Release {store.path}",
             requires_mask=_is_completed(store),
+            _scope=store._scope,
         )
         _require_reader_spaces(self, self._grid.spaces, f"Dense Store Release {store.path}")
         self._rho_reader: DenseRhoReader | None = (
-            DenseRhoReader(self._root["rho"], self._grid.n_analyses)
+            DenseRhoReader(self._root["rho"], self._grid.n_analyses, _scope=store._scope)
             if "rho" in self._root
             else None
         )
@@ -944,11 +944,12 @@ class HybridStoreQuery(_StoreQueryBase):
 
     def __init__(self, store: StoreRelease):
         self.store = store
-        self._dense_store = store.dense_component()
-        if release_identity(self._dense_store.path) != store.manifest.identity:
+        self._dense_store = store._dense_component_for_query()
+        component_identity = self._dense_store._scope.identity
+        if component_identity != store.manifest.identity:
             raise ValueError(
                 f"the Dense Component at {self._dense_store.path} is "
-                f"{release_identity(self._dense_store.path)}, not the Hybrid's "
+                f"{component_identity}, not the Hybrid's "
                 f"{store.manifest.identity}: its Analysis indices would be a different "
                 "release's"
             )
@@ -961,9 +962,10 @@ class HybridStoreQuery(_StoreQueryBase):
             store.manifest.encoding,
             source=f"Ragged Overflow of {store.path}",
             requires_mask=False,
+            _scope=store._scope,
         )
         self._csr = self._overflow.structure
-        self._analyses = AnalysesIndex(store.path)  # shared analyses.tsv
+        self._analyses = AnalysesIndex(store.path, _scope=store._scope)  # shared analyses.tsv
         # The shared union table; `variant_aliases` as for a Dense release.
         shared = store.own_variant_axis(
             aliases=carries_variant_aliases(store.manifest.format_version)

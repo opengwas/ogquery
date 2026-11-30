@@ -27,7 +27,7 @@ from ogquery.by_variant import ByVariantReader, VariantIndexError, has_variant_i
 from ogquery.csr import RAGGED_ZARR_PATH, RaggedCSRReader
 from ogquery.encoding.plan import StoreEncoding
 from ogquery.guard import CellSpaces, ReleaseIdentity, require_cells
-from ogquery.manifest import data_scope
+from ogquery.manifest import ReleaseScope, data_scope
 
 #: A by-variant index decode's columns, in `Inspection.of`'s order.
 _block_columns = itemgetter("variant_index", "analysis_index", "z", "se", "eaf", "imputed")
@@ -78,12 +78,13 @@ class CsrReader:
         source: str,
         requires_mask: bool | None = None,
         identity: ReleaseIdentity | None = None,
+        _scope: ReleaseScope | None = None,
     ) -> None:
         self._path = Path(store_path)
         # Which release this reads is settled first, before the mask or a plane is asked
         # about: a `data.zarr` its manifest does not describe is refused as that. Its
         # manifest is read once, here, and its spaces handed to the structure beneath.
-        self._spaces, manifest = data_scope(self._path, explicit=identity)
+        self._spaces, manifest = data_scope(self._path, explicit=identity, _scope=_scope)
         if encoding is None:
             if manifest is None:
                 raise ValueError(f"{source}: no manifest to read the encoding from")
@@ -115,6 +116,7 @@ class CsrReader:
         source: str | None = None,
         requires_mask: bool | None = None,
         identity: ReleaseIdentity | None = None,
+        _scope: ReleaseScope | None = None,
     ) -> CsrReader:
         """A Reference-Completed component's imputed mask says which rows are
         imputed, so one without it is refused rather than read as all-observed
@@ -128,6 +130,7 @@ class CsrReader:
             source=source or f"Ragged component {store_path}",
             requires_mask=requires_mask,
             identity=identity,
+            _scope=_scope,
         )
 
     @property

@@ -31,7 +31,12 @@ from ogquery.guard import (
     ReleaseIdUnknown,
     identifier,
 )
-from ogquery.hybrid import DENSE_TO_SHARED_FILENAME, UnreadableHybridManifest, hybrid_manifest_of
+from ogquery.hybrid import (
+    DENSE_SUBDIR,
+    DENSE_TO_SHARED_FILENAME,
+    UnreadableHybridManifest,
+    hybrid_manifest_of,
+)
 
 
 def _encoding_from_dict(data: dict[str, Any]) -> StoreEncoding:
@@ -159,6 +164,10 @@ class StoreManifest:
         manifest_path = Path(path)
         if manifest_path.is_dir():
             manifest_path = manifest_path / "manifest.json"
+        return cls._load_file(manifest_path)
+
+    @classmethod
+    def _load_file(cls, manifest_path: Path) -> StoreManifest:
         with manifest_path.open("r", encoding="utf-8") as handle:
             data = json.load(handle)
         return cls.from_dict(data)
@@ -200,6 +209,7 @@ class ReleaseScope:
     variant: str
     #: The real path of the Hybrid this is the Dense Component of, else None.
     hybrid_root: Path | None = None
+    hybrid_manifest: StoreManifest | None = field(default=None, repr=False)
 
     @property
     def spaces(self) -> CellSpaces:
@@ -215,7 +225,10 @@ class ReleaseScope:
 
 
 def release_scope_of(
-    directory: str | Path, *, manifest: StoreManifest | None = None
+    directory: str | Path,
+    *,
+    manifest: StoreManifest | None = None,
+    _hybrid_scope: ReleaseScope | None = None,
 ) -> ReleaseScope:
     """The scope of the release in `directory`, from its `manifest.json` (passed as
     `manifest` where the caller has already loaded it, so each is read once).
@@ -228,6 +241,8 @@ def release_scope_of(
     path = Path(directory).resolve()
     if manifest is None:
         manifest = _load(path / "manifest.json")
+    if _hybrid_scope is not None and path == _hybrid_scope.path / DENSE_SUBDIR:
+        return _component_scope(path, manifest, _hybrid_scope.path, _hybrid_scope.manifest)
     try:
         found = hybrid_manifest_of(path)
     except UnreadableHybridManifest as error:
@@ -244,6 +259,12 @@ def release_scope_of(
             f"cannot tell whether {path} is a Dense Component: {root / 'manifest.json'} is "
             f"unreadable ({type(error).__name__}: {error})"
         ) from error
+    return _component_scope(path, manifest, root, hybrid)
+
+
+def _component_scope(
+    path: Path, manifest: StoreManifest, root: Path, hybrid: StoreManifest
+) -> ReleaseScope:
     if manifest.primary_layout is not PrimaryStorageLayout.DENSE:
         raise ReleaseIdUnknown(
             f"{path} sits where a Hybrid's Dense Component does but is a "
@@ -255,7 +276,9 @@ def release_scope_of(
             f"the Hybrid release {hybrid.release_id!r} at {root} does: it is neither that "
             "Hybrid's component nor a release of its own"
         )
-    return ReleaseScope(path, manifest, hybrid.identity, PANEL, hybrid_root=root)
+    return ReleaseScope(
+        path, manifest, hybrid.identity, PANEL, hybrid_root=root, hybrid_manifest=hybrid
+    )
 
 
 def _load(manifest_path: Path) -> StoreManifest:
@@ -291,12 +314,16 @@ def release_spaces(directory: str | Path, *, explicit: ReleaseIdentity | None = 
     return found
 
 
-def group_identity(group: Any, *, explicit: ReleaseIdentity | None = None) -> ReleaseIdentity:
+def group_identity(
+    group: Any, *, explicit: ReleaseIdentity | None = None, _scope: ReleaseScope | None = None
+) -> ReleaseIdentity:
     """The identity of the release whose `data.zarr` holds the Zarr `group` (`group_spaces`)."""
-    return group_spaces(group, explicit=explicit).analysis.identity
+    return group_spaces(group, explicit=explicit, _scope=_scope).analysis.identity
 
 
-def group_spaces(group: Any, *, explicit: ReleaseIdentity | None = None) -> CellSpaces:
+def group_spaces(
+    group: Any, *, explicit: ReleaseIdentity | None = None, _scope: ReleaseScope | None = None
+) -> CellSpaces:
     """The spaces of the release whose `data.zarr` holds the Zarr `group`.
 
     The store's real path (symlinks followed) must be a directory named ``data.zarr`` whose
@@ -310,7 +337,7 @@ def group_spaces(group: Any, *, explicit: ReleaseIdentity | None = None) -> Cell
             f"cannot learn which release the Zarr store {group.store!r} belongs to: it has no "
             "local directory",
         )
-    return store_spaces(Path(root), explicit=explicit)
+    return _bound(Path(root), explicit, scope=_scope)[0]
 
 
 def store_spaces(store: str | Path, *, explicit: ReleaseIdentity | None = None) -> CellSpaces:
@@ -342,18 +369,23 @@ def store_spaces(store: str | Path, *, explicit: ReleaseIdentity | None = None) 
 
 
 def _bound(
-    store: Path, explicit: ReleaseIdentity | None
+    store: Path, explicit: ReleaseIdentity | None, *, scope: ReleaseScope | None = None
 ) -> tuple[CellSpaces, StoreManifest | None]:
     """`store_spaces`, with the manifest it read (None where it read none)."""
     path = store.resolve()
     manifest_path = path.parent / "manifest.json"
-    if path.name != "data.zarr" or not manifest_path.is_file():
+    if scope is not None and path != scope.path / "data.zarr":
+        raise ReleaseIdUnknown(
+            f"{store} resolves to {path}, outside the data.zarr of the release at {scope.path}"
+        )
+    if path.name != "data.zarr" or (scope is None and not manifest_path.is_file()):
         return _explicit(
             explicit,
             f"cannot learn which release the Zarr store at {str(path)!r} belongs to: it is not "
             "the data.zarr of a release with a manifest.json",
         ), None
-    scope = release_scope_of(path.parent)
+    if scope is None:
+        scope = release_scope_of(path.parent)
     faults = _store_faults(path, scope)
     if faults:
         raise ReleaseIdUnknown(
@@ -369,7 +401,10 @@ def data_spaces(release: str | Path, *, explicit: ReleaseIdentity | None = None)
 
 
 def data_scope(
-    release: str | Path, *, explicit: ReleaseIdentity | None = None
+    release: str | Path,
+    *,
+    explicit: ReleaseIdentity | None = None,
+    _scope: ReleaseScope | None = None,
 ) -> tuple[CellSpaces, StoreManifest | None]:
     """The spaces of what a reader opening ``<release>/data.zarr`` reads (`store_spaces`),
     and the release's manifest, read once (None where the directory has none).
@@ -379,8 +414,10 @@ def data_scope(
     it would read, and the one beside the link's target decides that store's identity, so
     no `explicit` identity may stand in for it. A directory with no manifest, whose store
     is its own or a link to a store with none, takes `explicit`."""
-    directory = Path(release).resolve()
     store = Path(release) / "data.zarr"
+    if _scope is not None:
+        return _bound(store, explicit, scope=_scope)
+    directory = Path(release).resolve()
     own = (directory / "manifest.json").is_file()
     target = store.resolve() if store.exists() else None
     if target is not None and target.parent != directory:

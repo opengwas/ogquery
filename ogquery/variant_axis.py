@@ -65,11 +65,12 @@ from ogquery.format import (
     carries_variant_offsets,
     cpra_normal_form,
     dbsnp_counts,
+    dense_component_shares_axis,
 )
 from ogquery.guard import IndexSpace, ReleaseIdentity, require_space
 from ogquery.hybrid import DenseComponentSharesAxis, shared_axis_root
 from ogquery.identity import normalise_chromosome
-from ogquery.manifest import StoreManifest, release_spaces
+from ogquery.manifest import ReleaseScope, StoreManifest, release_spaces
 from ogquery.npy_sidecar import WINDOW_ROWS, release_maps
 from ogquery.position_sidecar import MissingPositionSidecar, PositionSidecar
 from ogquery.rsid_index import (
@@ -82,7 +83,7 @@ from ogquery.rsid_index import (
 from ogquery.rsid_integer_index import (
     RsidAliasIndex,
     RsidIntegerIndex,
-    open_rsid_indexes,
+    _map_rsid_indexes,
     require_rsid_support_consistent,
     rsid_pending,
 )
@@ -319,15 +320,24 @@ class VariantAxis:
         *,
         format_version: str,
         identity: ReleaseIdentity | None = None,
+        _scope: ReleaseScope | None = None,
+        _rsid_support: bool | None = None,
     ):
         self.store_path = Path(store_path)
         #: The space this axis's indices are scoped to (`ogquery.guard`), learned from the
         #: release's manifest (`manifest.release_spaces`); `identity=` is accepted only where
         #: none is reachable. A 0.2 Hybrid's Dense Component's own copy numbers the Hybrid's
         #: panel rows.
-        self.index_space = release_spaces(self.store_path, explicit=identity).variant
+        if _scope is None:
+            self.index_space = release_spaces(self.store_path, explicit=identity).variant
+            shared_root = shared_axis_root(self.store_path, format_version)
+        else:
+            self.index_space = _scope.spaces.variant
+            shared_root = (
+                _scope.hybrid_root if dense_component_shares_axis(format_version) else None
+            )
         self.identity = self.index_space.identity
-        if shared_axis_root(self.store_path, format_version) is not None:
+        if shared_root is not None:
             raise DenseComponentSharesAxis(
                 f"{self.store_path} is a Hybrid's Dense Component at format_version "
                 f"{format_version}, which carries no Variant Axis of its own (#472); open "
@@ -349,7 +359,9 @@ class VariantAxis:
         #: from its `format_version`, never from which files exist (spec §21.5).
         self._cpra = carries_cpra(format_version)
         self._form: CpraNormalForm | None = None
-        manifest = StoreManifest.load(self.store_path) if self._cpra else None
+        manifest = None
+        if self._cpra:
+            manifest = StoreManifest.load(self.store_path) if _scope is None else _scope.manifest
         if manifest is not None:
             # Refused here, not at the first read, where the manifest's entry is not 0.4.0's.
             self._form = cpra_normal_form(manifest)
@@ -389,13 +401,15 @@ class VariantAxis:
         if manifest is not None and self._form is not None:
             # An axis may be opened directly. Check the files here before allowing CPRA-only
             # reads, then map the arrays and check their sizes against the manifest and axis.
-            self._rsid_pending = not require_rsid_support_consistent(
-                self.store_path, manifest.provenance
-            )
+            if _rsid_support is None:
+                _rsid_support = require_rsid_support_consistent(
+                    self.store_path, manifest.provenance
+                )
+            self._rsid_pending = not _rsid_support
         if self._rsid_pending:
             self._rsid_index = None
         elif manifest is not None and self._form is not None:
-            self._rsid_index, self._alias_index = open_rsid_indexes(
+            self._rsid_index, self._alias_index = _map_rsid_indexes(
                 self.store_path, self._n_variants
             )
             _require_dbsnp_counts(manifest, self._form, self._rsid_index, self._alias_index)

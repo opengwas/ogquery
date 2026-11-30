@@ -26,7 +26,7 @@ table refuses every read (`NoVariantTable`, #474).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +39,7 @@ from ogquery.format import (
     CpraNormalForm,
     MalformedDbsnpProvenance,
     UnsupportedCpraNormalForm,
+    UnsupportedFormatVersion,
     carries_cpra,
     carries_variant_offsets,
     check_format_version,
@@ -48,10 +49,10 @@ from ogquery.format import (
     require_equal_declarations,
 )
 from ogquery.guard import ReleaseIdUnknown
-from ogquery.hybrid import DENSE_TO_SHARED_FILENAME
-from ogquery.manifest import StoreManifest, release_scope_of
+from ogquery.hybrid import DENSE_SUBDIR, DENSE_TO_SHARED_FILENAME
+from ogquery.manifest import ReleaseScope, StoreManifest, release_scope_of
 from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
-from ogquery.rsid_integer_index import RSID_FILENAMES, require_rsid_support_consistent
+from ogquery.rsid_integer_index import _rsid_paths, require_rsid_support_consistent
 from ogquery.top_hits import TopHitTiers
 from ogquery.variant_axis import (
     LegacyTableOpener,
@@ -181,14 +182,25 @@ class StoreRelease(ReleasePaths):
     path: Path
     manifest: StoreManifest
     legacy: LegacyTableOpener | None = field(default=None, repr=False, compare=False)
+    _discovered_scope: InitVar[ReleaseScope | None] = field(default=None, kw_only=True)
     _paths: dict[str, Path] = field(init=False, repr=False)
     _shared_root: Path | None = field(init=False, repr=False, compare=False)
+    _scope: ReleaseScope = field(init=False, repr=False, compare=False)
+    _component_scope: ReleaseScope | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _shared_axis_scope: ReleaseScope | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _rsid_support: bool | None = field(default=None, init=False, repr=False, compare=False)
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, _discovered_scope: ReleaseScope | None) -> None:
         object.__setattr__(self, "_paths", release_paths(self.path))
         # Whether it is a Dense Component is asked as every reader asks it, of the real path,
         # requiring the Hybrid to be of its own release (`release_scope_of`).
-        hybrid = release_scope_of(self.path, manifest=self.manifest).hybrid_root
+        scope = _discovered_scope or release_scope_of(self.path, manifest=self.manifest)
+        object.__setattr__(self, "_scope", scope)
+        hybrid = scope.hybrid_root
         root = None
         if hybrid is not None and dense_component_shares_axis(self.manifest.format_version):
             given = self.path.parent
@@ -222,7 +234,20 @@ class StoreRelease(ReleasePaths):
         `analyses_path` are its Hybrid's (`shared_root`, #472).
         """
         self._require_hybrid()
-        return open_release(self.path / "dense", legacy=self.legacy)
+        return open_release(self.path / DENSE_SUBDIR, legacy=self.legacy)
+
+    def _dense_component_for_query(self) -> StoreRelease:
+        """The component whose manifest was checked when this Hybrid was opened."""
+        scope = self._component_scope
+        if scope is None:
+            return self.dense_component()
+        component = StoreRelease(
+            self.path / DENSE_SUBDIR, scope.manifest, self.legacy, _discovered_scope=scope
+        )
+        # The root's open already recorded the shared CPRA form for a 0.4.0 pair.
+        if not carries_cpra(self.manifest.format_version):
+            record_opened(component.cpra_normal_form, component.release_id)
+        return component
 
     def _require_hybrid(self) -> None:
         if self.manifest.primary_layout is not PrimaryStorageLayout.HYBRID:
@@ -247,7 +272,7 @@ class StoreRelease(ReleasePaths):
         if root is None:
             root = self.arrays()
         self._require_own_arrays(root, own)
-        return TopHitTiers(root, clumps=self.manifest.clumps)
+        return TopHitTiers(root, clumps=self.manifest.clumps, _scope=self._scope)
 
     def _own_data(self) -> Path:
         """The real path of this release's `data.zarr`, refused where it resolves out of
@@ -276,7 +301,16 @@ class StoreRelease(ReleasePaths):
         if self._shared_root is not None:
             # The Dense Component's rows, named by the shared axis: one ALID, position
             # and rsID index, the root's (#472). A 0.3.0 release has no `variant_aliases`.
-            root = open_release(self._shared_root, legacy=self.legacy)
+            scope = self._shared_axis_scope
+            if scope is None:
+                root = open_release(self._shared_root, legacy=self.legacy)
+            else:
+                root = StoreRelease(
+                    self._shared_root, scope.manifest, self.legacy, _discovered_scope=scope
+                )
+                if not carries_cpra(scope.manifest.format_version):
+                    record_opened(root.cpra_normal_form, root.release_id)
+                object.__setattr__(root, "_rsid_support", self._rsid_support)
             return PanelVariantAxis(
                 root.own_variant_axis(aliases=False),
                 np.load(self.path / DENSE_TO_SHARED_FILENAME, mmap_mode="r"),
@@ -297,6 +331,8 @@ class StoreRelease(ReleasePaths):
             self.path,
             table,
             format_version=self.manifest.format_version,
+            _scope=self._scope,
+            _rsid_support=self._rsid_support,
         )
 
     def query(self) -> StoreQuery | RaggedStoreQuery | HybridStoreQuery:
@@ -319,9 +355,12 @@ def open_release(
     catalogue. Raises ``UnsupportedFormatVersion`` if the release declares a
     format_version this build cannot interpret (ADR 0038 §2).
 
-    A 0.4.0 release declaring dbSNP provenance with missing rsid files raises
-    ``MissingRsidIndex``. Rsid files without that declaration, or a Hybrid's Dense
-    Component carrying rsid files or its own declaration, raise ``MalformedDbsnpProvenance``.
+    A Hybrid needs a Dense Component manifest. Mixing CPRA and ALID formats in a
+    Hybrid raises ``UnsupportedFormatVersion``. A 0.4.0 release declaring dbSNP
+    provenance with missing rsid files raises ``MissingRsidIndex``, and a declared
+    rsid path that is not a regular file raises ``MalformedRsidIndex``. Rsid paths
+    without that declaration, or a Dense Component carrying rsid paths or its own
+    declaration, raise ``MalformedDbsnpProvenance``.
 
     ``refuse_declarations=False`` leaves one refusal out: a 0.4.0 release whose manifest
     declarations (`cpra_normal_form`, `provenance.reference_sequence`,
@@ -332,7 +371,7 @@ def open_release(
     provenance and the rsid files where the Variant Axis is stored.
     """
     store_path = Path(path)
-    manifest = StoreManifest.load(store_path)
+    manifest = StoreManifest._load_file(store_path / "manifest.json")
     check_format_version(manifest.format_version, source=f"release at {store_path}")
     release = StoreRelease(path=store_path, manifest=manifest, legacy=legacy)
     _require_release_declarations_consistent(release)
@@ -354,7 +393,7 @@ def _require_no_rsid_support_on_component(component: StoreManifest, path: Path) 
             f"{path / 'manifest.json'} is a Hybrid's Dense Component; provenance.dbsnp "
             "belongs in the root manifest (spec §2)"
         )
-    present = [name for name in RSID_FILENAMES if (path / name).exists()]
+    present = _rsid_paths(path)
     if present:
         raise MalformedDbsnpProvenance(
             f"{path} is a Hybrid's Dense Component, which shares the root's rsid index files "
@@ -363,26 +402,45 @@ def _require_no_rsid_support_on_component(component: StoreManifest, path: Path) 
 
 
 def _require_release_declarations_consistent(release: StoreRelease) -> None:
-    """Check the rsid files against the root manifest and match a Hybrid's shared declarations
-    from either entry point (spec §2)."""
-    if not carries_cpra(release.manifest.format_version):
-        return
+    """Check a Hybrid's pair from either entry point and preflight its shared rsid files."""
     root, root_manifest = release.path, release.manifest
+    hybrid_root = release._scope.hybrid_root
     if release.manifest.primary_layout is PrimaryStorageLayout.HYBRID:
-        component = root / "dense"
-        if (component / "manifest.json").exists():
-            held = StoreManifest.load(component)
-            require_equal_declarations(
-                root_manifest, str(root / "manifest.json"),
-                held, str(component / "manifest.json"),
-            )
-            _require_no_rsid_support_on_component(held, component)
-    elif release.shared_root is not None:
-        root = release.shared_root
-        root_manifest = StoreManifest.load(root)
-        require_equal_declarations(
-            release.manifest, str(release.path / "manifest.json"),
-            root_manifest, str(root / "manifest.json"),
+        component = root / DENSE_SUBDIR
+        component_manifest = StoreManifest._load_file(component / "manifest.json")
+        _require_hybrid_envelope(root, root_manifest, component, component_manifest)
+        component_scope = release_scope_of(
+            component, manifest=component_manifest, _hybrid_scope=release._scope
         )
-        _require_no_rsid_support_on_component(release.manifest, release.path)
-    require_rsid_support_consistent(root, root_manifest.provenance)
+        if component_scope.hybrid_root == release._scope.path:
+            object.__setattr__(release, "_component_scope", component_scope)
+    elif hybrid_root is not None:
+        root = release.shared_root or hybrid_root
+        parent_manifest = release._scope.hybrid_manifest
+        assert parent_manifest is not None
+        root_manifest = parent_manifest
+        _require_hybrid_envelope(root, root_manifest, release.path, release.manifest)
+        if release.shared_root is not None:
+            root_scope = release_scope_of(root, manifest=root_manifest)
+            object.__setattr__(release, "_shared_axis_scope", root_scope)
+    if carries_cpra(root_manifest.format_version):
+        has_rsid_support = require_rsid_support_consistent(root, root_manifest.provenance)
+        object.__setattr__(release, "_rsid_support", has_rsid_support)
+
+
+def _require_hybrid_envelope(
+    root: Path, root_manifest: StoreManifest, component: Path, manifest: StoreManifest
+) -> None:
+    cpra = carries_cpra(root_manifest.format_version)
+    if carries_cpra(manifest.format_version) != cpra:
+        raise UnsupportedFormatVersion(
+            f"{root / 'manifest.json'} declares format_version={root_manifest.format_version!r}, "
+            f"but {component / 'manifest.json'} declares "
+            f"format_version={manifest.format_version!r}; "
+            "a Hybrid and its Dense Component must both use CPRA or both use ALID formats"
+        )
+    if cpra:
+        require_equal_declarations(
+            root_manifest, str(root / "manifest.json"), manifest, str(component / "manifest.json")
+        )
+        _require_no_rsid_support_on_component(manifest, component)

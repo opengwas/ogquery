@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from stat import S_ISLNK, S_ISREG
 from typing import Any
 
 import numpy as np
@@ -322,18 +323,24 @@ def open_rsid_indexes(
 ) -> tuple[RsidIntegerIndex, RsidAliasIndex]:
     """The rsid index and the alias index of the 0.4.0 release at `store_path`, which has
     `n_rows` variants, after the checks at open (module docstring): `MissingRsidIndex` unless
-    all four files are there, `MalformedRsidIndex` for any whose dtype, dimension, length or ends
-    §4.0 does not allow."""
+    all four files are there, `MalformedRsidIndex` for a non-regular file or any array whose
+    dtype, dimension, length or ends §4.0 does not allow."""
     store = Path(store_path)
-    missing = [name for name in RSID_FILENAMES if not (store / name).exists()]
+    missing = _require_regular_rsid_files(store, _rsid_paths(store))
     if missing:
         raise MissingRsidIndex(
             f"{store}: a format 0.4.0 release carries its rsid index and alias index "
             f"(spec §1.1); {', '.join(missing)} are missing, so the release is incomplete. "
             "Rebuild it"
         )
+    return _map_rsid_indexes(store, n_rows)
+
+
+def _map_rsid_indexes(store: Path, n_rows: int) -> tuple[RsidIntegerIndex, RsidAliasIndex]:
+    """Map and check the arrays after the rsid paths have been verified."""
+    # NumPy resolves Path objects for memmap.filename, which stats each path again.
     numbers, rows, merged, current = (
-        np.load(store / name, mmap_mode="r") for name in RSID_FILENAMES
+        np.load(str(store / name), mmap_mode="r") for name in RSID_FILENAMES
     )
     index = RsidIntegerIndex(numbers, rows, n_rows)
     aliases = RsidAliasIndex(merged, current)
@@ -346,12 +353,12 @@ def require_rsid_support_consistent(store_path: str | Path, provenance: dict[str
 
     TEMPORARY (epic #525): until #524's stage B, the engine's 0.4.0 builds write neither, so a
     release with **neither** is let through, and returns False: it reads by CPRA, and any rsid
-    query or rsid cell on it raises (`rsid_pending`). Any index file without the declaration
-    raises `MalformedDbsnpProvenance`. A declaration with any missing file raises
-    `MissingRsidIndex`.
+    query or rsid cell on it raises (`rsid_pending`). Any rsid path without the declaration
+    raises `MalformedDbsnpProvenance`. A declaration with a non-regular file raises
+    `MalformedRsidIndex` at that path, and a missing file raises `MissingRsidIndex`.
     """
     store = Path(store_path)
-    present = {name for name in RSID_FILENAMES if (store / name).exists()}
+    present = _rsid_paths(store)
     declared = "dbsnp" in provenance
     if not declared and not present:
         return False
@@ -360,7 +367,7 @@ def require_rsid_support_consistent(store_path: str | Path, provenance: dict[str
             f"{store}: a 0.4.0 release with rsid index files ({', '.join(sorted(present))}) "
             "must declare provenance.dbsnp (spec §2, §4.0); this one declares none"
         )
-    missing = [name for name in RSID_FILENAMES if name not in present]
+    missing = _require_regular_rsid_files(store, present)
     if missing:
         raise MissingRsidIndex(
             f"{store}: provenance.dbsnp is declared but rsid index files are missing "
@@ -368,6 +375,26 @@ def require_rsid_support_consistent(store_path: str | Path, provenance: dict[str
             "the release is incomplete. Rebuild it"
         )
     return True
+
+
+def _rsid_paths(store: Path) -> dict[str, int]:
+    """The mode of each rsid path that exists, including directories and symlinks."""
+    present = {}
+    for name in RSID_FILENAMES:
+        try:
+            present[name] = (store / name).lstat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    return present
+
+
+def _require_regular_rsid_files(store: Path, present: dict[str, int]) -> list[str]:
+    """Refuse malformed paths, then report missing names in index order."""
+    for name, mode in present.items():
+        path = store / name
+        if not (S_ISREG(mode) or (S_ISLNK(mode) and path.is_file())):
+            raise MalformedRsidIndex(f"{path}: expected a regular rsid index file")
+    return [name for name in RSID_FILENAMES if name not in present]
 
 
 def rsid_pending(store_path: str | Path) -> MissingRsidIndex:

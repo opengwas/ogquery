@@ -27,11 +27,21 @@ from format_0_4 import (
 )
 
 from ogquery.cpra_query import RsidAlias, RsidAliasWarning, VariantMissWarning
-from ogquery.format import MalformedDbsnpProvenance
+from ogquery.format import (
+    MalformedDbsnpProvenance,
+    UnsupportedCpraNormalForm,
+    UnsupportedFormatVersion,
+)
 from ogquery.identity import MalformedIdentity
 from ogquery.release import open_release
 from ogquery.resolve import resolve_rows
 from ogquery.rsid_index import MalformedRsidIndex, MissingRsidIndex
+
+HYBRID_ENTRY = pytest.mark.parametrize("entry", [".", "dense"], ids=["root", "component"])
+DECLARATION_MODE = pytest.mark.parametrize(
+    "refuse_declarations", [True, False], ids=["reader", "validator"]
+)
+RSID_FILES = (*RSID_INDEX_FILENAMES, *RSID_ALIAS_FILENAMES)
 
 pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalForms")
 
@@ -270,14 +280,146 @@ def _checked(release: Path, match: str) -> None:
         axis.check_rsid_indexes()
 
 
-@pytest.mark.parametrize("name", [*RSID_INDEX_FILENAMES, *RSID_ALIAS_FILENAMES])
-def test_a_missing_file_of_the_four_is_refused_at_both_entry_points(built_0_4, tmp_path, name):
+@HYBRID_ENTRY
+@DECLARATION_MODE
+@pytest.mark.parametrize("name", RSID_FILES)
+def test_a_missing_file_of_the_four_is_refused_at_both_entry_points(
+    built_0_4, tmp_path, name, entry, refuse_declarations
+):
     release = _copy(built_0_4, tmp_path, "hybrid_observed")
     (release / name).unlink()
+    with pytest.raises(MissingRsidIndex, match=name):
+        open_release(release / entry, refuse_declarations=refuse_declarations)
+
+
+@HYBRID_ENTRY
+@DECLARATION_MODE
+@pytest.mark.parametrize("name", RSID_FILES)
+def test_a_directory_at_a_declared_rsid_path_is_refused(
+    built_0_4, tmp_path, name, entry, refuse_declarations
+):
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
+    path = release / name
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(MalformedRsidIndex) as error:
+        open_release(release / entry, refuse_declarations=refuse_declarations)
+    assert str(error.value) == f"{path}: expected a regular rsid index file"
+
+
+@HYBRID_ENTRY
+@DECLARATION_MODE
+def test_a_hybrid_requires_its_component_manifest(built_0_4, tmp_path, entry, refuse_declarations):
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
+    manifest = release / "dense" / "manifest.json"
+    manifest.unlink()
+    with pytest.raises(FileNotFoundError) as error:
+        open_release(release / entry, refuse_declarations=refuse_declarations)
+    assert error.value.filename == str(manifest)
+
+
+@HYBRID_ENTRY
+@DECLARATION_MODE
+@pytest.mark.parametrize("older", [".", "dense"], ids=["older-root", "older-component"])
+def test_a_hybrid_cannot_mix_cpra_and_alid_formats(
+    built_0_4, tmp_path, entry, refuse_declarations, older
+):
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
+
+    def older_manifest(m):
+        m["format_version"] = "0.3.0"
+        m.pop("cpra_normal_form")
+        m["provenance"].pop("reference_sequence")
+        m["provenance"].pop("admission")
+        m["provenance"].pop("dbsnp", None)
+
+    _edit_manifest(release / older, older_manifest)
+    with pytest.raises(UnsupportedFormatVersion) as error:
+        open_release(release / entry, refuse_declarations=refuse_declarations)
+    root_version = "0.3.0" if older == "." else "0.4.0"
+    component_version = "0.3.0" if older == "dense" else "0.4.0"
+    assert str(error.value) == (
+        f"{release / 'manifest.json'} declares format_version={root_version!r}, but "
+        f"{release / 'dense' / 'manifest.json'} declares format_version={component_version!r}; "
+        "a Hybrid and its Dense Component must both use CPRA or both use ALID formats"
+    )
+
+
+@HYBRID_ENTRY
+@DECLARATION_MODE
+def test_a_readable_hybrid_with_equal_invalid_declarations(
+    built_0_4, tmp_path, entry, refuse_declarations
+):
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
     for path in (release, release / "dense"):
-        for refuse_declarations in (True, False):
-            with pytest.raises(MissingRsidIndex, match=name):
-                open_release(path, refuse_declarations=refuse_declarations)
+        _edit_manifest(path, lambda m: m["cpra_normal_form"]["sequence"].update(digest="A" * 64))
+    if refuse_declarations:
+        with pytest.raises(UnsupportedCpraNormalForm):
+            open_release(release / entry)
+    else:
+        opened = open_release(release / entry, refuse_declarations=False)
+        assert opened.manifest.cpra_normal_form_entry["sequence"]["digest"] == "A" * 64
+        with pytest.raises(UnsupportedCpraNormalForm):
+            _ = opened.cpra_normal_form
+
+
+def test_a_hybrid_query_validates_a_linked_components_real_parent(built_0_4, tmp_path):
+    root = _copy(built_0_4, tmp_path, "hybrid_observed")
+    other_root = Path(shutil.copytree(root, tmp_path / "other"))
+    _edit_manifest(other_root, lambda m: m.update(format_version="0.3.0"))
+    component = root / "dense"
+    shutil.rmtree(component)
+    component.symlink_to(other_root / "dense", target_is_directory=True)
+    with pytest.raises(UnsupportedFormatVersion, match="must both use CPRA or both use ALID"):
+        with _query(root):
+            pass
+
+
+@HYBRID_ENTRY
+def test_a_hybrid_facade_reads_the_root_manifest_and_checks_each_rsid_path_once(
+    built_0_4, tmp_path, monkeypatch, entry
+):
+    root = _copy(built_0_4, tmp_path, "hybrid_observed")
+    root_manifest = root / "manifest.json"
+    reads = 0
+    checks = dict.fromkeys((root / name for name in RSID_FILES), 0)
+    original_open = Path.open
+    original_stat = Path.stat
+
+    def track_open(path, *args, **kwargs):
+        nonlocal reads
+        if path == root_manifest:
+            reads += 1
+        return original_open(path, *args, **kwargs)
+
+    def track_stat(path, *args, **kwargs):
+        if path in checks:
+            checks[path] += 1
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", track_open)
+    monkeypatch.setattr(Path, "stat", track_stat)
+    for opens in (1, 2):
+        with _query(root / entry) as query:
+            assert query._variant_axis.resolve_identifiers(["rs1005"]).indices.size > 0
+        assert (reads, checks) == (opens, dict.fromkeys(checks, opens))
+
+
+@pytest.mark.parametrize("opener", ["axis", "indexes"])
+def test_a_standalone_reader_checks_the_rsid_paths(built_0_4, tmp_path, opener):
+    from ogquery.rsid_integer_index import open_rsid_indexes
+    from ogquery.variant_axis import NoVariantTable, VariantAxis
+
+    release = _copy(built_0_4, tmp_path)
+    path = release / RSID_FILES[0]
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(MalformedRsidIndex) as error:
+        if opener == "axis":
+            VariantAxis(release, NoVariantTable(release), format_version="0.4.0")
+        else:
+            open_rsid_indexes(release, 0)
+    assert str(error.value) == f"{path}: expected a regular rsid index file"
 
 
 @pytest.mark.parametrize(
@@ -460,26 +602,17 @@ def test_the_manifests_counts_must_equal_the_arrays(built_0_4, tmp_path):
         _refused(release, MalformedDbsnpProvenance, key)
 
 
-def test_a_dense_component_declares_no_dbsnp(built_0_4, tmp_path):
-    release = _copy(built_0_4, tmp_path, "hybrid_observed")
-    # Absent passes: the fixture's component declares none and opens.
-    open_release(release / "dense")
-    path = release / "dense" / "manifest.json"
-    manifest = json.loads(path.read_text(encoding="utf-8"))
-    manifest["provenance"]["dbsnp"] = dbsnp_entry(1, 1, 1)
-    path.write_text(json.dumps(manifest), encoding="utf-8")
-    with pytest.raises(MalformedDbsnpProvenance, match="Dense Component"):
-        open_release(release)
-
-
-def test_a_dense_component_carries_no_rsid_index_files(built_0_4, tmp_path):
+@HYBRID_ENTRY
+@DECLARATION_MODE
+def test_a_dense_component_carries_no_rsid_index_files(
+    built_0_4, tmp_path, entry, refuse_declarations
+):
     release = _copy(built_0_4, tmp_path, "hybrid_observed")
     component = release / "dense"
     name = RSID_INDEX_FILENAMES[0]
     shutil.copyfile(release / name, component / name)
-    for path in (release, component):
-        with pytest.raises(MalformedDbsnpProvenance, match=f"Dense Component.*{name}"):
-            open_release(path)
+    with pytest.raises(MalformedDbsnpProvenance, match=f"Dense Component.*{name}"):
+        open_release(release / entry, refuse_declarations=refuse_declarations)
 
 
 def test_a_0_3_release_has_no_dbsnp_requirement():
@@ -660,17 +793,17 @@ def test_an_oversized_rsid_is_a_bare_miss(new, digits):
 # --- round 1: a Dense Component declares no dbsnp, from either entry point ---------------
 
 
+@HYBRID_ENTRY
+@DECLARATION_MODE
 @pytest.mark.parametrize("value", [None, "entry"])
-def test_a_dense_component_with_dbsnp_is_refused_opened_directly(built_0_4, tmp_path, value):
+def test_a_dense_component_with_dbsnp_is_refused(
+    built_0_4, tmp_path, value, entry, refuse_declarations
+):
     release = _copy(built_0_4, tmp_path, "hybrid_observed")
-    path = release / "dense" / "manifest.json"
-    manifest = json.loads(path.read_text(encoding="utf-8"))
-    manifest["provenance"]["dbsnp"] = None if value is None else dbsnp_entry(1, 1, 1)
-    path.write_text(json.dumps(manifest), encoding="utf-8")
+    dbsnp = None if value is None else dbsnp_entry(1, 1, 1)
+    _edit_manifest(release / "dense", lambda m: m["provenance"].update(dbsnp=dbsnp))
     with pytest.raises(MalformedDbsnpProvenance, match="Dense Component"):
-        open_release(release / "dense")
-    with pytest.raises(MalformedDbsnpProvenance, match="Dense Component"):
-        open_release(release)
+        open_release(release / entry, refuse_declarations=refuse_declarations)
 
 
 # --- round 1: TEMPORARY (epic #525): a 0.4.0 release with neither index nor declaration --
@@ -682,18 +815,23 @@ def _without_rsid_support(release: Path) -> None:
     _edit_manifest(release, lambda m: m["provenance"].pop("dbsnp"))
 
 
+@HYBRID_ENTRY
+@DECLARATION_MODE
 def test_a_release_with_neither_index_nor_declaration_still_opens_and_reads_by_cpra(
-    built_0_4, tmp_path
+    built_0_4, tmp_path, entry, refuse_declarations
 ):
     release = _copy(built_0_4, tmp_path, "hybrid_observed")
     _without_rsid_support(release)
     row = int(np.load(release / "dense" / "dense_to_shared.npy")[0])
     cpra = cpras(release)[row]
-    for path in (release, release / "dense"):
-        axis = open_release(path).variant_axis(aliases=False)
-        assert axis.resolve_identifiers([cpra]).indices.tolist() == [row if path == release else 0]
+    opened = open_release(release / entry, refuse_declarations=refuse_declarations)
+    with opened.query() as query:
+        axis = query._variant_axis
+        assert axis.resolve_identifiers([cpra]).indices.tolist() == [row if entry == "." else 0]
         with pytest.raises(MissingRsidIndex, match="#524"):
             axis.resolve_identifiers(["rs1005"])
+        with pytest.raises(MissingRsidIndex, match="#524"):
+            axis.rsids_by_indices(np.array([0]), expect_space=axis.index_space)
 
 
 def test_an_rsid_asked_of_that_release_raises_naming_524(built_0_4, tmp_path):
@@ -717,22 +855,31 @@ def test_an_rsid_cell_of_that_release_raises_naming_524(built_0_4, tmp_path):
         axis.check_rsid_indexes()
 
 
-@pytest.mark.parametrize("partial", [False, True])
-def test_the_index_without_the_declaration_is_refused_at_open(built_0_4, tmp_path, partial):
+@HYBRID_ENTRY
+@DECLARATION_MODE
+@pytest.mark.parametrize("files", ["all", "partial", "directory"])
+def test_the_index_without_the_declaration_is_refused_at_open(
+    built_0_4, tmp_path, files, entry, refuse_declarations
+):
     release = _copy(built_0_4, tmp_path, "hybrid_observed")
-    if partial:
+    if files == "partial":
         (release / RSID_INDEX_FILENAMES[0]).unlink()
+    elif files == "directory":
+        for name in RSID_FILES:
+            (release / name).unlink()
+        (release / RSID_FILES[0]).mkdir()
     _edit_manifest(release, lambda m: m["provenance"].pop("dbsnp"))
-    for path in (release, release / "dense"):
-        for refuse_declarations in (True, False):
-            with pytest.raises(MalformedDbsnpProvenance, match="provenance.dbsnp"):
-                open_release(path, refuse_declarations=refuse_declarations)
+    with pytest.raises(MalformedDbsnpProvenance, match="provenance.dbsnp"):
+        open_release(release / entry, refuse_declarations=refuse_declarations)
 
 
-def test_the_declaration_without_any_index_file_is_refused_at_open(built_0_4, tmp_path):
+@HYBRID_ENTRY
+@DECLARATION_MODE
+def test_the_declaration_without_any_index_file_is_refused_at_open(
+    built_0_4, tmp_path, entry, refuse_declarations
+):
     release = _copy(built_0_4, tmp_path, "hybrid_observed")
-    for name in (*RSID_INDEX_FILENAMES, *RSID_ALIAS_FILENAMES):
+    for name in RSID_FILES:
         (release / name).unlink()
-    for path in (release, release / "dense"):
-        with pytest.raises(MissingRsidIndex, match="provenance.dbsnp is declared"):
-            open_release(path)
+    with pytest.raises(MissingRsidIndex, match="provenance.dbsnp is declared"):
+        open_release(release / entry, refuse_declarations=refuse_declarations)

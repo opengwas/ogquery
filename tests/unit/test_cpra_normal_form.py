@@ -446,16 +446,18 @@ def _dense_edit(release: Path, change: Any) -> None:
     ],
     ids=["digest", "sha256", "path", "dropped", "rules", "missing"],
 )
-def test_a_hybrids_declarations_are_equal_in_both_manifests(copy_built_0_4, change):
+@pytest.mark.parametrize("entry", [".", "dense"], ids=["root", "component"])
+@pytest.mark.parametrize("refuse_declarations", [True, False], ids=["reader", "validator"])
+def test_a_hybrids_declarations_are_equal_in_both_manifests(
+    copy_built_0_4, change, entry, refuse_declarations
+):
     """§2: a Hybrid declares them in both manifests, "each equal in the two": refused, not
     warned, whether the root or the Dense Component is opened."""
     root = copy_built_0_4("hybrid_observed")
     assert open_release(root).dense_component().cpra_normal_form == FORM_0_4  # planted: equal
     _dense_edit(root, change)
     with pytest.raises(UnsupportedFormatVersion, match="equal"):
-        open_release(root)
-    with pytest.raises(UnsupportedFormatVersion, match="equal"):
-        open_release(root / "dense")
+        open_release(root / entry, refuse_declarations=refuse_declarations)
 
 
 def test_a_direct_dense_component_has_the_roots_form(copy_built_0_4):

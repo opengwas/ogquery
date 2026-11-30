@@ -22,7 +22,7 @@ from ogquery.associations.record import (
 from ogquery.encoding.plan import StoreEncoding
 from ogquery.encoding.planes import DenseEafPlane, DenseSePlane, DenseZPlane
 from ogquery.guard import CellSpaces, ReleaseIdentity, require_cells
-from ogquery.manifest import group_spaces
+from ogquery.manifest import ReleaseScope, group_spaces
 
 
 class _Grid(NamedTuple):
@@ -70,12 +70,13 @@ class DenseGridReader:
         source: str,
         requires_mask: bool | None = None,
         identity: ReleaseIdentity | None = None,
+        _scope: ReleaseScope | None = None,
     ) -> None:
         #: What the cells are numbered in, learned from the release whose manifest describes
         #: this group (`manifest.group_spaces`), never from a caller: the release's Analyses,
         #: and its own variant axis or, on a Hybrid's Dense Component, the Hybrid's panel rows.
         #: `identity=` only where no manifest is reachable.
-        self.spaces = group_spaces(group, explicit=identity)
+        self.spaces = group_spaces(group, explicit=identity, _scope=_scope)
         self._group = group
         self._encoding = encoding
         self._source = source
@@ -98,6 +99,7 @@ class DenseGridReader:
         source: str = "Dense grid",
         requires_mask: bool | None = None,
         identity: ReleaseIdentity | None = None,
+        _scope: ReleaseScope | None = None,
     ) -> DenseGridReader:
         """A Reference-Completed grid without its imputed mask is refused rather than
         read as all-observed (spec §15). Whether the grid is completed is the
@@ -109,6 +111,7 @@ class DenseGridReader:
             source=source,
             requires_mask=requires_mask,
             identity=identity,
+            _scope=_scope,
         )
 
     @property

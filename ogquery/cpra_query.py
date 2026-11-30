@@ -205,4 +205,3 @@ def parse_cpra(identifier: str) -> ParsedCpra:
             text, f"{chromosome}:{trimmed_position}:{trimmed_ref}:{trimmed_alt}"
         )
     return ParsedCpra(chromosome, position, ref, alt)
-
