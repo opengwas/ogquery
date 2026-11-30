@@ -20,9 +20,22 @@ from ogquery.ld.format import InputError
 from ogquery.ld.query.kind import KEY
 from ogquery.ld.store import layout
 
-__all__ = ["ARRAYS", "KEY", "VERSION", "Fileset", "check_input", "mapped_arrays", "open_filesets"]
+__all__ = [
+    "ARRAYS",
+    "KEY",
+    "READABLE",
+    "VERSION",
+    "Fileset",
+    "check_input",
+    "mapped_arrays",
+    "open_filesets",
+]
 
-VERSION = "0.1.0"
+#: The sidecar format a build writes: 0.2.0 keys variants by CPRA and signs r for ALT, as an LD
+#: Store of format 0.3.0 does (`ogquery.ld.format.identity`; opengwasdb#462).
+VERSION = "0.2.0"
+#: The sidecar formats this package reads: 0.1.0, whose keys are sorted, and 0.2.0.
+READABLE = ("0.1.0", VERSION)
 ARRAYS = {
     "pgen_row": "<i8",
     "fileset": "<i4",

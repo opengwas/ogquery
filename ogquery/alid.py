@@ -191,6 +191,27 @@ def refuse_reference_first_indel(alid: str, where: str) -> None:
         )
 
 
+def cpra_locus(cpra: str) -> tuple[str, int] | None:
+    """The chromosome and position a CPRA names, or None when it is not one: the strict parser
+    for a CPRA LD Store's lookup (ld-store §2, format 0.3.0; opengwasdb#462).
+
+    It is `sorted_alid_locus` without the order: ``chrom:position:REF:ALT``, a chromosome
+    `1`–`22`, `X`, `Y` or `MT`, a position of at most 10 ASCII digits, positive, unpadded and
+    within int32, and two distinct alleles over A, C, G, T in either order, since REF is the
+    genome's base, not the earlier one. Whether it is normal by shape is the reader's question,
+    asked only of a miss. It never raises.
+    """
+    parts = cpra.split(":")
+    if len(parts) != 4:
+        return None
+    chrom, pos, ref, alt = parts
+    if not (chrom in CANONICAL_CHROMOSOMES and _is_canonical_position(pos)):
+        return None
+    if not (_is_allele(ref) and _is_allele(alt) and ref != alt):
+        return None
+    return chrom, int(pos)
+
+
 def _is_canonical_position(text: str) -> bool:
     if not (text.isascii() and text.isdigit()) or len(text) > _MAX_POSITION_DIGITS:
         return False

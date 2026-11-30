@@ -59,4 +59,41 @@ class Variants:
     def columns(self) -> dict[str, npt.NDArray[np.generic]]:
         return columns_of(self)
 
+    @property
+    def keys(self) -> npt.NDArray[np.str_]:
+        """The key column, `alid`: what a store's index searches, whatever its form."""
+        return self.alid
 
+
+@dataclass(frozen=True)
+class CpraVariants:
+    """Rows of a CPRA store's Variant Set (ld-store §2, format 0.3.0): one per variant, in the
+    order the caller asked. `cpra` is the key, `ref` and `alt` its alleles in full, and
+    `alt_frequency` ALT's frequency: r is signed for ALT. A sorted store's rows are `Variants`,
+    and a caller holding either tells them apart by type, never by a column that changed meaning.
+    """
+
+    chrom: npt.NDArray[np.str_]
+    position: npt.NDArray[np.int64]
+    cpra: npt.NDArray[np.str_]
+    ref: npt.NDArray[np.str_]
+    alt: npt.NDArray[np.str_]
+    alt_frequency: npt.NDArray[np.float64]
+
+    def __post_init__(self) -> None:
+        check_columns(self)
+
+    def __len__(self) -> int:
+        return len(self.position)
+
+    def columns(self) -> dict[str, npt.NDArray[np.generic]]:
+        return columns_of(self)
+
+    @property
+    def keys(self) -> npt.NDArray[np.str_]:
+        """The key column, `cpra`: what a store's index searches, whatever its form."""
+        return self.cpra
+
+
+#: Either form's rows (`ogquery.ld.format.identity`).
+VariantRows = Variants | CpraVariants

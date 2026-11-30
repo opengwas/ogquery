@@ -554,22 +554,34 @@ def _declared_form(entry: Any, manifest: _HasManifestFields) -> CpraNormalForm:
             f"a release of format_version {version} must declare cpra_normal_form (spec "
             "§2), and this one does not"
         )
-    if manifest.reference_assembly != CPRA_ASSEMBLY:
+    form = parse_cpra_normal_form(
+        entry, reference_assembly=manifest.reference_assembly, what=f"a {version} release"
+    )
+    _require_declarations(manifest, form)
+    return form
+
+
+def parse_cpra_normal_form(entry: Any, *, reference_assembly: Any, what: str) -> CpraNormalForm:
+    """A `cpra_normal_form` entry as its `CpraNormalForm`, held to spec §2: exactly
+    `CPRA_NORMAL_FORM_VALUES` and a `sequence` of `reference_assembly`, GRCh38, and a 64-hex
+    digest. The one parser of an entry, for a Store Release (`cpra_normal_form`) and an LD
+    Store (`ogquery.ld.format.identity`) alike; each kind keeps its own stamp and provenance
+    checks. `what` names the holder in a refusal (`UnsupportedCpraNormalForm`)."""
+    if reference_assembly != CPRA_ASSEMBLY:
         raise UnsupportedCpraNormalForm(
-            f"a release of format_version {version} has reference_assembly "
-            f"{manifest.reference_assembly!r}, but a 0.4.0 release's is {CPRA_ASSEMBLY} (spec "
-            "§4.0): no other assembly has a Byte Genome"
+            f"{what} has reference_assembly {reference_assembly!r}, but a CPRA's is "
+            f"{CPRA_ASSEMBLY} (spec §4.0): no other assembly has a Byte Genome"
         )
     expected = dict(CPRA_NORMAL_FORM_VALUES)
     if not isinstance(entry, dict) or set(entry) != {*expected, "sequence"}:
         raise UnsupportedCpraNormalForm(
-            f"cpra_normal_form of a {version} release must be an object of exactly "
+            f"cpra_normal_form of {what} must be an object of exactly "
             f"{sorted([*expected, 'sequence'])} (spec §2); this one is {entry!r}"
         )
     for key, value in expected.items():
         if entry[key] != value or not isinstance(entry[key], str):
             raise UnsupportedCpraNormalForm(
-                f"cpra_normal_form.{key} of a {version} release must be {value!r} (spec §2); "
+                f"cpra_normal_form.{key} of {what} must be {value!r} (spec §2); "
                 f"this one is {entry[key]!r}"
             )
     sequence = entry["sequence"]
@@ -579,21 +591,19 @@ def _declared_form(entry: Any, manifest: _HasManifestFields) -> CpraNormalForm:
             f"(spec §2); this one is {sequence!r}"
         )
     assembly, digest = sequence["assembly"], sequence["digest"]
-    if assembly != manifest.reference_assembly or not isinstance(assembly, str):
+    if assembly != reference_assembly or not isinstance(assembly, str):
         raise UnsupportedCpraNormalForm(
-            f"cpra_normal_form.sequence.assembly is {assembly!r}, but the release's "
-            f"reference_assembly is {manifest.reference_assembly!r}; spec §2 requires them equal"
+            f"cpra_normal_form.sequence.assembly is {assembly!r}, but the reference_assembly "
+            f"of {what} is {reference_assembly!r}; spec §2 requires them equal"
         )
     if not isinstance(digest, str) or not SHA256_HEX.fullmatch(digest):
         raise UnsupportedCpraNormalForm(
             "cpra_normal_form.sequence.digest must be 64 lower-case hex characters "
             f"(spec §2); this one is {digest!r}"
         )
-    form = CpraNormalForm(
+    return CpraNormalForm(
         entry["alleles"], entry["signed_for"], entry["indels"], CpraSequence(assembly, digest)
     )
-    _require_declarations(manifest, form)
-    return form
 
 
 _REFERENCE_SEQUENCE_KEYS = ("assembly", "digest", "sha256", "format", "format_version", "path")
@@ -604,6 +614,14 @@ def _require_declarations(manifest: _HasManifestFields, form: CpraNormalForm) ->
     `provenance.admission`, each of the JSON types spec §2 gives. Their content is the engine's
     validation rules' (§20.0a); here only what a reader relies on is checked: the entries are
     there, their shape and types, and the two equalities §2 states."""
+    require_reference_sequence(manifest, form)
+    require_admission(manifest.provenance.get("admission", ABSENT))
+
+
+def require_reference_sequence(manifest: _HasManifestFields, form: CpraNormalForm) -> None:
+    """`provenance.reference_sequence` is declared, of spec §2's keys and types, and equal to
+    `form`'s sequence where §2 says (`UnsupportedCpraNormalForm` otherwise). One of the two
+    declaration checks `cpra_normal_form` makes, public so a validator judges each by itself."""
     provenance = manifest.provenance
     where = "provenance.reference_sequence"
     sequence = provenance.get("reference_sequence", ABSENT)
@@ -637,10 +655,11 @@ def _require_declarations(manifest: _HasManifestFields, form: CpraNormalForm) ->
             f"{where}.sha256 must be 64 lower-case hex characters (spec §2); this one is "
             f"{sequence['sha256']!r}"
         )
-    _require_admission(provenance.get("admission", ABSENT))
 
 
-def _require_admission(admission: Any) -> None:
+def require_admission(admission: Any) -> None:
+    """`provenance.admission` is `{rules, dropped}`, `rules` a string and `dropped` reasons
+    to JSON integers of at least 0 (spec §2; `UnsupportedCpraNormalForm` otherwise)."""
     where = "provenance.admission"
     if not isinstance(admission, dict) or set(admission) != {"rules", "dropped"}:
         raise UnsupportedCpraNormalForm(

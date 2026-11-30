@@ -14,8 +14,9 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 import numpy.typing as npt
 
+from ogquery.format import CpraNormalForm
 from ogquery.ld.format import Codes, Provenance, REncoding
-from ogquery.ld.store.tables import Variants
+from ogquery.ld.store.tables import VariantRows
 
 
 @runtime_checkable
@@ -66,7 +67,13 @@ class Reader(Protocol):
         self, rows: npt.NDArray[np.int64]
     ) -> tuple[npt.NDArray[np.str_], npt.NDArray[np.int64]]: ...
 
-    def variants(self, rows: npt.NDArray[np.int64]) -> Variants: ...
+    def variants(self, rows: npt.NDArray[np.int64]) -> VariantRows: ...
+
+    @property
+    def cpra_normal_form(self) -> CpraNormalForm: ...
+
+    @property
+    def release_id(self) -> str: ...
 
     def pair_r(self, rows: npt.NDArray[np.int64]) -> npt.NDArray[np.float64]: ...
 
