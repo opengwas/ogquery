@@ -124,7 +124,10 @@ def test_a_direct_store_release_requires_disk_scope_and_can_retry(tmp_path: Path
     assert release.manifest is supplied
 
 
-def test_a_direct_dense_component_discovers_its_late_hybrid_manifest(tmp_path: Path) -> None:
+@pytest.mark.parametrize("component_first", [False, True], ids=["together", "component-first"])
+def test_a_direct_dense_component_discovers_its_late_hybrid_manifest(
+    tmp_path: Path, component_first: bool
+) -> None:
     source = RELEASES / "hybrid_completed"
     root = tmp_path / "hybrid"
     path = root / "dense"
@@ -133,7 +136,13 @@ def test_a_direct_dense_component_discovers_its_late_hybrid_manifest(tmp_path: P
     assert release.shared_root is None
     assert release.analyses_path == path / "analyses.tsv"
 
-    shutil.copytree(source, root)
+    if component_first:
+        path.mkdir(parents=True)
+        shutil.copyfile(source / "dense" / "manifest.json", release.manifest_path)
+        assert release.analyses_path == path / "analyses.tsv"
+        assert release.shared_root is None
+
+    shutil.copytree(source, root, dirs_exist_ok=True)
 
     assert release.shared_root == root
     assert release.analyses_path == root / "analyses.tsv"

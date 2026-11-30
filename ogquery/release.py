@@ -27,7 +27,6 @@ table refuses every read (`NoVariantTable`, #474).
 from __future__ import annotations
 
 from dataclasses import InitVar, dataclass, field
-from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -187,6 +186,9 @@ class StoreRelease(ReleasePaths):
     legacy: LegacyTableOpener | None = field(default=None, repr=False, compare=False)
     _discovered_scope: InitVar[ReleaseScope | None] = field(default=None, kw_only=True)
     _paths: dict[str, Path] = field(init=False, repr=False)
+    _verified_scope: ReleaseScope | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
     _component_scope: ReleaseScope | None = field(
         default=None, init=False, repr=False, compare=False
     )
@@ -197,16 +199,17 @@ class StoreRelease(ReleasePaths):
 
     def __post_init__(self, _discovered_scope: ReleaseScope | None) -> None:
         object.__setattr__(self, "_paths", release_paths(self.path))
-        if _discovered_scope is not None:
-            object.__setattr__(self, "_scope", _discovered_scope)
+        object.__setattr__(self, "_verified_scope", _discovered_scope)
 
-    @cached_property
+    @property
     def _scope(self) -> ReleaseScope:
-        return release_scope_of(self.path)
+        scope = self._verified_scope
+        if scope is None:
+            scope = release_scope_of(self.path)
+            object.__setattr__(self, "_verified_scope", scope)
+        return scope
 
-    @cached_property
-    def _shared_root(self) -> Path | None:
-        scope = self._scope
+    def _shared_root_for_scope(self, scope: ReleaseScope) -> Path | None:
         hybrid = scope.hybrid_root
         if hybrid is None or not dense_component_shares_axis(scope.manifest.format_version):
             return None
@@ -219,16 +222,18 @@ class StoreRelease(ReleasePaths):
         for a Dense Component from format 0.3.0 (#472), None when there is no manifest
         on disk yet or the release carries its own axis."""
         try:
-            return self._shared_root
+            # A directly constructed release may gain its Hybrid root after this lookup.
+            scope = self._verified_scope or release_scope_of(self.path)
         except ReleaseIdUnknown as error:
             if isinstance(error.__cause__, FileNotFoundError):
                 return None
             raise
+        return self._shared_root_for_scope(scope)
 
     @property
     def analyses_path(self) -> Path:
         root = self.shared_root
-        return super().analyses_path if root is None else root / "analyses.tsv"
+        return super().analyses_path if root is None else release_paths(root)["analyses"]
 
     @property
     def release_id(self) -> str:
@@ -314,15 +319,16 @@ class StoreRelease(ReleasePaths):
     def variant_axis(self, *, aliases: bool) -> AnyVariantAxis:
         """This release's Variant Axis; `aliases` also consults `variant_aliases`. For a
         0.3.0 Hybrid's Dense Component, the shared axis in its panel rows (#472)."""
-        if self._shared_root is not None:
+        shared_root = self._shared_root_for_scope(self._scope)
+        if shared_root is not None:
             # The Dense Component's rows, named by the shared axis: one ALID, position
             # and rsID index, the root's (#472). A 0.3.0 release has no `variant_aliases`.
             scope = self._shared_axis_scope
             if scope is None:
-                root = open_release(self._shared_root, legacy=self.legacy)
+                root = open_release(shared_root, legacy=self.legacy)
             else:
                 root = StoreRelease(
-                    self._shared_root, scope.manifest, self.legacy, _discovered_scope=scope
+                    shared_root, scope.manifest, self.legacy, _discovered_scope=scope
                 )
                 if not carries_cpra(scope.manifest.format_version):
                     record_opened(root.cpra_normal_form, root.release_id)
