@@ -1,0 +1,98 @@
+"""Stored and on-demand CPRA Clumps on a Hybrid Store Release (#419)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+import zarr
+from contract_reader import RELEASES
+from format_0_4 import copy_as_0_4, cpras
+from test_clumped_top_hits_040 import _assign_ancestry, _fixture_entry, _write_clumps
+from test_cpra_store import cpra_store
+
+from ogquery import ld
+from ogquery.alid_sidecar import write_alid_sidecar
+from ogquery.clumped_top_hits import TopHitClumpOptions
+from ogquery.cpra_sidecar import CPRA_SIDECAR_FILENAMES
+from ogquery.position_sidecar import write_position_sidecar
+from ogquery.release import open_release
+
+
+def _plant_hybrid_pair(path: Path) -> None:
+    """Use the Test Panel's known pair as a lower-index Dense member and Overflow lead."""
+    count = len(cpras(path))
+    positions = [26_000_772 + index if index < 200 else 26_027_634 + index - 200
+                 for index in range(count)]
+    keys = [f"21:{position}:A:T" for position in positions]
+    keys[0] = "21:26000772:A:C"
+    keys[200] = "21:26027634:G:C"
+    write_alid_sidecar(path, keys, filenames=CPRA_SIDECAR_FILENAMES)
+    write_position_sidecar(path, ["21"] * count, positions, chromosome_key=None)
+    root = zarr.open_group(path / "data.zarr", mode="r+")
+    root["top_hits/p_5e_08/z"][0] = -11.0
+
+
+def test_cpra_ld_answers_stored_and_computed_hybrid_clumps_row_for_row(tmp_path: Path) -> None:
+    path = copy_as_0_4(RELEASES / "hybrid_observed", tmp_path)
+    _assign_ancestry(path)
+    _plant_hybrid_pair(path)
+    ld_path = cpra_store(tmp_path / "cpra-ld")
+    with ld.open(ld_path) as panel:
+        record = panel.provenance
+        canonical = json.dumps(
+            record, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+        )
+        entry = {
+            **_fixture_entry(),
+            "name": record["panel"]["id"],
+            "samples_sha256": record["panel"]["samples_sha256"],
+            "provenance_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+            "location": str(ld_path),
+            "n": record["panel"]["n"],
+            "k": record["adjustment"]["k"],
+            "t_partner": record["t_partner"],
+            "t_far": panel.t_far,
+            "r2": panel.t_far,
+        }
+        # The fixture CPRA LD Store holds these codes as ALT-signed values.
+        assert panel.has(["21:26000772:A:C", "21:26027634:G:C"]).tolist() == [True, True]
+        _write_clumps(
+            path / "dense", [4, -1, -1, -1, -1, -1, -1, -1], [-408, *[-32768] * 7], entry,
+        )
+        _write_clumps(path, [4, -1, -1, -1], [511, *[-32768] * 3], entry)
+        with open_release(path).query() as query:
+            assert query.variants(["21:26000772:A:C", "21:26027634:G:C"]).keys() == {0, 200}
+            stored = query.top_hits(
+                analysis_id="trait_a", clump=True, clump_options=TopHitClumpOptions(ld_store=panel),
+            )
+
+        # Remove Clumps from the private scratch fixture, keeping the tier and LD identity fixed.
+        for component in (path / "dense", path):
+            data = zarr.open_group(component / "data.zarr", mode="r+")
+            del data["top_hits/p_5e_08/clumps"]
+            manifest = component / "manifest.json"
+            document = json.loads(manifest.read_text(encoding="utf-8"))
+            del document["clumps"]
+            manifest.write_text(json.dumps(document), encoding="utf-8")
+
+        with open_release(path).query() as query:
+            computed = query.top_hits(
+                analysis_id="trait_a", clump=True,
+                clump_options=TopHitClumpOptions(ld_stores={"EUR": panel}),
+            )
+
+    assert stored.associations.variant_index.tolist() == [0, 50, 100, 150, 200, 250, 300, 350]
+    assert stored.lead_variant_index.tolist() == [200, -1, -1, -1, 200, -1, -1, -1]
+    assert stored.clump_status.tolist() == [
+        "member", "absent", "absent", "absent", "lead", "absent", "absent", "absent",
+    ]
+    np.testing.assert_array_equal(stored.r, [-408 / 511, *[np.nan] * 3, 1, *[np.nan] * 3])
+    np.testing.assert_array_equal(computed.lead_variant_index, stored.lead_variant_index)
+    np.testing.assert_array_equal(computed.clump_status, stored.clump_status)
+    np.testing.assert_array_equal(computed.r, stored.r)
+    assert computed.ld_store == stored.ld_store
+    assert stored.source.tolist() == ["stored"] * 8
+    assert computed.source.tolist() == ["computed"] * 8

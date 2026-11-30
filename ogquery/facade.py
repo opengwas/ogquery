@@ -92,10 +92,9 @@ from ogquery.associations import (
 from ogquery.clumped_top_hits import (
     STORED_THRESHOLD,
     ClumpedTopHits,
-    ClumpUnavailable,
+    TopHitClumper,
     TopHitClumpOptions,
     concatenate,
-    read_stored_clumps,
 )
 from ogquery.cpra_query import RsidAliasWarning, VariantMissWarning
 from ogquery.csr import RaggedCSRReader
@@ -586,30 +585,21 @@ class _StoreQueryBase:
         if index is not None:
             analyses = [(index, self.analyses_table()[index])]
         parts = []
-        tiers = [tiers.tier(threshold) for tiers in self._clump_tiers()]
+        tiers = (
+            [tiers.tier(threshold) for tiers in self._clump_tiers()]
+            if threshold == STORED_THRESHOLD else []
+        )
+        clumper = TopHitClumper(self.store, self._variant_axis, options)
         for index, analysis in analyses:
             bounds = np.searchsorted(associations.analysis_index, [index, index + 1])
             rows = associations.take(slice(*bounds))
-            location = f"{self.store.path}, Analysis {analysis['analysis_id']!r}"
-            entry = analysis.get("assigned_ancestry", "").strip()
             clumps = [
                 tier.clumps(index, expect_space=tier.index_space) if tier is not None else None
                 for tier in tiers
-            ] if threshold == STORED_THRESHOLD else []
-            chromosomes = self._variant_axis.identity_by_indices(
-                rows.variant_index, expect_space=self.variant_space,
-            )["chromosome"]
-            if options is None:
-                stored = read_stored_clumps(
-                    rows, clumps, writer_order=self._clump_writer_order(rows),
-                    chromosomes=chromosomes, ancestry=entry, where=location,
-                )
-                if stored is not None:
-                    parts.append(stored)
-                    continue
-            raise ClumpUnavailable(
-                f"{location}: no stored clumping or LD Store for ancestry {entry!r}"
-            )
+            ]
+            parts.append(clumper.clump_analysis(
+                rows, clumps, analysis, writer_order=self._clump_writer_order(rows),
+            ))
         return concatenate(parts, associations)
 
     def resolve(

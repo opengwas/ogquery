@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -42,8 +42,16 @@ from ogquery.opening import is_http, require_genotype
 class LDStore:
     """An opened LD Store. Get one from `ogquery.ld.open`."""
 
-    def __init__(self, reader: Reader) -> None:
+    def __init__(
+        self, reader: Reader, *, kind: Literal["ld_store", "genotype_store"] | None = None,
+    ) -> None:
         self._reader = reader
+        self._kind = kind
+
+    @property
+    def kind(self) -> Literal["ld_store", "genotype_store"] | None:
+        """The root attribute that identified an opened store, None for an unlabelled reader."""
+        return self._kind
 
     @property
     def provenance(self) -> Provenance:
@@ -216,4 +224,4 @@ def open(location: str | os.PathLike[str], *, cache_bytes: int | None = None) ->
         )
     else:
         reader = StoreReader.from_opened(opened_ld(kinded.root, kinded.location, kinded.cache))
-    return LDStore(reader)
+    return LDStore(reader, kind=kinded.kind)

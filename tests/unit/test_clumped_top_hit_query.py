@@ -240,3 +240,38 @@ def test_ld_fixture_has_the_signed_pair_and_reports_missing_variant() -> None:
     assert clumps.lead.tolist() == [LEAD, LEAD]
     assert clumps.r.tolist() == [-408 / 511, 1.]
     assert clumps.absent == (ABSENT,)
+
+
+def test_query_reads_and_computes_the_same_clumps_across_layouts(
+    clumped_release: ClumpedFixture,
+) -> None:
+    from ogquery.clumped_top_hits import TopHitClumpOptions
+
+    with (
+        open_release(clumped_release.path).query() as query,
+        ld.open(clumped_release.ld_store) as panel,
+    ):
+        stored = query.top_hits(analysis_id=ANALYSIS, clump=True)
+        computed = query.top_hits(
+            analysis_id=ANALYSIS, threshold=5e-6, clump=True,
+            clump_options=TopHitClumpOptions(ld_stores={"EUR": panel}),
+        )
+        explicit_same = query.top_hits(
+            analysis_id=ANALYSIS, clump=True, clump_options=TopHitClumpOptions(ld_store=panel),
+        )
+    assert stored.clump_status.tolist() == [
+        "imputed", "member", "lead", "absent", "ambiguous", "ambiguous",
+    ]
+    lead_variant = int(stored.associations.variant_index[2])
+    assert stored.lead_variant_index.tolist() == [-1, lead_variant, lead_variant, -1, -1, -1]
+    assert stored.source.tolist() == ["stored"] * 6
+    assert computed.source.tolist() == ["computed"] * 6
+    assert explicit_same.source.tolist() == ["stored"] * 6
+    np.testing.assert_array_equal(
+        computed.associations.variant_index, stored.associations.variant_index,
+    )
+    np.testing.assert_array_equal(computed.lead_variant_index, stored.lead_variant_index)
+    np.testing.assert_array_equal(computed.clump_status, stored.clump_status)
+    np.testing.assert_array_equal(stored.r, [np.nan, -408 / 511, 1, np.nan, np.nan, np.nan])
+    np.testing.assert_array_equal(computed.r, stored.r)
+    assert computed.ld_store == stored.ld_store
