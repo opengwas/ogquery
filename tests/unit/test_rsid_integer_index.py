@@ -337,7 +337,10 @@ def test_a_hybrid_manifest_cannot_be_a_directory(
 
     with pytest.raises((OSError, ReleaseIdUnknown)) as error:
         open_release(release / entry, refuse_declarations=refuse_declarations)
-    assert str(path) in str(error.value)
+    if isinstance(error.value, OSError):
+        assert error.value.filename == str(path)
+    else:
+        assert str(path) in str(error.value)
 
 
 @HYBRID_ENTRY
