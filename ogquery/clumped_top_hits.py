@@ -218,7 +218,7 @@ def _read_stored_clumps(
     parts: Sequence[TierClumps | None],
     *,
     writer_order: np.ndarray | None,
-    chromosomes: np.ndarray,
+    identity: Mapping[str, np.ndarray],
     ancestry: str,
     reference_assembly: str,
     where: str,
@@ -246,9 +246,10 @@ def _read_stored_clumps(
         if np.any(lead != _NOT_CLUMPED) or np.any(codes != REncoding.reserved_code):
             raise MalformedClumps(f"{where}: stored Clumps without an LD Store for {ancestry!r}")
         return None
+    chromosomes, positions = identity["chromosome"], identity["position"]
     if writer_order is not None:
-        chromosomes = chromosomes[writer_order]
-    _check_stored_rows(rows, lead, codes, chromosomes, where)
+        chromosomes, positions = chromosomes[writer_order], positions[writer_order]
+    _check_stored_rows(rows, lead, codes, chromosomes, positions, where)
     r, configurations = _decode_stored_rows(entries, lead, codes, chromosomes, where)
     answer = _result(rows, lead, r, "stored", configurations)
     return _StoredClumps(
@@ -264,7 +265,12 @@ class _StoredClumps:
 
 
 def _check_stored_rows(
-    rows: Associations, lead: np.ndarray, codes: np.ndarray, chromosomes: np.ndarray, where: str
+    rows: Associations,
+    lead: np.ndarray,
+    codes: np.ndarray,
+    chromosomes: np.ndarray,
+    positions: np.ndarray,
+    where: str,
 ) -> None:
     clumped = lead >= 0
     leads = lead[clumped]
@@ -273,6 +279,17 @@ def _check_stored_rows(
     if np.any(lead[leads] != leads) or np.any(chromosomes[clumped] != chromosomes[leads]):
         raise MalformedClumps(
             f"{where}: a stored Clump Lead does not lead itself on its chromosome"
+        )
+    if np.any(rows.status[clumped] != Status.OBSERVED):
+        raise MalformedClumps(f"{where}: only observed Top Hits can belong to a stored clump")
+    if np.any(np.abs(positions[leads] - positions[clumped]) >= _STORED_KB * 1_000):
+        raise MalformedClumps(f"{where}: a stored member is outside the {_STORED_KB:,} kb window")
+    z_lead = np.abs(rows.z[leads])
+    z_member = np.abs(rows.z[clumped])
+    later = rows.variant_index[leads] > rows.variant_index[clumped]
+    if np.any((z_lead < z_member) | ((z_lead == z_member) & later)):
+        raise MalformedClumps(
+            f"{where}: a stored lead is weaker than its member by |z|, then Store Variant Index"
         )
     if np.any((lead == _IMPUTED) != (rows.status == Status.IMPUTED)):
         raise MalformedClumps(f"{where}: stored Clumps markers disagree with imputed Top Hits")
@@ -307,8 +324,13 @@ def _decode_stored_rows(
             r[clumped] = encoding.dequantise(codes[clumped])
         except ValueError as exc:
             raise MalformedClumps(f"{where}: stored Clumps have invalid r codes: {exc}") from exc
-        if np.any(codes[clumped[lead[clumped] == clumped]] != encoding.scale):
+        own = lead[clumped] == clumped
+        if np.any(codes[clumped[own]] != encoding.scale):
             raise MalformedClumps(f"{where}: a stored Clump Lead does not have r = 1")
+        if np.any(r[clumped[~own]] ** 2 <= configuration.r2):
+            raise MalformedClumps(
+                f"{where}: a stored member's r² must exceed the LD Store's r2 {configuration.r2}"
+            )
     return r, tuple(configurations)
 
 
@@ -349,9 +371,8 @@ class TopHitClumper:
         identity = self.axis.identity_by_indices(
             associations.variant_index, expect_space=self.axis.index_space,
         )
-        chromosomes = identity["chromosome"]
         stored = _read_stored_clumps(
-            associations, parts, writer_order=writer_order, chromosomes=chromosomes,
+            associations, parts, writer_order=writer_order, identity=identity,
             ancestry=ancestry, reference_assembly=self.release.manifest.reference_assembly,
             where=where,
         )

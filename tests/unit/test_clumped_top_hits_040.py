@@ -12,6 +12,9 @@ import numpy as np
 import pytest
 import zarr
 
+from ogquery.alid_sidecar import write_alid_sidecar
+from ogquery.cpra_sidecar import CPRA_SIDECAR_FILENAMES
+from ogquery.position_sidecar import write_position_sidecar
 from ogquery.release import open_release
 from ogquery.top_hits import MalformedClumps
 
@@ -144,3 +147,71 @@ def test_stored_clumps_refuse_invalid_ld_configuration(
         assert hits.variant_index.tolist() == [0, 100, 200, 300, 400, 500]
         with pytest.raises(MalformedClumps, match=field):
             query.top_hits(analysis_id="a", clump=True)
+
+
+def _write_dense_pair(
+    path: Path,
+    *,
+    lead_offset: int = 0,
+    member_code: int = -408,
+    entry: dict[str, Any] | None = None,
+) -> None:
+    _assign_ancestry(path, "a")
+    if entry is None:
+        entry = _fixture_entry()
+    codes = [member_code, member_code]
+    codes[lead_offset] = entry["r_scale"]
+    _write_clumps(path, [lead_offset] * 2 + [-1] * 10, codes + [-32768] * 10, entry)
+
+
+@pytest.mark.parametrize(("lead_offset", "scores"), [
+    (0, [8.0, -9.0]),
+    (1, [8.0, -8.0]),
+], ids=["weaker-lead", "later-tied-lead"])
+def test_stored_member_requires_a_stronger_or_earlier_tied_lead(
+    copy_built_0_4: Callable[[str], Path], lead_offset: int, scores: list[float],
+) -> None:
+    path = copy_built_0_4("dense_observed")
+    _write_dense_pair(path, lead_offset=lead_offset)
+    root = zarr.open_group(path / "data.zarr", mode="r+")
+    root["top_hits/p_5e_08/z"][:2] = np.array(scores, dtype=np.float32)
+    with open_release(path).query() as query:
+        assert query.top_hits(analysis_id="a").z[:2].tolist() == scores
+        with pytest.raises(MalformedClumps, match="weaker than its member"):
+            query.top_hits(analysis_id="a", clump=True)
+
+
+def test_stored_member_at_the_window_boundary_is_refused(
+    copy_built_0_4: Callable[[str], Path],
+) -> None:
+    path = copy_built_0_4("dense_observed")
+    _write_dense_pair(path)
+    count = len(np.load(path / "variant_position.npy"))
+    positions = np.arange(1, count + 1)
+    positions[100:] += 10_000_000 - 100
+    keys = [f"1:{position}:G:A" for position in positions]
+    write_alid_sidecar(path, keys, filenames=CPRA_SIDECAR_FILENAMES)
+    write_position_sidecar(path, ["1"] * count, positions, chromosome_key=None)
+    with open_release(path).query() as query:
+        assert set(query.variants(["1:1:G:A", "1:10000001:G:A"])) == {0, 100}
+        with pytest.raises(MalformedClumps, match="window"):
+            query.top_hits(analysis_id="a", clump=True)
+
+
+@pytest.mark.parametrize("code", [255, 256, 257], ids=["below", "equal", "above"])
+def test_stored_genotype_member_r_uses_the_strict_decoded_threshold(
+    copy_built_0_4: Callable[[str], Path], code: int,
+) -> None:
+    path = copy_built_0_4("dense_observed")
+    entry = {
+        **_fixture_entry(), "kind": "genotype_store", "format_version": "0.2.0", "r_scale": 512,
+    }
+    _write_dense_pair(path, member_code=-code, entry=entry)
+    with open_release(path).query() as query:
+        if code <= 256:
+            with pytest.raises(MalformedClumps, match="r².*r2"):
+                query.top_hits(analysis_id="a", clump=True)
+        else:
+            result = query.top_hits(analysis_id="a", clump=True)
+            assert result.clump_status[:2].tolist() == ["lead", "member"]
+            assert result.r[1] == -257 / 512
