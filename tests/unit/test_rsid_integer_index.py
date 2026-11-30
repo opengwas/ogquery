@@ -434,20 +434,21 @@ def test_a_hybrid_facade_reads_each_manifest_and_checks_each_rsid_path_once(
     reads = dict.fromkeys((root / "manifest.json", root / "dense" / "manifest.json"), 0)
     checks = dict.fromkeys((root / name for name in RSID_FILES), 0)
     original_open = Path.open
-    original_stat = Path.stat
+    original_lstat = Path.lstat
 
     def track_open(path, *args, **kwargs):
         if path in reads:
             reads[path] += 1
         return original_open(path, *args, **kwargs)
 
-    def track_stat(path, *args, **kwargs):
+    def track_lstat(path):
         if path in checks:
             checks[path] += 1
-        return original_stat(path, *args, **kwargs)
+        return original_lstat(path)
 
     monkeypatch.setattr(Path, "open", track_open)
-    monkeypatch.setattr(Path, "stat", track_stat)
+    # Python 3.14's Path.lstat calls os.lstat directly.
+    monkeypatch.setattr(Path, "lstat", track_lstat)
     for opens in (1, 2):
         with _query(root / entry) as query:
             assert query._variant_axis.resolve_identifiers(["rs1005"]).indices.size > 0
