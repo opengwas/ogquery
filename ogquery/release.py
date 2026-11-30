@@ -27,6 +27,7 @@ table refuses every read (`NoVariantTable`, #474).
 from __future__ import annotations
 
 from dataclasses import InitVar, dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -177,7 +178,8 @@ class StoreRelease(ReleasePaths):
     Frozen: the manifest a caller holds never changes under them. `legacy` opens
     the release's 0.2.x Store Variant Table (`LegacyTableOpener`); it is carried
     to the Hybrid Dense Component, and it is what `variant_axis` reads through.
-    In direct construction, index spaces are discovered from the manifest on disk.
+    Direct construction uses the supplied manifest for metadata. Index spaces are
+    discovered from the manifest on disk when needed.
     """
 
     path: Path
@@ -185,8 +187,6 @@ class StoreRelease(ReleasePaths):
     legacy: LegacyTableOpener | None = field(default=None, repr=False, compare=False)
     _discovered_scope: InitVar[ReleaseScope | None] = field(default=None, kw_only=True)
     _paths: dict[str, Path] = field(init=False, repr=False)
-    _shared_root: Path | None = field(init=False, repr=False, compare=False)
-    _scope: ReleaseScope = field(init=False, repr=False, compare=False)
     _component_scope: ReleaseScope | None = field(
         default=None, init=False, repr=False, compare=False
     )
@@ -197,24 +197,38 @@ class StoreRelease(ReleasePaths):
 
     def __post_init__(self, _discovered_scope: ReleaseScope | None) -> None:
         object.__setattr__(self, "_paths", release_paths(self.path))
-        # Direct callers supply a manifest for release metadata. The manifest on disk
-        # identifies the indices, including whether they are a Hybrid's panel rows.
-        scope = _discovered_scope or release_scope_of(self.path)
-        object.__setattr__(self, "_scope", scope)
+        if _discovered_scope is not None:
+            object.__setattr__(self, "_scope", _discovered_scope)
+
+    @cached_property
+    def _scope(self) -> ReleaseScope:
+        return release_scope_of(self.path)
+
+    @cached_property
+    def _shared_root(self) -> Path | None:
+        scope = self._scope
         hybrid = scope.hybrid_root
-        root = None
-        if hybrid is not None and dense_component_shares_axis(self.manifest.format_version):
-            given = self.path.parent
-            root = given if given.resolve() == hybrid else hybrid
-        object.__setattr__(self, "_shared_root", root)
-        if root is not None:
-            self._paths["analyses"] = release_paths(root)["analyses"]
+        if hybrid is None or not dense_component_shares_axis(scope.manifest.format_version):
+            return None
+        given = self.path.parent
+        return given if given.resolve() == hybrid else hybrid
 
     @property
     def shared_root(self) -> Path | None:
         """The Hybrid release whose Variant Axis and `analyses.tsv` this one reads: set
-        for a Dense Component from format 0.3.0 (#472), None for every other release."""
-        return self._shared_root
+        for a Dense Component from format 0.3.0 (#472), None when there is no manifest
+        on disk yet or the release carries its own axis."""
+        try:
+            return self._shared_root
+        except ReleaseIdUnknown as error:
+            if isinstance(error.__cause__, FileNotFoundError):
+                return None
+            raise
+
+    @property
+    def analyses_path(self) -> Path:
+        root = self.shared_root
+        return super().analyses_path if root is None else root / "analyses.tsv"
 
     @property
     def release_id(self) -> str:
@@ -270,10 +284,11 @@ class StoreRelease(ReleasePaths):
         identity alone cannot tell one's arrays from the other's. A `data.zarr` that is a
         link into another release is not its own either, with `root` or without."""
         own = self._own_data()
+        scope = self._scope
         if root is None:
             root = self.arrays()
         self._require_own_arrays(root, own)
-        return TopHitTiers(root, clumps=self.manifest.clumps, _scope=self._scope)
+        return TopHitTiers(root, clumps=self.manifest.clumps, _scope=scope)
 
     def _own_data(self) -> Path:
         """The real path of this release's `data.zarr`, refused where it resolves out of
@@ -321,18 +336,20 @@ class StoreRelease(ReleasePaths):
     def own_variant_axis(self, *, aliases: bool) -> VariantAxis:
         """The Variant Axis this release's own files hold: every release's but a 0.3.0
         Dense Component's, which holds none and is refused (`DenseComponentSharesAxis`)."""
+        scope = self._scope
+        version = scope.manifest.format_version
         if self.legacy is not None:
             table: LegacyVariantTable = self.legacy(self.path, aliases=aliases)
-        elif carries_variant_offsets(self.manifest.format_version):
-            raise VariantTableReaderRequired(self.path, self.manifest.format_version)
+        elif carries_variant_offsets(version):
+            raise VariantTableReaderRequired(self.path, version)
         else:
             # 0.3.0 reads its sidecars, never the table (ADR 0105 §7, §8, #474).
             table = NoVariantTable(self.path)
         return VariantAxis(
             self.path,
             table,
-            format_version=self.manifest.format_version,
-            _scope=self._scope,
+            format_version=version,
+            _scope=scope,
             _rsid_support=self._rsid_support,
         )
 

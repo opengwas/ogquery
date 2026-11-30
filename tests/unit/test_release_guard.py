@@ -29,6 +29,7 @@ from ogquery import digests
 from ogquery.alid_index import FixedWidthAlidIndex
 from ogquery.associations import Associations, SubsetReader
 from ogquery.associations.cells import Cells
+from ogquery.format import cpra_normal_form
 from ogquery.guard import (
     ANALYSIS,
     PANEL,
@@ -83,16 +84,80 @@ def test_a_result_carries_the_spaces_of_its_indices_outside_its_mapping() -> Non
         assert q.analysis("a").variant_space == IndexSpace(RAGGED, VARIANT)
 
 
+@pytest.mark.parametrize("directory_exists", [False, True])
+def test_a_direct_store_release_exposes_metadata_without_a_manifest(
+    tmp_path: Path, directory_exists: bool
+) -> None:
+    path = tmp_path / "release"
+    if directory_exists:
+        path.mkdir()
+    supplied = StoreManifest.load(RELEASES / "dense_completed")
+
+    release = StoreRelease(path, supplied)
+
+    assert release.manifest is supplied
+    assert release.release_id == supplied.release_id
+    assert release.cpra_normal_form == cpra_normal_form(supplied)
+    assert release.manifest_path == path / "manifest.json"
+    assert release.data_path == path / "data.zarr"
+    assert release.analyses_path == path / "analyses.tsv"
+    assert release.shared_root is None
+
+
+def test_a_direct_store_release_requires_disk_scope_and_can_retry(tmp_path: Path) -> None:
+    source = RELEASES / "dense_completed"
+    path = tmp_path / "release"
+    shutil.copytree(source, path, ignore=shutil.ignore_patterns("manifest.json"))
+    manifest = StoreManifest.load(source)
+    supplied = replace(manifest, store_id="fabricated-store", release_id="fabricated-release")
+    release = StoreRelease(path, supplied)
+
+    for read in (lambda: release.variant_axis(aliases=False), release.query, release.top_hit_tiers):
+        with pytest.raises(ReleaseIdUnknown, match="manifest.json"):
+            read()
+
+    shutil.copyfile(source / "manifest.json", release.manifest_path)
+    with release.query() as q:
+        found = q.analysis("a")
+        assert found.variant_space == IndexSpace(manifest.identity, VARIANT)
+        assert found.analysis_space == IndexSpace(manifest.identity, ANALYSIS)
+    assert release.manifest is supplied
+
+
+def test_a_direct_dense_component_discovers_its_late_hybrid_manifest(tmp_path: Path) -> None:
+    source = RELEASES / "hybrid_completed"
+    root = tmp_path / "hybrid"
+    path = root / "dense"
+    supplied = replace(StoreManifest.load(source / "dense"), release_id="deliberately-stale")
+    release = StoreRelease(path, supplied)
+    assert release.shared_root is None
+    assert release.analyses_path == path / "analyses.tsv"
+
+    shutil.copytree(source, root)
+
+    assert release.shared_root == root
+    assert release.analyses_path == root / "analyses.tsv"
+    with release.query() as q:
+        found = q.analysis("trait_a")
+        assert found.variant_space == IndexSpace(HYBRID, PANEL)
+        assert found.analysis_space == IndexSpace(HYBRID, ANALYSIS)
+
+
 @pytest.mark.parametrize("field", ["store_id", "release_id"])
-def test_a_direct_store_release_query_uses_the_identity_on_disk(field: str) -> None:
-    path = RELEASES / "dense_completed"
+@pytest.mark.parametrize(
+    ("name", "analysis_id"), [("dense_completed", "a"), ("hybrid_completed", "trait_a")]
+)
+def test_a_direct_store_release_query_uses_the_identity_on_disk(
+    name: str, analysis_id: str, field: str
+) -> None:
+    path = RELEASES / name
     manifest = StoreManifest.load(path)
     supplied = replace(manifest, **{field: "deliberately-stale"})
     release = StoreRelease(path, supplied)
     assert release.manifest is supplied
 
     with release.query() as q:
-        found = q.analysis("a")
+        found = q.analysis(analysis_id)
         assert found.variant_space == IndexSpace(manifest.identity, VARIANT)
         assert found.analysis_space == IndexSpace(manifest.identity, ANALYSIS)
 

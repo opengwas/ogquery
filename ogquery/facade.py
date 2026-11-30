@@ -511,10 +511,11 @@ class StoreQuery(_StoreQueryBase):
         own and are not closed with it: a Hybrid hands its Dense Component its shared
         Analyses and its shared axis seen in panel rows (#472)."""
         self.store = store
+        scope = store._scope
         self._analyses = (
             analyses
             if analyses is not None
-            else AnalysesIndex(store.path, table=store.analyses_path, _scope=store._scope)
+            else AnalysesIndex(store.path, table=store.analyses_path, _scope=scope)
         )
         self._root = store.arrays()
         # The Store Variant Table, with a 0.2 release's `index.sqlite`
@@ -534,11 +535,11 @@ class StoreQuery(_StoreQueryBase):
             store.manifest.encoding,
             source=f"Dense Store Release {store.path}",
             requires_mask=_is_completed(store),
-            _scope=store._scope,
+            _scope=scope,
         )
         _require_reader_spaces(self, self._grid.spaces, f"Dense Store Release {store.path}")
         self._rho_reader: DenseRhoReader | None = (
-            DenseRhoReader(self._root["rho"], self._grid.n_analyses, _scope=store._scope)
+            DenseRhoReader(self._root["rho"], self._grid.n_analyses, _scope=scope)
             if "rho" in self._root
             else None
         )
@@ -944,13 +945,14 @@ class HybridStoreQuery(_StoreQueryBase):
 
     def __init__(self, store: StoreRelease):
         self.store = store
+        scope = store._scope
         self._dense_store = store._dense_component_for_query()
         component_identity = self._dense_store._scope.identity
-        if component_identity != store.manifest.identity:
+        if component_identity != scope.identity:
             raise ValueError(
                 f"the Dense Component at {self._dense_store.path} is "
                 f"{component_identity}, not the Hybrid's "
-                f"{store.manifest.identity}: its Analysis indices would be a different "
+                f"{scope.identity}: its Analysis indices would be a different "
                 "release's"
             )
         self._dense_to_shared = np.load(dense_to_shared_path(store.path)).astype("int32")
@@ -962,10 +964,10 @@ class HybridStoreQuery(_StoreQueryBase):
             store.manifest.encoding,
             source=f"Ragged Overflow of {store.path}",
             requires_mask=False,
-            _scope=store._scope,
+            _scope=scope,
         )
         self._csr = self._overflow.structure
-        self._analyses = AnalysesIndex(store.path, _scope=store._scope)  # shared analyses.tsv
+        self._analyses = AnalysesIndex(store.path, _scope=scope)  # shared analyses.tsv
         # The shared union table; `variant_aliases` as for a Dense release.
         shared = store.own_variant_axis(
             aliases=carries_variant_aliases(store.manifest.format_version)
