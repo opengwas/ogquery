@@ -7,9 +7,11 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 import zarr
 from contract_reader import RELEASES
 from format_0_4 import copy_as_0_4, cpras
+from test_clumped_top_hit_query import remove_stored_clumps
 from test_clumped_top_hits_040 import _assign_ancestry, _fixture_entry, _write_clumps
 from test_cpra_store import cpra_store
 
@@ -17,8 +19,12 @@ from ogquery import ld
 from ogquery.alid_sidecar import write_alid_sidecar
 from ogquery.clumped_top_hits import TopHitClumpOptions
 from ogquery.cpra_sidecar import CPRA_SIDECAR_FILENAMES
+from ogquery.format import CpraNormalFormMismatch
+from ogquery.ld.format.identity import cpra_entry
 from ogquery.position_sidecar import write_position_sidecar
 from ogquery.release import open_release
+
+pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalForms")
 
 
 def _plant_hybrid_pair(path: Path) -> None:
@@ -69,14 +75,7 @@ def test_cpra_ld_answers_stored_and_computed_hybrid_clumps_row_for_row(tmp_path:
                 analysis_id="trait_a", clump=True, clump_options=TopHitClumpOptions(ld_store=panel),
             )
 
-        # Remove Clumps from the private scratch fixture, keeping the tier and LD identity fixed.
-        for component in (path / "dense", path):
-            data = zarr.open_group(component / "data.zarr", mode="r+")
-            del data["top_hits/p_5e_08/clumps"]
-            manifest = component / "manifest.json"
-            document = json.loads(manifest.read_text(encoding="utf-8"))
-            del document["clumps"]
-            manifest.write_text(json.dumps(document), encoding="utf-8")
+        remove_stored_clumps(path, hybrid=True)
 
         with open_release(path).query() as query:
             computed = query.top_hits(
@@ -96,3 +95,17 @@ def test_cpra_ld_answers_stored_and_computed_hybrid_clumps_row_for_row(tmp_path:
     assert computed.ld_store == stored.ld_store
     assert stored.source.tolist() == ["stored"] * 8
     assert computed.source.tolist() == ["computed"] * 8
+
+
+def test_cpra_clumping_requires_same_reference_sequence(tmp_path: Path) -> None:
+    path = copy_as_0_4(RELEASES / "hybrid_observed", tmp_path)
+    ld_path = cpra_store(tmp_path / "cpra-ld", form=cpra_entry("0" * 64))
+    release = open_release(path)
+    with release.query() as query, ld.open(ld_path) as panel:
+        with pytest.raises(CpraNormalFormMismatch) as native:
+            panel.clump([], [], r2=panel.t_far, kb=10_000, release=release)
+        with pytest.raises(CpraNormalFormMismatch) as refused:
+            query.top_hits(
+                analysis_id="trait_a", clump=True, clump_options=TopHitClumpOptions(ld_store=panel),
+            )
+    assert str(refused.value) == str(native.value)

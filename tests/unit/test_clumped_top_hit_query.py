@@ -21,9 +21,13 @@ import zarr
 from ogquery import ld
 from ogquery.alid import RSID_DTYPE
 from ogquery.alid_sidecar import write_alid_sidecar
+from ogquery.clumped_top_hits import ClumpUnavailable, TopHitClumpOptions
 from ogquery.position_sidecar import write_position_sidecar
 from ogquery.release import open_release
 from ogquery.source_alid_sidecar import write_source_alid_sidecar
+from ogquery.top_hits import MalformedClumps
+
+pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalForms")
 
 TESTS = Path(__file__).resolve().parents[1]
 CONTRACT_RELEASES = TESTS / "contract" / "releases"
@@ -245,8 +249,6 @@ def test_ld_fixture_has_the_signed_pair_and_reports_missing_variant() -> None:
 def test_query_reads_and_computes_the_same_clumps_across_layouts(
     clumped_release: ClumpedFixture,
 ) -> None:
-    from ogquery.clumped_top_hits import TopHitClumpOptions
-
     with (
         open_release(clumped_release.path).query() as query,
         ld.open(clumped_release.ld_store) as panel,
@@ -275,3 +277,96 @@ def test_query_reads_and_computes_the_same_clumps_across_layouts(
     np.testing.assert_array_equal(stored.r, [np.nan, -408 / 511, 1, np.nan, np.nan, np.nan])
     np.testing.assert_array_equal(computed.r, stored.r)
     assert computed.ld_store == stored.ld_store
+
+
+def remove_stored_clumps(path: Path, *, hybrid: bool) -> None:
+    """Remove the optional component and declaration from a private fixture release."""
+    components = (path / "dense", path) if hybrid else (path,)
+    for component in components:
+        data = zarr.open_group(component / "data.zarr", mode="r+")
+        del data["top_hits/p_5e_08/clumps"]
+        manifest = component / "manifest.json"
+        document = json.loads(manifest.read_text(encoding="utf-8"))
+        del document["clumps"]
+        manifest.write_text(json.dumps(document), encoding="utf-8")
+
+
+def test_same_tier_recomputes_the_stored_clumps_without_the_component(
+    clumped_release: ClumpedFixture,
+) -> None:
+    path = clumped_release.path
+    with open_release(path).query() as query:
+        stored = query.top_hits(analysis_id=ANALYSIS, clump=True, observed_only=True)
+    remove_stored_clumps(path, hybrid=clumped_release.layout == "hybrid")
+    with open_release(path).query() as query, ld.open(LD_STORE) as panel:
+        computed = query.top_hits(
+            analysis_id=ANALYSIS, clump=True, observed_only=True,
+            clump_options=TopHitClumpOptions(ld_store=panel),
+        )
+    assert "imputed" not in computed.clump_status
+    assert computed.source.tolist() == ["computed"] * 5
+    np.testing.assert_array_equal(computed.lead_variant_index, stored.lead_variant_index)
+    np.testing.assert_array_equal(computed.r, stored.r)
+
+
+@pytest.mark.parametrize(("r2", "kb", "reason"), [
+    (0.0, 100, ld.RefusalReason.THRESHOLD_BELOW_T_PARTNER),
+    (0.02, 10_000, ld.RefusalReason.THRESHOLD_BELOW_T_FAR),
+    (0.8, 10_001, ld.RefusalReason.WINDOW_OVER_FAR),
+])
+def test_native_ld_refusal_survives_an_empty_top_hit_slice(
+    clumped_release: ClumpedFixture, r2: float, kb: float, reason: ld.RefusalReason,
+) -> None:
+    path = clumped_release.path
+    if clumped_release.layout == "hybrid":
+        roots = (path, path / "dense")
+    else:
+        roots = (path,)
+    for component in roots:
+        tier = zarr.open_group(component / "data.zarr", mode="r+")["top_hits/p_5e_06"]
+        offsets = tier["analysis_offsets"]
+        offsets[1:] = [offsets[1], offsets[1]]
+    with open_release(path).query() as query, ld.open(LD_STORE) as panel:
+        assert query.top_hits(analysis_id=NO_ANCESTRY, threshold=5e-6).count == 0
+        with pytest.raises(ld.Refusal) as native:
+            panel.clump([], [], r2=r2, kb=kb)
+        with pytest.raises(ld.Refusal) as refused:
+            query.top_hits(
+                analysis_id=NO_ANCESTRY, threshold=5e-6, clump=True,
+                clump_options=TopHitClumpOptions(ld_store=panel, r2=r2, kb=kb),
+            )
+    assert refused.value.reason == native.value.reason == reason
+    assert str(refused.value) == str(native.value)
+
+
+def test_unassigned_analysis_refusal_and_explicit_ld_override(
+    clumped_release: ClumpedFixture,
+) -> None:
+    with open_release(clumped_release.path).query() as query, ld.open(LD_STORE) as panel:
+        with pytest.raises(ClumpUnavailable, match="unassigned.*no Assigned Ancestry"):
+            query.top_hits(analysis_id=NO_ANCESTRY, clump=True)
+        answer = query.top_hits(clump=True, clump_options=TopHitClumpOptions(ld_store=panel))
+    assert answer.associations.analysis_index.tolist() == [0] * 6 + [1] * 2
+    assert answer.source.tolist() == ["stored"] * 6 + ["computed"] * 2
+
+
+def test_refuses_a_declared_component_without_its_tier(clumped_release: ClumpedFixture) -> None:
+    data = zarr.open_group(clumped_release.path / "data.zarr", mode="r+")
+    del data["top_hits/p_5e_08"]
+    with open_release(clumped_release.path).query() as query:
+        with pytest.raises(MalformedClumps, match="declares.*no Top-Hit tier"):
+            query.top_hits(analysis_id=ANALYSIS, clump=True)
+
+
+def test_sorted_ld_store_with_wrong_reference_assembly_is_refused(
+    clumped_release: ClumpedFixture, tmp_path: Path,
+) -> None:
+    other = tmp_path / "other-assembly"
+    shutil.copytree(LD_STORE, other)
+    group = zarr.open_group(other, mode="r+")
+    group.attrs["ld_store"] = {**group.attrs["ld_store"], "reference_assembly": "GRCh37"}
+    with open_release(clumped_release.path).query() as query, ld.open(other) as panel:
+        with pytest.raises(ld.InputError, match="reference assembly.*GRCh37"):
+            query.top_hits(
+                analysis_id=ANALYSIS, clump=True, clump_options=TopHitClumpOptions(ld_store=panel),
+            )

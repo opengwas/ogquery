@@ -14,6 +14,7 @@ import numpy as np
 from ogquery.assembly import normalise_build
 from ogquery.associations import Associations, Status
 from ogquery.clump_identity import legacy_clump_keys
+from ogquery.guard import ANALYSIS, IndexSpace, require_space
 from ogquery.ld.format import InputError, REncoding, require_ld_joinable
 from ogquery.panel_axis import AnyVariantAxis
 from ogquery.release import StoreRelease
@@ -34,7 +35,6 @@ _AMBIGUOUS = -3
 _NOT_CLUMPED = -4
 _HAPLOID_STORES = {"Y": Y_STORES, "MT": MT_STORES}
 _STORED_KB = 10_000
-STORED_THRESHOLD = 5e-8
 
 
 class ClumpUnavailable(ValueError):
@@ -47,6 +47,8 @@ class TopHitClumpOptions:
 
     The caller owns the handles. If no explicit setting is supplied, choose the LD Store's
     t_far and a 10,000-kb window, the settings used to build the stored Clumps.
+    Y and MT are answered by their own ancestry mappings. Without a corresponding store,
+    their rows are marked absent from LD.
     """
 
     ld_store: LDStore | None = None
@@ -118,6 +120,8 @@ def concatenate(parts: Sequence[ClumpedTopHits], empty: Associations) -> Clumped
     """Join Analysis slices in query order, using the ordinary answer's index spaces."""
     if not parts:
         return _result(empty, np.empty(0, dtype=np.int32), np.empty(0), "stored", ())
+    if len(parts) == 1:
+        return parts[0]
     return ClumpedTopHits(
         Associations.concat([part.associations for part in parts], with_n=empty.n is not None),
         np.concatenate([part.lead_variant_index for part in parts]),
@@ -184,7 +188,7 @@ def _read_stored_clumps(
     associations: Associations,
     parts: Sequence[TierClumps | None],
     *,
-    writer_order: np.ndarray,
+    writer_order: np.ndarray | None,
     chromosomes: np.ndarray,
     ancestry: str,
     where: str,
@@ -200,7 +204,7 @@ def _read_stored_clumps(
         raise MalformedClumps(f"{where}: stored Clumps configurations disagree across components")
     lead = np.concatenate([part.lead for part in held])
     codes = np.concatenate([part.r for part in held])
-    rows = associations.take(writer_order)
+    rows = associations if writer_order is None else associations.take(writer_order)
     if len(lead) != rows.count:
         raise MalformedClumps(
             f"{where}: stored Clumps and Top-Hit associations have different lengths"
@@ -209,12 +213,13 @@ def _read_stored_clumps(
         if np.any(lead != _NOT_CLUMPED) or np.any(codes != REncoding.reserved_code):
             raise MalformedClumps(f"{where}: stored Clumps without an LD Store for {ancestry!r}")
         return None
-    chromosomes = chromosomes[writer_order]
+    if writer_order is not None:
+        chromosomes = chromosomes[writer_order]
     _check_stored_rows(rows, lead, codes, chromosomes, where)
     r, configurations = _decode_stored_rows(entries, lead, codes, chromosomes, where)
     answer = _result(rows, lead, r, "stored", configurations)
     return _StoredClumps(
-        answer._take(np.argsort(writer_order)),
+        answer if writer_order is None else answer._take(np.argsort(writer_order)),
         {chrom: _stored_configuration(entry, _STORED_KB) for chrom, entry in entries.items()},
     )
 
@@ -294,20 +299,26 @@ class TopHitClumper:
 
     def clump_analysis(
         self,
-        rows: Associations,
+        associations: Associations,
         parts: Sequence[TierClumps | None],
         analysis: Mapping[str, str],
         *,
-        writer_order: np.ndarray,
+        writer_order: np.ndarray | None,
     ) -> ClumpedTopHits:
+        require_space(self.axis.index_space, associations.variant_space, "Top-Hit variants")
+        require_space(
+            IndexSpace(self.release.manifest.identity, ANALYSIS),
+            associations.analysis_space,
+            "Top-Hit Analyses",
+        )
         where = f"{self.release.path}, Analysis {analysis['analysis_id']!r}"
         ancestry = analysis.get("assigned_ancestry", "").strip()
         identity = self.axis.identity_by_indices(
-            rows.variant_index, expect_space=self.axis.index_space,
+            associations.variant_index, expect_space=self.axis.index_space,
         )
         chromosomes = identity["chromosome"]
         stored = _read_stored_clumps(
-            rows, parts, writer_order=writer_order, chromosomes=chromosomes,
+            associations, parts, writer_order=writer_order, chromosomes=chromosomes,
             ancestry=ancestry, where=where,
         )
         primary = self.options.ld_store or self.options.ld_stores.get(ancestry)
@@ -326,14 +337,17 @@ class TopHitClumper:
                 f"{where}: no LD Store available for Assigned Ancestry {ancestry!r}"
             )
 
-        requests = {
-            chrom: self._request(store) for chrom, store in {"": primary, **secondary}.items()
-        }
+        requests = {"": self._request(primary)}
+        _require_primary_store(primary)
+        for chrom, store in secondary.items():
+            request = self._request(store)
+            _require_haploid_store(chrom, request, requests[""])
+            requests[chrom] = request
         if stored is not None and stored.configurations == {
             chrom: request.configuration for chrom, request in requests.items()
         }:
             return stored.result
-        return self._compute(rows, identity, requests)
+        return self._compute(associations, identity, requests)
 
     def _uses_stored_settings(self, stored: _StoredClumps) -> bool:
         return all(
@@ -412,12 +426,12 @@ class TopHitClumper:
         score[rank] = len(rank) - np.arange(len(rank))
         configuration = request.configuration
         # LD judges settings even when this Analysis has no eligible rows.
-        found = request.store.clump(
-            names, score, r2=configuration.r2, kb=configuration.kb, release=self.release,
-        )
         offset = {name: i for i, name in enumerate(names)}
         if len(offset) != len(names):
             raise InputError("the Top-Hit slice holds duplicate unambiguous LD lookup keys")
+        found = request.store.clump(
+            names, score, r2=configuration.r2, kb=configuration.kb, release=self.release,
+        )
         present = np.array([offset[name] for name in found.alid], dtype=np.intp)
         leaders = eligible[np.array([offset[name] for name in found.lead], dtype=np.intp)]
         sign = np.where(swapped[eligible[present]] != swapped[leaders], -1, 1)
@@ -426,3 +440,25 @@ class TopHitClumper:
         r = np.full(len(eligible), np.nan)
         r[present] = request.encoding.dequantise(request.encoding.quantise(found.r * sign))
         return lead, r
+
+
+def _require_primary_store(store: LDStore) -> None:
+    ploidy = store.provenance["variant_filters"].get("ploidy")
+    if ploidy is not None and set(ploidy["chromosomes"]) & _HAPLOID_STORES.keys():
+        raise InputError(
+            f"LD Store {store.release_id!r} holds Y or MT. Supply it in the corresponding "
+            "ancestry mapping and use an LD Store outside Y and MT as the primary store."
+        )
+
+
+def _require_haploid_store(chrom: str, request: _LDRequest, primary: _LDRequest) -> None:
+    store = request.store
+    ploidy = store.provenance["variant_filters"].get("ploidy")
+    if ploidy is None or ploidy["chromosomes"] != [chrom]:
+        raise InputError(f"LD Store {store.release_id!r} must record chromosome {chrom} alone")
+    if chrom == "Y" and ploidy["females"] != 0:
+        raise InputError(f"Y Store {store.release_id!r} must record no female samples")
+    if request.encoding != primary.encoding:
+        raise InputError(
+            f"LD Store {store.release_id!r} on chromosome {chrom} must use the primary r scale"
+        )

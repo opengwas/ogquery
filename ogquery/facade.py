@@ -90,7 +90,6 @@ from ogquery.associations import (
     SubsetReader,
 )
 from ogquery.clumped_top_hits import (
-    STORED_THRESHOLD,
     ClumpedTopHits,
     TopHitClumper,
     TopHitClumpOptions,
@@ -112,7 +111,7 @@ from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
 from ogquery.release import StoreRelease
 from ogquery.resolve import resolve_rows
 from ogquery.rho import DenseRhoReader, OverflowOnlyAnalysisError
-from ogquery.top_hits import TierRows, TopHitTier, TopHitTiers
+from ogquery.top_hits import CLUMPS_THRESHOLD, TierRows, TopHitTier, TopHitTiers
 from ogquery.variant_axis import IdentifierResolution
 
 log = logging.getLogger(__name__)
@@ -573,26 +572,31 @@ class _StoreQueryBase:
     def _clump_tiers(self) -> tuple[TopHitTiers, ...]:
         return (self._top_hits,)
 
-    def _clump_writer_order(self, rows: Associations) -> np.ndarray:
-        return np.arange(rows.count)
+    def _clump_writer_order(self, rows: Associations) -> np.ndarray | None:
+        return None
 
     def _clumped_top_hits(
         self, analysis_id: str | None, threshold: float, options: TopHitClumpOptions | None,
     ) -> ClumpedTopHits:
-        associations = self._top_hits_associations(analysis_id=analysis_id, threshold=threshold)
-        index = self._optional_analysis_index(analysis_id)
-        analyses = sorted(self._analyses.items())
-        if index is not None:
-            analyses = [(index, self.analyses_table()[index])]
-        parts = []
+        if analysis_id is None:
+            analyses = sorted(self._analyses.items())
+        else:
+            index = self._analysis_index(analysis_id)
+            analysis = self._analyses.by_id(analysis_id)
+            assert analysis is not None
+            analyses = [(index, analysis)]
         tiers = (
-            [tiers.tier(threshold) for tiers in self._clump_tiers()]
-            if threshold == STORED_THRESHOLD else []
+            [tiers.clumps_tier() for tiers in self._clump_tiers()]
+            if threshold == CLUMPS_THRESHOLD else []
         )
+        associations = self._top_hits_associations(analysis_id=analysis_id, threshold=threshold)
+        parts = []
         clumper = TopHitClumper(self.store, self._variant_axis, options)
         for index, analysis in analyses:
-            bounds = np.searchsorted(associations.analysis_index, [index, index + 1])
-            rows = associations.take(slice(*bounds))
+            rows = associations
+            if analysis_id is None:
+                bounds = np.searchsorted(associations.analysis_index, [index, index + 1])
+                rows = associations.take(slice(*bounds))
             clumps = [
                 tier.clumps(index, expect_space=tier.index_space) if tier is not None else None
                 for tier in tiers
