@@ -99,6 +99,7 @@ def test_stored_hybrid_clumps_use_the_recorded_ld_identity(
     )
     overflow_entry = {
         **entry, "location": "another-location", "provenance_sha256": overflow_digest,
+        "reference_assembly": "hg38",
     }
     _write_clumps(path, [0, -1, -1, -1], [-408, *[-32768] * 3], overflow_entry)
     with open_release(path).query() as query:
@@ -121,3 +122,25 @@ def test_stored_hybrid_clumps_use_the_recorded_ld_identity(
     assert result.clump_status.tolist() == ["lead", "member"]
     assert result.source.tolist() == ["stored", "stored"]
     assert all(item is not None and item.provenance_sha256 == "a" * 64 for item in result.ld_store)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("r2", 0.125),
+    ("r2", "0.25"),
+    ("reference_assembly", "GRCh37"),
+    ("reference_assembly", None),
+])
+def test_stored_clumps_refuse_invalid_ld_configuration(
+    copy_built_0_4: Callable[[str], Path], field: str, value: object,
+) -> None:
+    path = copy_built_0_4("dense_observed")
+    _assign_ancestry(path, "a")
+    entry = {**_fixture_entry(), field: value}
+    _write_clumps(
+        path, [0, *[-1] * 11], [511, *[-32768] * 11], entry,
+    )
+    with open_release(path).query() as query:
+        hits = query.top_hits(analysis_id="a")
+        assert hits.variant_index.tolist() == [0, 100, 200, 300, 400, 500]
+        with pytest.raises(MalformedClumps, match=field):
+            query.top_hits(analysis_id="a", clump=True)

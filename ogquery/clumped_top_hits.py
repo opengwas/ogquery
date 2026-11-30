@@ -162,7 +162,7 @@ def _stored_configuration(entry: Mapping[str, Any], kb: float) -> ClumpConfigura
 
 
 def _stored_entries(
-    attribute: Mapping[str, Any], ancestry: str, where: str
+    attribute: Mapping[str, Any], ancestry: str, reference_assembly: str, where: str,
 ) -> dict[str, Mapping[str, Any]]:
     """Read configuration and identity, ignoring the recorded location and row counts."""
     entries: dict[str, Mapping[str, Any]] = {}
@@ -176,14 +176,41 @@ def _stored_entries(
             entry = stores[ancestry]
             if not isinstance(entry, Mapping) or not ANCESTRY_STORE_ENTRY_KEYS <= entry.keys():
                 raise MalformedClumps(f"{where}: malformed stored Clumps {key} for {ancestry!r}")
-            entries[chrom] = {
-                name: entry[name] for name in ANCESTRY_STORE_ENTRY_KEYS if name != "location"
-            }
+            entries[chrom] = _checked_stored_entry(
+                entry, reference_assembly, f"{where}: {key}[{ancestry!r}]",
+            )
     if "" not in entries and entries:
         raise MalformedClumps(
             f"{where}: haploid Clumps without a primary LD Store for {ancestry!r}"
         )
     return entries
+
+
+def _checked_stored_entry(
+    entry: Mapping[str, Any], reference_assembly: str, where: str,
+) -> Mapping[str, Any]:
+    r2, t_far = entry["r2"], entry["t_far"]
+    if (
+        type(r2) not in (int, float) or type(t_far) not in (int, float)
+        or not 0 <= r2 <= 1 or r2 != t_far
+    ):
+        raise MalformedClumps(f"{where}: stored r2 {r2!r} must equal t_far {t_far!r} in [0, 1]")
+    assembly = entry["reference_assembly"]
+    try:
+        matches = isinstance(assembly, str) and (
+            normalise_build(assembly) == normalise_build(reference_assembly)
+        )
+    except ValueError:
+        matches = False
+    if not matches:
+        raise MalformedClumps(
+            f"{where}: LD Store reference_assembly {assembly!r} must match the Store Release's "
+            f"{reference_assembly!r}"
+        )
+    return {
+        name: entry[name] for name in ANCESTRY_STORE_ENTRY_KEYS
+        if name not in ("location", "reference_assembly")
+    }
 
 
 def _read_stored_clumps(
@@ -193,6 +220,7 @@ def _read_stored_clumps(
     writer_order: np.ndarray | None,
     chromosomes: np.ndarray,
     ancestry: str,
+    reference_assembly: str,
     where: str,
 ) -> _StoredClumps | None:
     """Read all parts of an Analysis together. Hybrid offsets address the writer's order."""
@@ -201,8 +229,11 @@ def _read_stored_clumps(
         return None
     if len(held) != len(parts):
         raise MalformedClumps(f"{where}: stored Clumps missing from a Hybrid component")
-    entries = _stored_entries(held[0].attribute, ancestry, where)
-    if any(_stored_entries(part.attribute, ancestry, where) != entries for part in held[1:]):
+    entries = _stored_entries(held[0].attribute, ancestry, reference_assembly, where)
+    if any(
+        _stored_entries(part.attribute, ancestry, reference_assembly, where) != entries
+        for part in held[1:]
+    ):
         raise MalformedClumps(f"{where}: stored Clumps configurations disagree across components")
     lead = np.concatenate([part.lead for part in held])
     codes = np.concatenate([part.r for part in held])
@@ -321,7 +352,8 @@ class TopHitClumper:
         chromosomes = identity["chromosome"]
         stored = _read_stored_clumps(
             associations, parts, writer_order=writer_order, chromosomes=chromosomes,
-            ancestry=ancestry, where=where,
+            ancestry=ancestry, reference_assembly=self.release.manifest.reference_assembly,
+            where=where,
         )
         primary = self.options.ld_store or self.options.ld_stores.get(ancestry)
         secondary = {

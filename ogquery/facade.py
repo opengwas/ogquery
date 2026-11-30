@@ -598,7 +598,7 @@ class _StoreQueryBase:
                 bounds = np.searchsorted(associations.analysis_index, [index, index + 1])
                 rows = associations.take(slice(*bounds))
             clumps = [
-                tier.clumps(index, expect_space=tier.index_space) if tier is not None else None
+                tier.clumps(index, expect_space=self.analysis_space) if tier is not None else None
                 for tier in tiers
             ]
             parts.append(clumper.clump_analysis(
