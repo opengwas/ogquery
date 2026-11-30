@@ -1,0 +1,242 @@
+"""Local Top-Hit Clumps fixtures for the Dense, Ragged and Hybrid adapters (#419).
+
+Only the scratch releases' Variant Axis, Analyses and Top-Hit tiers are used. The
+contract copies supply the layouts and their index spaces, including Hybrid's
+non-identity panel map. These fixtures are for readers of the Top-Hit tiers.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import zarr
+
+from ogquery import ld
+from ogquery.alid import RSID_DTYPE
+from ogquery.alid_sidecar import write_alid_sidecar
+from ogquery.position_sidecar import write_position_sidecar
+from ogquery.release import open_release
+from ogquery.source_alid_sidecar import write_source_alid_sidecar
+
+TESTS = Path(__file__).resolve().parents[1]
+CONTRACT_RELEASES = TESTS / "contract" / "releases"
+LD_STORE = TESTS / "ld" / "data" / "test-panel" / "store"
+THRESHOLD = 5e-8
+WINDOW_KB = 10_000
+ANALYSIS = "assigned"
+NO_ANCESTRY = "unassigned"
+
+IMPUTED = "21:25700209:G:T"
+MEMBER = "21:26000772:A:C"
+LEAD = "21:26027634:C:G"
+ABSENT = "21:26029000:A:T"
+AMBIGUOUS = ("21:26029001:A:AT", "21:26029001:AT:A")
+ALIDS = (IMPUTED, MEMBER, LEAD, ABSENT, *AMBIGUOUS)
+Z = (20., 8., -11., 7., 9., 10.)
+MEMBER_CODE = -408  # The Test Panel's signed r for MEMBER and LEAD at k=10 (scale 511).
+RESERVED_CODE = -32768
+R_SCALE = 511
+
+
+@dataclass(frozen=True)
+class ClumpedFixture:
+    path: Path
+    layout: str
+    ld_store: Path
+    provenance: dict[str, Any]
+
+
+def _write_axis(path: Path, named_rows: tuple[int, ...]) -> None:
+    n_rows = len(np.load(path / "variant_position.npy"))
+    explicit = dict(zip(named_rows, ALIDS, strict=True))
+    alids = []
+    position = 0
+    for index in range(n_rows):
+        if index in explicit:
+            alid = explicit[index]
+            position = int(alid.split(":")[1])
+        else:
+            position += 1
+            alid = f"21:{position}:A:G"
+        alids.append(alid)
+    write_alid_sidecar(path, alids)
+    write_position_sidecar(
+        path, ["21"] * n_rows, [int(alid.split(":")[1]) for alid in alids], chromosome_key=None
+    )
+    write_source_alid_sidecar(path, alids, alids)
+    np.save(path / "variant_rsid_bytes.npy", np.empty(0, dtype=RSID_DTYPE))
+    np.save(path / "variant_rsid_rows.npy", np.empty(0, dtype=np.int32))
+
+
+def _ld_provenance(path: Path) -> dict[str, Any]:
+    with ld.open(path) as panel:
+        record = panel.provenance
+        canonical = json.dumps(
+            record, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        )
+        return {
+            "name": record["panel"]["id"],
+            "kind": "ld_store",
+            "format_version": record["format_version"],
+            "samples_sha256": record["panel"]["samples_sha256"],
+            "provenance_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+            "location": str(path),
+            "reference_assembly": record["reference_assembly"],
+            "n": record["panel"]["n"],
+            "k": record["adjustment"]["k"],
+            "t_far": panel.t_far,
+            "t_partner": record["t_partner"],
+            "near_bp": panel.near_bp,
+            "far_bp": panel.far_bp,
+            "r_scale": record["encoding"]["r_scale"],
+            "r2": panel.t_far,
+        }
+
+
+def _write_tiers(
+    path: Path,
+    cases: tuple[int, ...],
+    rows: tuple[int, ...],
+    clump_lead: tuple[int, ...],
+    provenance: dict[str, Any],
+) -> None:
+    """The selected cases hold the named rows as numbered in this component."""
+    # Both Analyses contain the LD pair. Only the first has Assigned Ancestry.
+    second = tuple(i for i, case in enumerate(cases) if case in (1, 2))
+    n_assigned = len(cases)
+    all_cases = (*cases, *(cases[i] for i in second))
+    n_rows = len(all_cases)
+    arrays = {
+        "variant_index": np.array((*rows, *(rows[i] for i in second)), dtype=np.uint32),
+        "analysis_index": np.repeat([0, 1], [n_assigned, len(second)]).astype(np.uint32),
+        "analysis_offsets": np.array([0, n_assigned, n_rows], dtype=np.uint64),
+        "z": np.array([Z[i] for i in all_cases], dtype=np.float32),
+        "se": np.full(n_rows, 0.1, dtype=np.float32),
+        "eaf": np.full(n_rows, 0.25, dtype=np.float32),
+    }
+    if 0 in cases:
+        arrays["imputed"] = np.array([i == 0 for i in all_cases], dtype=np.uint8)
+
+    tiers = zarr.open_group(str(path / "data.zarr"), mode="r+")["top_hits"]
+    for key, threshold in (("p_5e_08", THRESHOLD), ("p_5e_06", 5e-6), ("p_5e_04", 5e-4)):
+        tier = tiers.create_group(key, overwrite=True, attributes={"threshold": threshold})
+        for name, data in arrays.items():
+            tier.create_array(name, data=data)
+
+    default = tiers["p_5e_08"].create_group("clumps/default")
+    default.create_array("lead", data=np.array((*clump_lead, *([-4] * len(second))), np.int32))
+    codes = (RESERVED_CODE, MEMBER_CODE, R_SCALE, RESERVED_CODE, RESERVED_CODE, RESERVED_CODE)
+    default.create_array(
+        "r", data=np.array((*(codes[i] for i in cases), *([RESERVED_CODE] * len(second))), np.int16)
+    )
+    default.attrs["clumps"] = {
+        "configuration": "default",
+        "threshold": THRESHOLD,
+        "tier_rows": n_rows,
+        "score": "abs(z)",
+        "ties": "store_variant_index",
+        "kb": WINDOW_KB,
+        "join": "r2_gt_distance_lt",
+        "markers": {"absent": -1, "imputed": -2, "ambiguous": -3, "not_clumped": -4},
+        "ld_stores": {
+            "EUR": {
+                **provenance,
+                "analyses": 1,
+                "rows_clumped": sum(lead >= -1 for lead in clump_lead),
+                "rows_absent": clump_lead.count(-1),
+                "rows_ambiguous": clump_lead.count(-3),
+                "indel_rows_by_sorted_spelling": 0,
+            }
+        },
+        "not_clumped": {"no_assigned_ancestry": 1, "no_ld_store": {}},
+        "opengwasdb": "0.19.0",
+        "created_at": "2026-11-30T00:00:00Z",
+    }
+    manifest_path = path / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["clumps"] = {"tier": "p_5e_08", "configuration": "default"}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+@pytest.fixture(params=["dense", "ragged", "hybrid"])
+def clumped_release(tmp_path: Path, request: pytest.FixtureRequest) -> ClumpedFixture:
+    layout = request.param
+    path = tmp_path / "release"
+    shutil.copytree(CONTRACT_RELEASES / f"{layout}_completed", path)
+    provenance = _ld_provenance(LD_STORE)
+    (path / "analyses.tsv").write_text(
+        "analysis_index\tanalysis_id\tassigned_ancestry\tn_loci_5e8\tn_unclumped_5e8\n"
+        f"0\t{ANALYSIS}\tEUR\t1\t3\n"
+        f"1\t{NO_ANCESTRY}\t\t\t\n",
+        encoding="utf-8",
+    )
+    if layout == "hybrid":
+        # The panel owns the first two and shared row 250. The first Overflow
+        # row is the lead of a member in Dense, across both the axis and tier slices.
+        _write_axis(path, (0, 1, 200, 250, 251, 252))
+        _write_tiers(path / "dense", (0, 1, 3), (0, 1, 200), (-2, 3, -1), provenance)
+        _write_tiers(path, (2, 4, 5), (200, 251, 252), (3, -3, -3), provenance)
+    else:
+        rows = (0, 1, 2, 3, 4, 5)
+        _write_axis(path, rows)
+        _write_tiers(path, rows, rows, (-2, 2, 2, -1, -3, -3), provenance)
+    return ClumpedFixture(path, layout, LD_STORE, provenance)
+
+
+def test_fixture_rows_reach_each_query_adapter(clumped_release: ClumpedFixture) -> None:
+    release = open_release(clumped_release.path)
+    assert release.manifest.format_version == "0.3.0"
+    assert release.manifest.primary_layout.value == clumped_release.layout
+    with release.query() as query:
+        hits = query.top_hits(analysis_id=ANALYSIS, threshold=THRESHOLD)
+        observed = query.top_hits(analysis_id=ANALYSIS, threshold=THRESHOLD, observed_only=True)
+        variants = query.variants(list(ALIDS))
+        assert tuple(variants[i]["alid"] for i in hits.variant_index) == ALIDS
+        assert hits.z.tolist() == list(Z)
+        assert tuple(variants[i]["alid"] for i in observed.variant_index) == ALIDS[1:]
+        assert query.analyses_table()[1]["assigned_ancestry"] == ""
+
+
+def test_fixture_has_persisted_clumps_in_every_component(clumped_release: ClumpedFixture) -> None:
+    release = open_release(clumped_release.path)
+    root = release.top_hit_tiers().require(THRESHOLD)
+    assert root.clumps_declared
+    root_clumps = root.clumps(0, expect_space=root.index_space)
+    assert root_clumps is not None
+    assert root_clumps.attribute["ld_stores"]["EUR"]["r_scale"] == R_SCALE
+    unassigned = root.clumps(1, expect_space=root.index_space)
+    assert unassigned is not None
+
+    if clumped_release.layout == "hybrid":
+        dense = release.dense_component().top_hit_tiers().require(THRESHOLD)
+        dense_clumps = dense.clumps(0, expect_space=dense.index_space)
+        assert dense_clumps is not None
+        # Offsets are into the Dense-then-Overflow slice.
+        assert dense_clumps.lead.tolist() == [-2, 3, -1]
+        assert dense_clumps.r.tolist() == [-32768, -408, -32768]
+        assert root_clumps.lead.tolist() == [3, -3, -3]
+        assert root_clumps.r.tolist() == [511, -32768, -32768]
+        assert unassigned.lead.tolist() == [-4]
+    else:
+        assert root_clumps.lead.tolist() == [-2, 2, 2, -1, -3, -3]
+        assert root_clumps.r.tolist() == [-32768, -408, 511, -32768, -32768, -32768]
+        assert unassigned.lead.tolist() == [-4, -4]
+
+
+def test_ld_fixture_has_the_signed_pair_and_reports_missing_variant() -> None:
+    with ld.open(LD_STORE) as panel:
+        assert panel.has([IMPUTED, MEMBER, LEAD]).tolist() == [True, True, True]
+        clumps = panel.clump(
+            [MEMBER, LEAD, ABSENT], [8., 11., 7.], r2=panel.t_far, kb=WINDOW_KB
+        )
+    assert clumps.alid.tolist() == [MEMBER, LEAD]
+    assert clumps.lead.tolist() == [LEAD, LEAD]
+    assert clumps.r.tolist() == [-408 / 511, 1.]
+    assert clumps.absent == (ABSENT,)
