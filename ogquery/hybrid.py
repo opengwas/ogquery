@@ -93,10 +93,10 @@ def hybrid_manifest_of(component_path: str | Path) -> tuple[Path, dict[str, Any]
     if path.name != DENSE_SUBDIR:
         return None
     manifest = path.parent / "manifest.json"
-    if not manifest.is_file():
-        return None
     try:
         recorded = json.loads(manifest.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError) as exc:
         raise UnreadableHybridManifest(
             f"{manifest}: cannot read the manifest of the release {path} would be the Dense "

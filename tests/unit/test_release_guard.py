@@ -40,6 +40,7 @@ from ogquery.guard import (
 )
 from ogquery.indexed import open_indexed_subset
 from ogquery.manifest import StoreManifest
+from ogquery.release import StoreRelease
 
 RELEASES = Path(__file__).parents[1] / "contract" / "releases"
 DENSE = ReleaseIdentity("s", "comp")
@@ -80,6 +81,20 @@ def test_a_result_carries_the_spaces_of_its_indices_outside_its_mapping() -> Non
         assert replace(found, z=found.z).variant_space == found.variant_space
     with query("ragged_completed") as q:
         assert q.analysis("a").variant_space == IndexSpace(RAGGED, VARIANT)
+
+
+@pytest.mark.parametrize("field", ["store_id", "release_id"])
+def test_a_direct_store_release_query_uses_the_identity_on_disk(field: str) -> None:
+    path = RELEASES / "dense_completed"
+    manifest = StoreManifest.load(path)
+    supplied = replace(manifest, **{field: "deliberately-stale"})
+    release = StoreRelease(path, supplied)
+    assert release.manifest is supplied
+
+    with release.query() as q:
+        found = q.analysis("a")
+        assert found.variant_space == IndexSpace(manifest.identity, VARIANT)
+        assert found.analysis_space == IndexSpace(manifest.identity, ANALYSIS)
 
 
 def test_a_hybrids_answers_are_in_the_shared_space_on_both_sides_of_the_join() -> None:

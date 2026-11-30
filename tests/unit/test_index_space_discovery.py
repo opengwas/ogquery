@@ -356,13 +356,17 @@ def test_an_invented_identity_is_refused_where_the_linked_store_has_a_manifest(
 
 
 def test_a_csr_reader_loads_its_manifest_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    loads: list[Path] = []
-    original = StoreManifest.load.__func__  # type: ignore[attr-defined]
+    release = RELEASES / "ragged_completed"
+    manifest = release / "manifest.json"
+    reads = 0
+    original = Path.open
 
-    def counting(cls: Any, path: Any) -> StoreManifest:
-        loads.append(Path(path))
-        return original(cls, path)  # type: ignore[no-any-return]
+    def counting(path: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal reads
+        if path == manifest:
+            reads += 1
+        return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(StoreManifest, "load", classmethod(counting))
-    CsrReader.open(RELEASES / "ragged_completed")
-    assert len(loads) == 1, loads
+    monkeypatch.setattr(Path, "open", counting)
+    CsrReader.open(release)
+    assert reads == 1

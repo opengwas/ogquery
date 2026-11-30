@@ -32,6 +32,7 @@ from ogquery.format import (
     UnsupportedCpraNormalForm,
     UnsupportedFormatVersion,
 )
+from ogquery.guard import ReleaseIdUnknown
 from ogquery.identity import MalformedIdentity
 from ogquery.release import open_release
 from ogquery.resolve import resolve_rows
@@ -40,6 +41,9 @@ from ogquery.rsid_index import MalformedRsidIndex, MissingRsidIndex
 HYBRID_ENTRY = pytest.mark.parametrize("entry", [".", "dense"], ids=["root", "component"])
 DECLARATION_MODE = pytest.mark.parametrize(
     "refuse_declarations", [True, False], ids=["reader", "validator"]
+)
+INVALID_HYBRID_HALF = pytest.mark.parametrize(
+    "invalid_half", [".", "dense"], ids=["invalid-root", "invalid-component"]
 )
 RSID_FILES = (*RSID_INDEX_FILENAMES, *RSID_ALIAS_FILENAMES)
 
@@ -320,6 +324,53 @@ def test_a_hybrid_requires_its_component_manifest(built_0_4, tmp_path, entry, re
 
 @HYBRID_ENTRY
 @DECLARATION_MODE
+@INVALID_HYBRID_HALF
+def test_a_hybrid_manifest_cannot_be_a_directory(
+    built_0_4, tmp_path, entry, refuse_declarations, invalid_half
+):
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
+    path = release / invalid_half / "manifest.json"
+    recorded = path.read_bytes()
+    path.unlink()
+    path.mkdir()
+    (path / "manifest.json").write_bytes(recorded)
+
+    with pytest.raises((OSError, ReleaseIdUnknown)) as error:
+        open_release(release / entry, refuse_declarations=refuse_declarations)
+    assert str(path) in str(error.value)
+
+
+@HYBRID_ENTRY
+@DECLARATION_MODE
+@INVALID_HYBRID_HALF
+def test_a_hybrid_refuses_a_future_format_on_either_half(
+    built_0_4, tmp_path, entry, refuse_declarations, invalid_half
+):
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
+    _edit_manifest(release / invalid_half, lambda m: m.update(format_version="0.5.0"))
+    with pytest.raises(UnsupportedFormatVersion, match="'0.5.0'.*release series"):
+        open_release(release / entry, refuse_declarations=refuse_declarations)
+
+
+@HYBRID_ENTRY
+@DECLARATION_MODE
+@INVALID_HYBRID_HALF
+def test_a_hybrids_grch37_manifest_is_refused_in_strict_mode(
+    built_0_4, tmp_path, entry, refuse_declarations, invalid_half
+):
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
+    _edit_manifest(release / invalid_half, lambda m: m.update(reference_assembly="GRCh37"))
+    if refuse_declarations:
+        with pytest.raises(UnsupportedCpraNormalForm, match="reference_assembly 'GRCh37'"):
+            open_release(release / entry)
+    else:
+        opened = open_release(release / entry, refuse_declarations=False)
+        assembly = "GRCh37" if entry == invalid_half else "GRCh38"
+        assert opened.manifest.reference_assembly == assembly
+
+
+@HYBRID_ENTRY
+@DECLARATION_MODE
 @pytest.mark.parametrize("older", [".", "dense"], ids=["older-root", "older-component"])
 def test_a_hybrid_cannot_mix_cpra_and_alid_formats(
     built_0_4, tmp_path, entry, refuse_declarations, older
@@ -376,20 +427,18 @@ def test_a_hybrid_query_validates_a_linked_components_real_parent(built_0_4, tmp
 
 
 @HYBRID_ENTRY
-def test_a_hybrid_facade_reads_the_root_manifest_and_checks_each_rsid_path_once(
+def test_a_hybrid_facade_reads_each_manifest_and_checks_each_rsid_path_once(
     built_0_4, tmp_path, monkeypatch, entry
 ):
     root = _copy(built_0_4, tmp_path, "hybrid_observed")
-    root_manifest = root / "manifest.json"
-    reads = 0
+    reads = dict.fromkeys((root / "manifest.json", root / "dense" / "manifest.json"), 0)
     checks = dict.fromkeys((root / name for name in RSID_FILES), 0)
     original_open = Path.open
     original_stat = Path.stat
 
     def track_open(path, *args, **kwargs):
-        nonlocal reads
-        if path == root_manifest:
-            reads += 1
+        if path in reads:
+            reads[path] += 1
         return original_open(path, *args, **kwargs)
 
     def track_stat(path, *args, **kwargs):
@@ -402,7 +451,8 @@ def test_a_hybrid_facade_reads_the_root_manifest_and_checks_each_rsid_path_once(
     for opens in (1, 2):
         with _query(root / entry) as query:
             assert query._variant_axis.resolve_identifiers(["rs1005"]).indices.size > 0
-        assert (reads, checks) == (opens, dict.fromkeys(checks, opens))
+        assert reads == dict.fromkeys(reads, opens)
+        assert checks == dict.fromkeys(checks, opens)
 
 
 @pytest.mark.parametrize("opener", ["axis", "indexes"])

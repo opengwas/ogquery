@@ -283,7 +283,7 @@ def _component_scope(
 
 def _load(manifest_path: Path) -> StoreManifest:
     try:
-        return StoreManifest.load(manifest_path)
+        return StoreManifest._load_file(manifest_path)
     except ReleaseIdUnknown as error:
         raise ReleaseIdUnknown(f"{manifest_path}: {error}") from error
     except (OSError, ValueError, KeyError, TypeError) as error:

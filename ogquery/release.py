@@ -177,6 +177,7 @@ class StoreRelease(ReleasePaths):
     Frozen: the manifest a caller holds never changes under them. `legacy` opens
     the release's 0.2.x Store Variant Table (`LegacyTableOpener`); it is carried
     to the Hybrid Dense Component, and it is what `variant_axis` reads through.
+    In direct construction, index spaces are discovered from the manifest on disk.
     """
 
     path: Path
@@ -196,9 +197,9 @@ class StoreRelease(ReleasePaths):
 
     def __post_init__(self, _discovered_scope: ReleaseScope | None) -> None:
         object.__setattr__(self, "_paths", release_paths(self.path))
-        # Whether it is a Dense Component is asked as every reader asks it, of the real path,
-        # requiring the Hybrid to be of its own release (`release_scope_of`).
-        scope = _discovered_scope or release_scope_of(self.path, manifest=self.manifest)
+        # Direct callers supply a manifest for release metadata. The manifest on disk
+        # identifies the indices, including whether they are a Hybrid's panel rows.
+        scope = _discovered_scope or release_scope_of(self.path)
         object.__setattr__(self, "_scope", scope)
         hybrid = scope.hybrid_root
         root = None
@@ -362,22 +363,24 @@ def open_release(
     without that declaration, or a Dense Component carrying rsid paths or its own
     declaration, raise ``MalformedDbsnpProvenance``.
 
-    ``refuse_declarations=False`` leaves one refusal out: a 0.4.0 release whose manifest
-    declarations (`cpra_normal_form`, `provenance.reference_sequence`,
-    `provenance.admission`) are wrong is opened rather than refused, for a validator that
-    judges each declaration by its own rule. The release is then not recorded as opened in
-    this process (`record_opened` needs a form). Every other check stands: the format
-    version, a Hybrid's two manifests holding equal declarations, and the presence of dbSNP
-    provenance and the rsid files where the Variant Axis is stored.
+    By default each 0.4.0 manifest must declare a valid CPRA form, including its assembly,
+    reference sequence and admission provenance. ``refuse_declarations=False`` allows a
+    validator to open the release and judge those entries individually. A release with an
+    invalid declaration is omitted from the opened-form registry. Format compatibility,
+    equality of a Hybrid's shared declarations and consistency of dbSNP provenance with
+    the rsid files are checked in both modes.
     """
     store_path = Path(path)
     manifest = StoreManifest._load_file(store_path / "manifest.json")
     check_format_version(manifest.format_version, source=f"release at {store_path}")
-    release = StoreRelease(path=store_path, manifest=manifest, legacy=legacy)
-    _require_release_declarations_consistent(release)
+    scope = release_scope_of(store_path, manifest=manifest)
+    release = StoreRelease(store_path, manifest, legacy, _discovered_scope=scope)
+    partner = _check_release_envelope(release)
     # Refused here when the entry is absent, present where it is forbidden, or not 0.4.0's.
     try:
         form = release.cpra_normal_form
+        if partner is not None and carries_cpra(manifest.format_version):
+            cpra_normal_form(partner)
     except UnsupportedCpraNormalForm:
         if refuse_declarations:
             raise
@@ -401,14 +404,16 @@ def _require_no_rsid_support_on_component(component: StoreManifest, path: Path) 
         )
 
 
-def _require_release_declarations_consistent(release: StoreRelease) -> None:
-    """Check a Hybrid's pair from either entry point and preflight its shared rsid files."""
+def _check_release_envelope(release: StoreRelease) -> StoreManifest | None:
+    """Preflight rsid files and check a Hybrid's pair, returning the partner's manifest."""
     root, root_manifest = release.path, release.manifest
     hybrid_root = release._scope.hybrid_root
+    partner = None
     if release.manifest.primary_layout is PrimaryStorageLayout.HYBRID:
         component = root / DENSE_SUBDIR
         component_manifest = StoreManifest._load_file(component / "manifest.json")
         _require_hybrid_envelope(root, root_manifest, component, component_manifest)
+        partner = component_manifest
         component_scope = release_scope_of(
             component, manifest=component_manifest, _hybrid_scope=release._scope
         )
@@ -420,17 +425,20 @@ def _require_release_declarations_consistent(release: StoreRelease) -> None:
         assert parent_manifest is not None
         root_manifest = parent_manifest
         _require_hybrid_envelope(root, root_manifest, release.path, release.manifest)
+        partner = root_manifest
         if release.shared_root is not None:
             root_scope = release_scope_of(root, manifest=root_manifest)
             object.__setattr__(release, "_shared_axis_scope", root_scope)
     if carries_cpra(root_manifest.format_version):
         has_rsid_support = require_rsid_support_consistent(root, root_manifest.provenance)
         object.__setattr__(release, "_rsid_support", has_rsid_support)
+    return partner
 
 
 def _require_hybrid_envelope(
     root: Path, root_manifest: StoreManifest, component: Path, manifest: StoreManifest
 ) -> None:
+    # StoreManifest.from_dict has already checked whether each version is supported.
     cpra = carries_cpra(root_manifest.format_version)
     if carries_cpra(manifest.format_version) != cpra:
         raise UnsupportedFormatVersion(
