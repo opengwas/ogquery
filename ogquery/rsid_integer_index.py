@@ -62,6 +62,7 @@ RSID_ALIAS_FILENAMES: tuple[str, str] = (
     VARIANT_RSID_ALIAS_MERGED_FILENAME,
     VARIANT_RSID_ALIAS_CURRENT_FILENAME,
 )
+RSID_FILENAMES = (*RSID_NUMBER_FILENAMES, *RSID_ALIAS_FILENAMES)
 
 #: Entries one step of a pass over an array reads at once.
 _CHUNK = 1 << 22
@@ -207,9 +208,16 @@ class RsidIntegerIndex(RsidIndex):
         index lacks or one past uint32 (absent, spec §4.0). A row outside the axis, which only
         a corrupt index holds, raises."""
         self._verify()
-        if not len(self.names) or not 1 <= number <= RSID_NUMBER_MAX:
+        names = self.names
+        if not len(names) or not 1 <= number <= RSID_NUMBER_MAX:
             return np.empty(0, dtype="int32")
-        return self._rows_named(np.uint32(number))
+        key = np.uint32(number)
+        first = int(np.searchsorted(names, key, side="left"))
+        # Equal numbers are contiguous. Stop at the first different number or the end.
+        end = first
+        while end < len(names) and names[end] == key:
+            end += 1
+        return np.asarray(self.rows[first:end], dtype="int32")
 
     def rows_of(self, rsid: str) -> np.ndarray:
         """Every row the rsID `rsid` names (`rows_of_number`); `MalformedIdentity` for what is
@@ -317,15 +325,16 @@ def open_rsid_indexes(
     all four files are there, `MalformedRsidIndex` for any whose dtype, dimension, length or ends
     §4.0 does not allow."""
     store = Path(store_path)
-    names = (*RSID_NUMBER_FILENAMES, *RSID_ALIAS_FILENAMES)
-    missing = [name for name in names if not (store / name).exists()]
+    missing = [name for name in RSID_FILENAMES if not (store / name).exists()]
     if missing:
         raise MissingRsidIndex(
             f"{store}: a format 0.4.0 release carries its rsid index and alias index "
             f"(spec §1.1); {', '.join(missing)} are missing, so the release is incomplete. "
             "Rebuild it"
         )
-    numbers, rows, merged, current = (np.load(store / name, mmap_mode="r") for name in names)
+    numbers, rows, merged, current = (
+        np.load(store / name, mmap_mode="r") for name in RSID_FILENAMES
+    )
     index = RsidIntegerIndex(numbers, rows, n_rows)
     aliases = RsidAliasIndex(merged, current)
     return index, aliases
@@ -337,25 +346,28 @@ def require_rsid_support_consistent(store_path: str | Path, provenance: dict[str
 
     TEMPORARY (epic #525): until #524's stage B, the engine's 0.4.0 builds write neither, so a
     release with **neither** is let through, and returns False: it reads by CPRA, and any rsid
-    query or rsid cell on it raises (`rsid_pending`). A release with the files and no declaration,
-    or the declaration and no file at all, is refused here, at open, never read as having none.
-    A release with the declaration and only some of the files is refused by `open_rsid_indexes`.
+    query or rsid cell on it raises (`rsid_pending`). Any index file without the declaration
+    raises `MalformedDbsnpProvenance`. A declaration with any missing file raises
+    `MissingRsidIndex`.
     """
     store = Path(store_path)
-    present = [n for n in (*RSID_NUMBER_FILENAMES, *RSID_ALIAS_FILENAMES) if (store / n).exists()]
+    present = {name for name in RSID_FILENAMES if (store / name).exists()}
     declared = "dbsnp" in provenance
-    if present and not declared:
+    if not declared and not present:
+        return False
+    if not declared:
         raise MalformedDbsnpProvenance(
-            f"{store}: a 0.4.0 release with an rsid index ({', '.join(present)}) must declare "
-            "provenance.dbsnp (spec §2, §4.0); this one declares none"
+            f"{store}: a 0.4.0 release with rsid index files ({', '.join(sorted(present))}) "
+            "must declare provenance.dbsnp (spec §2, §4.0); this one declares none"
         )
-    if declared and not present:
+    missing = [name for name in RSID_FILENAMES if name not in present]
+    if missing:
         raise MissingRsidIndex(
-            f"{store}: provenance.dbsnp is declared but none of the rsid index and alias index "
-            f"files are there ({', '.join(RSID_NUMBER_FILENAMES + RSID_ALIAS_FILENAMES)}); "
+            f"{store}: provenance.dbsnp is declared but rsid index files are missing "
+            f"({', '.join(missing)}); "
             "the release is incomplete. Rebuild it"
         )
-    return declared
+    return True
 
 
 def rsid_pending(store_path: str | Path) -> MissingRsidIndex:

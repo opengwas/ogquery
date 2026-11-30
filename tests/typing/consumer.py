@@ -8,9 +8,11 @@ checks this file from outside the checkout, so only the installed package is see
 from __future__ import annotations
 
 from pathlib import Path
+from typing import assert_type
 
 from ogquery.facade import query_release
 from ogquery.ld.format import VariantFilters
+from ogquery.ld.store import CpraVariants
 from ogquery.release import VariantTableReaderRequired, open_release
 
 
@@ -36,7 +38,12 @@ def ld_answers(location: str, alids: list[str]) -> tuple[int, int, bool]:
     with store:
         matrix: ogquery.ld.LDMatrix = store.matrix(alids)
         clumps: ogquery.ld.Clumps = store.clump(alids, [1.0] * len(alids), r2=0.1, kb=1000)
-        held: ogquery.ld.Variants = store.variants_in("22", 1, 50_000_000)
+        held = assert_type(
+            store.variants_in("22", 1, 50_000_000), ogquery.ld.Variants | CpraVariants
+        )
+        if store.cpra_normal_form.alleles == "sorted":
+            assert isinstance(held, ogquery.ld.Variants)
+            assert_type(held, ogquery.ld.Variants)
         present = bool(store.has(alids).all())
         return int(matrix.r.shape[0]) + len(held), len(clumps.leads()), present
 

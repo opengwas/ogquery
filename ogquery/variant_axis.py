@@ -387,6 +387,8 @@ class VariantAxis:
         #: TEMPORARY (epic #525): a 0.4.0 release before #524's stage B has no rsid support.
         self._rsid_pending = False
         if manifest is not None and self._form is not None:
+            # An axis may be opened directly. Check the files here before allowing CPRA-only
+            # reads, then map the arrays and check their sizes against the manifest and axis.
             self._rsid_pending = not require_rsid_support_consistent(
                 self.store_path, manifest.provenance
             )

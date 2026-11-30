@@ -112,11 +112,7 @@ class RsidIndex(SpaceBound):
         truncated into a false match) or does not."""
         if not len(self.names) or not is_indexable_rsid(rsid):
             return np.empty(0, dtype="int32")
-        return self._rows_named(np.array(rsid, dtype=RSID_DTYPE))
-
-    def _rows_named(self, key: np.generic | np.ndarray) -> np.ndarray:
-        """The rows of the entries whose name is `key`, ascending, as int32: the slice
-        between the sorted names' two bounds, the one search both indexes share."""
+        key = np.array(rsid, dtype=RSID_DTYPE)
         lo = int(np.searchsorted(self.names, key, side="left"))
         hi = int(np.searchsorted(self.names, key, side="right"))
         return np.asarray(self.rows[lo:hi], dtype="int32")

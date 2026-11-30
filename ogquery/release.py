@@ -51,7 +51,7 @@ from ogquery.guard import ReleaseIdUnknown
 from ogquery.hybrid import DENSE_TO_SHARED_FILENAME
 from ogquery.manifest import StoreManifest, release_scope_of
 from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
-from ogquery.rsid_integer_index import require_rsid_support_consistent
+from ogquery.rsid_integer_index import RSID_FILENAMES, require_rsid_support_consistent
 from ogquery.top_hits import TopHitTiers
 from ogquery.variant_axis import (
     LegacyTableOpener,
@@ -319,18 +319,23 @@ def open_release(
     catalogue. Raises ``UnsupportedFormatVersion`` if the release declares a
     format_version this build cannot interpret (ADR 0038 §2).
 
+    A 0.4.0 release declaring dbSNP provenance with missing rsid files raises
+    ``MissingRsidIndex``. Rsid files without that declaration, or a Hybrid's Dense
+    Component carrying rsid files or its own declaration, raise ``MalformedDbsnpProvenance``.
+
     ``refuse_declarations=False`` leaves one refusal out: a 0.4.0 release whose manifest
     declarations (`cpra_normal_form`, `provenance.reference_sequence`,
     `provenance.admission`) are wrong is opened rather than refused, for a validator that
     judges each declaration by its own rule. The release is then not recorded as opened in
     this process (`record_opened` needs a form). Every other check stands: the format
-    version, and a Hybrid's two manifests holding equal declarations.
+    version, a Hybrid's two manifests holding equal declarations, and the presence of dbSNP
+    provenance and the rsid files where the Variant Axis is stored.
     """
     store_path = Path(path)
     manifest = StoreManifest.load(store_path)
     check_format_version(manifest.format_version, source=f"release at {store_path}")
     release = StoreRelease(path=store_path, manifest=manifest, legacy=legacy)
-    _require_hybrid_declarations_equal(release)
+    _require_release_declarations_consistent(release)
     # Refused here when the entry is absent, present where it is forbidden, or not 0.4.0's.
     try:
         form = release.cpra_normal_form
@@ -342,40 +347,42 @@ def open_release(
     return release
 
 
-def _require_no_dbsnp_on_component(component: StoreManifest, where: Path) -> None:
-    """Refuse a Hybrid's Dense Component that carries `provenance.dbsnp`, null included: the
-    root manifest carries it and the component's does not (spec §2). The one check both entry
-    points call: opening the Hybrid's root, and opening the component directly."""
+def _require_no_rsid_support_on_component(component: StoreManifest, path: Path) -> None:
+    """A Hybrid's Dense Component shares the root's Variant Axis (spec §2, §16)."""
     if "dbsnp" in component.provenance:
         raise MalformedDbsnpProvenance(
-            f"{where} is a Hybrid's Dense Component, which declares no provenance.dbsnp: "
-            "the root manifest does (spec §2)"
+            f"{path / 'manifest.json'} is a Hybrid's Dense Component; provenance.dbsnp "
+            "belongs in the root manifest (spec §2)"
+        )
+    present = [name for name in RSID_FILENAMES if (path / name).exists()]
+    if present:
+        raise MalformedDbsnpProvenance(
+            f"{path} is a Hybrid's Dense Component, which shares the root's rsid index files "
+            f"(spec §2, §16); found {', '.join(present)} in the component"
         )
 
 
-def _require_hybrid_declarations_equal(release: StoreRelease) -> None:
-    """A 0.4.0 Hybrid declares its form, reference sequence and admission in both manifests,
-    its root's and its Dense Component's, each equal in the two (spec §2): refused here, from
-    either side, before either is read for its own form."""
+def _require_release_declarations_consistent(release: StoreRelease) -> None:
+    """Check the rsid files against the root manifest and match a Hybrid's shared declarations
+    from either entry point (spec §2)."""
     if not carries_cpra(release.manifest.format_version):
         return
+    root, root_manifest = release.path, release.manifest
     if release.manifest.primary_layout is PrimaryStorageLayout.HYBRID:
-        component = release.path / "dense"
+        component = root / "dense"
         if (component / "manifest.json").exists():
             held = StoreManifest.load(component)
             require_equal_declarations(
-                release.manifest, str(release.path / "manifest.json"),
+                root_manifest, str(root / "manifest.json"),
                 held, str(component / "manifest.json"),
             )
-            _require_no_dbsnp_on_component(held, component / "manifest.json")
-        require_rsid_support_consistent(release.path, release.manifest.provenance)
-        return
-    root = release_scope_of(release.path, manifest=release.manifest).hybrid_root
-    if root is not None:
+            _require_no_rsid_support_on_component(held, component)
+    elif release.shared_root is not None:
+        root = release.shared_root
+        root_manifest = StoreManifest.load(root)
         require_equal_declarations(
             release.manifest, str(release.path / "manifest.json"),
-            StoreManifest.load(root), str(root / "manifest.json"),
+            root_manifest, str(root / "manifest.json"),
         )
-        _require_no_dbsnp_on_component(release.manifest, release.path / "manifest.json")
-    else:
-        require_rsid_support_consistent(release.path, release.manifest.provenance)
+        _require_no_rsid_support_on_component(release.manifest, release.path)
+    require_rsid_support_consistent(root, root_manifest.provenance)

@@ -90,13 +90,51 @@ class Planted:
 # --- seam 1: a hit, an alias, a miss, rs0 -----------------------------------------------
 
 
-def test_an_rsid_names_its_rows_by_one_search_of_the_integer_index(new):
+def test_rsid_resolution_searches_only_the_indexes_needed(new, monkeypatch):
     planted = Planted(new)
     axis = open_release(new).variant_axis(aliases=False)
-    for rsid, rows in ((planted.single, [planted.single_row]), (planted.shared, [5, 6])):
+    numbers = axis.rsid_index.names
+    merged = axis._alias_index.merged
+    searches = []
+    searchsorted = np.searchsorted
+
+    def record_search(index, key, *args, **kwargs):
+        if index is numbers:
+            searches.append(("current", int(key)))
+        elif index is merged:
+            searches.append(("alias", int(key)))
+        return searchsorted(index, key, *args, **kwargs)
+
+    monkeypatch.setattr(np, "searchsorted", record_search)
+    for rsid, rows in (
+        (planted.single, [planted.single_row]),
+        (planted.shared, planted.shared_rows),
+    ):
+        searches.clear()
         resolved = axis.resolve_identifiers([rsid])
         assert resolved.indices.tolist() == rows
         assert resolved.aliases == () and resolved.misses == ()
+        assert searches == [("current", int(rsid[2:]))]
+
+    searches.clear()
+    absent = 999999999
+    assert absent not in planted.numbers and absent not in planted.aliases
+    resolved = axis.resolve_identifiers([f"rs{absent}"])
+    assert resolved.indices.size == 0
+    assert resolved.aliases == () and resolved.misses == ()
+    assert searches == [("current", absent), ("alias", absent)]
+
+    searches.clear()
+    asked = f"rs{planted.merged}"
+    resolved = axis.resolve_identifiers([asked])
+    assert resolved.indices.tolist() == planted.current_rows
+    assert resolved.aliases == (RsidAlias(asked, planted.current, axis.identity.release_id),)
+    assert resolved.misses == ()
+    assert searches == [
+        ("current", planted.merged),
+        ("alias", planted.merged),
+        ("current", planted.aliases[planted.merged]),
+    ]
 
 
 def test_lookup_by_rsid_gives_the_rows_and_no_alias(new):
@@ -233,10 +271,13 @@ def _checked(release: Path, match: str) -> None:
 
 
 @pytest.mark.parametrize("name", [*RSID_INDEX_FILENAMES, *RSID_ALIAS_FILENAMES])
-def test_a_missing_file_of_the_four_is_refused(built_0_4, tmp_path, name):
-    release = _copy(built_0_4, tmp_path)
+def test_a_missing_file_of_the_four_is_refused_at_both_entry_points(built_0_4, tmp_path, name):
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
     (release / name).unlink()
-    _refused(release, MissingRsidIndex, name)
+    for path in (release, release / "dense"):
+        for refuse_declarations in (True, False):
+            with pytest.raises(MissingRsidIndex, match=name):
+                open_release(path, refuse_declarations=refuse_declarations)
 
 
 @pytest.mark.parametrize(
@@ -429,6 +470,16 @@ def test_a_dense_component_declares_no_dbsnp(built_0_4, tmp_path):
     path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(MalformedDbsnpProvenance, match="Dense Component"):
         open_release(release)
+
+
+def test_a_dense_component_carries_no_rsid_index_files(built_0_4, tmp_path):
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
+    component = release / "dense"
+    name = RSID_INDEX_FILENAMES[0]
+    shutil.copyfile(release / name, component / name)
+    for path in (release, component):
+        with pytest.raises(MalformedDbsnpProvenance, match=f"Dense Component.*{name}"):
+            open_release(path)
 
 
 def test_a_0_3_release_has_no_dbsnp_requirement():
@@ -634,11 +685,15 @@ def _without_rsid_support(release: Path) -> None:
 def test_a_release_with_neither_index_nor_declaration_still_opens_and_reads_by_cpra(
     built_0_4, tmp_path
 ):
-    release = _copy(built_0_4, tmp_path)
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
     _without_rsid_support(release)
-    cpra_list = cpras(release)
-    with _query(release) as q:
-        assert q.lookup([cpra_list[20]], _ids(q)).count > 0
+    row = int(np.load(release / "dense" / "dense_to_shared.npy")[0])
+    cpra = cpras(release)[row]
+    for path in (release, release / "dense"):
+        axis = open_release(path).variant_axis(aliases=False)
+        assert axis.resolve_identifiers([cpra]).indices.tolist() == [row if path == release else 0]
+        with pytest.raises(MissingRsidIndex, match="#524"):
+            axis.resolve_identifiers(["rs1005"])
 
 
 def test_an_rsid_asked_of_that_release_raises_naming_524(built_0_4, tmp_path):
@@ -662,16 +717,22 @@ def test_an_rsid_cell_of_that_release_raises_naming_524(built_0_4, tmp_path):
         axis.check_rsid_indexes()
 
 
-def test_the_index_without_the_declaration_is_refused_at_open(built_0_4, tmp_path):
-    release = _copy(built_0_4, tmp_path)
+@pytest.mark.parametrize("partial", [False, True])
+def test_the_index_without_the_declaration_is_refused_at_open(built_0_4, tmp_path, partial):
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
+    if partial:
+        (release / RSID_INDEX_FILENAMES[0]).unlink()
     _edit_manifest(release, lambda m: m["provenance"].pop("dbsnp"))
-    with pytest.raises(MalformedDbsnpProvenance, match="provenance.dbsnp"):
-        open_release(release)
+    for path in (release, release / "dense"):
+        for refuse_declarations in (True, False):
+            with pytest.raises(MalformedDbsnpProvenance, match="provenance.dbsnp"):
+                open_release(path, refuse_declarations=refuse_declarations)
 
 
 def test_the_declaration_without_any_index_file_is_refused_at_open(built_0_4, tmp_path):
-    release = _copy(built_0_4, tmp_path)
+    release = _copy(built_0_4, tmp_path, "hybrid_observed")
     for name in (*RSID_INDEX_FILENAMES, *RSID_ALIAS_FILENAMES):
         (release / name).unlink()
-    with pytest.raises(MissingRsidIndex, match="provenance.dbsnp is declared"):
-        open_release(release)
+    for path in (release, release / "dense"):
+        with pytest.raises(MissingRsidIndex, match="provenance.dbsnp is declared"):
+            open_release(path)
