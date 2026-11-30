@@ -1,4 +1,4 @@
-"""Stored and on-demand CPRA Clumps on a Hybrid Store Release (#419)."""
+"""Stored and on-demand CPRA Clumps across Store Release layouts (#419)."""
 
 from __future__ import annotations
 
@@ -27,24 +27,39 @@ from ogquery.release import open_release
 pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalForms")
 
 
-def _plant_hybrid_pair(path: Path) -> None:
-    """Use the Test Panel's known pair as a lower-index Dense member and Overflow lead."""
+def _plant_pair(path: Path, lead_variant: int, lead_row: int) -> None:
+    """Use the Test Panel's known pair as a lower-index member and higher-index lead."""
     count = len(cpras(path))
-    positions = [26_000_772 + index if index < 200 else 26_027_634 + index - 200
-                 for index in range(count)]
+    positions = [
+        26_000_772 + index if index < lead_variant else 26_027_634 + index - lead_variant
+        for index in range(count)
+    ]
     keys = [f"21:{position}:A:T" for position in positions]
     keys[0] = "21:26000772:A:C"
-    keys[200] = "21:26027634:G:C"
+    keys[lead_variant] = "21:26027634:G:C"
     write_alid_sidecar(path, keys, filenames=CPRA_SIDECAR_FILENAMES)
     write_position_sidecar(path, ["21"] * count, positions, chromosome_key=None)
     root = zarr.open_group(path / "data.zarr", mode="r+")
-    root["top_hits/p_5e_08/z"][0] = -11.0
+    root["top_hits/p_5e_08/z"][lead_row] = -11.0
 
 
-def test_cpra_ld_answers_stored_and_computed_hybrid_clumps_row_for_row(tmp_path: Path) -> None:
-    path = copy_as_0_4(RELEASES / "hybrid_observed", tmp_path)
-    _assign_ancestry(path)
-    _plant_hybrid_pair(path)
+@pytest.mark.parametrize(
+    ("layout", "analysis_id", "variants", "lead_slot"),
+    [
+        ("dense", "a", [0, 100, 200, 300, 400, 500], 1),
+        ("ragged", "a", list(range(0, 600, 10)), 1),
+        ("hybrid", "trait_a", [0, 50, 100, 150, 200, 250, 300, 350], 4),
+    ],
+    ids=["dense", "ragged", "hybrid"],
+)
+def test_cpra_ld_answers_stored_and_computed_clumps_row_for_row(
+    tmp_path: Path, layout: str, analysis_id: str, variants: list[int], lead_slot: int,
+) -> None:
+    path = copy_as_0_4(RELEASES / f"{layout}_observed", tmp_path)
+    _assign_ancestry(path, analysis_id)
+    hybrid = layout == "hybrid"
+    lead_variant = variants[lead_slot]
+    _plant_pair(path, lead_variant, 0 if hybrid else lead_slot)
     ld_path = cpra_store(tmp_path / "cpra-ld")
     with ld.open(ld_path) as panel:
         record = panel.provenance
@@ -65,36 +80,49 @@ def test_cpra_ld_answers_stored_and_computed_hybrid_clumps_row_for_row(tmp_path:
         }
         # The fixture CPRA LD Store holds these codes as ALT-signed values.
         assert panel.has(["21:26000772:A:C", "21:26027634:G:C"]).tolist() == [True, True]
-        _write_clumps(
-            path / "dense", [4, -1, -1, -1, -1, -1, -1, -1], [-408, *[-32768] * 7], entry,
-        )
-        _write_clumps(path, [4, -1, -1, -1], [511, *[-32768] * 3], entry)
+        n_hits = len(variants)
+        lead = [-1] * n_hits
+        lead[0] = lead[lead_slot] = lead_slot
+        codes = [-32768] * n_hits
+        codes[0], codes[lead_slot] = -408, 511
+        if hybrid:
+            # A member in the Dense Component refers to an Overflow lead.
+            _write_clumps(
+                path / "dense", lead[:lead_slot] + [-1] * lead_slot,
+                codes[:lead_slot] + [-32768] * lead_slot, entry,
+            )
+            _write_clumps(path, lead[lead_slot:], codes[lead_slot:], entry)
+        else:
+            _write_clumps(path, lead + [-1] * n_hits, codes + [-32768] * n_hits, entry)
         with open_release(path).query() as query:
-            assert query.variants(["21:26000772:A:C", "21:26027634:G:C"]).keys() == {0, 200}
+            named = query.variants(["21:26000772:A:C", "21:26027634:G:C"])
+            assert set(named) == {0, lead_variant}
+            assert query.top_hits(analysis_id=analysis_id).variant_index.tolist() == variants
             stored = query.top_hits(
-                analysis_id="trait_a", clump=True, clump_options=TopHitClumpOptions(ld_store=panel),
+                analysis_id=analysis_id, clump=True,
+                clump_options=TopHitClumpOptions(ld_store=panel),
             )
 
-        remove_stored_clumps(path, hybrid=True)
+        remove_stored_clumps(path, hybrid=hybrid)
 
         with open_release(path).query() as query:
             computed = query.top_hits(
-                analysis_id="trait_a", clump=True,
+                analysis_id=analysis_id, clump=True,
                 clump_options=TopHitClumpOptions(ld_stores={"EUR": panel}),
             )
 
-    assert stored.associations.variant_index.tolist() == [0, 50, 100, 150, 200, 250, 300, 350]
-    assert stored.lead_variant_index.tolist() == [200, -1, -1, -1, 200, -1, -1, -1]
-    assert stored.clump_status.tolist() == [
-        "member", "absent", "absent", "absent", "lead", "absent", "absent", "absent",
-    ]
-    np.testing.assert_array_equal(stored.r, [-408 / 511, *[np.nan] * 3, 1, *[np.nan] * 3])
+    assert stored.associations.variant_index.tolist() == variants
+    assert stored.lead_variant_index[[0, lead_slot]].tolist() == [lead_variant, lead_variant]
+    assert stored.clump_status[[0, lead_slot]].tolist() == ["member", "lead"]
+    assert np.count_nonzero(stored.clump_status == "absent") == n_hits - 2
+    np.testing.assert_array_equal(stored.r[[0, lead_slot]], [-408 / 511, 1])
+    assert np.count_nonzero(np.isnan(stored.r)) == n_hits - 2
     np.testing.assert_array_equal(computed.lead_variant_index, stored.lead_variant_index)
     np.testing.assert_array_equal(computed.clump_status, stored.clump_status)
     np.testing.assert_array_equal(computed.r, stored.r)
     assert computed.ld_store == stored.ld_store
-    assert stored.source.tolist() == ["stored"] * 8
-    assert computed.source.tolist() == ["computed"] * 8
+    assert stored.source.tolist() == ["stored"] * n_hits
+    assert computed.source.tolist() == ["computed"] * n_hits
 
 
 def test_cpra_clumping_requires_same_reference_sequence(tmp_path: Path) -> None:

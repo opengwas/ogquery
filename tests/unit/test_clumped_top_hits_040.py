@@ -14,14 +14,14 @@ import zarr
 from ogquery.release import open_release
 
 
-def _assign_ancestry(path: Path) -> None:
+def _assign_ancestry(path: Path, analysis_id: str = "trait_a") -> None:
     table = path / "analyses.tsv"
     with table.open(encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle, delimiter="\t")
         analyses = list(reader)
         assert reader.fieldnames is not None
         columns = reader.fieldnames
-    assert [row["analysis_id"] for row in analyses] == ["trait_a", "trait_b"]
+    assert len(analyses) == 2 and analyses[0]["analysis_id"] == analysis_id
     for row in analyses:
         row["assigned_ancestry"] = "EUR"
     with table.open("w", encoding="utf-8", newline="") as handle:
