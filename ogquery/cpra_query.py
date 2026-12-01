@@ -9,7 +9,9 @@ The query rules of spec §4.0, which `VariantAxis` applies to a release of the 0
 - an identifier the release lacks gives **no row**, and two misses are never bare: a
   `VariantMiss` says an SNV or substitution was asked in the swapped spelling of a row
   the release holds (`swapped_alleles`), or that an indel is absent, naming the form the
-  release spells indels in (`indel_absent`).
+  release spells indels in (`indel_absent`), or that an rsID is in neither the release's
+  rsid index nor its alias index (`rsid_absent`: dbSNP does not know it, it names a site the
+  release does not hold, or the release withheld it).
 
 A `VariantMiss` rides `Associations.misses` and is issued by `variants()` as a
 `VariantMissWarning`. An rsid dbSNP has merged finds its variant through the alias index, and
@@ -37,7 +39,8 @@ from ogquery.identity import (
 #: The reasons a `VariantMiss` gives (spec §4.0).
 SWAPPED_ALLELES: Final = "swapped_alleles"
 INDEL_ABSENT: Final = "indel_absent"
-MISS_REASONS: Final = (SWAPPED_ALLELES, INDEL_ABSENT)
+RSID_ABSENT: Final = "rsid_absent"
+MISS_REASONS: Final = (SWAPPED_ALLELES, INDEL_ABSENT, RSID_ABSENT)
 
 
 class NotNormalCpra(VariantNormalisationError):
@@ -63,9 +66,9 @@ class NotNormalCpra(VariantNormalisationError):
 class VariantMiss:
     """Why an identifier named no row, where the reason is not plain absence (spec §4.0).
 
-    `identifier` is as asked; `reason` is `swapped_alleles` or `indel_absent`. For
-    `swapped_alleles`, `cpra` is the row's CPRA that the swapped spelling names and
-    `variant_index` its index; for `indel_absent` both are None. `cpra_normal_form` is the
+    `identifier` is as asked; `reason` is `swapped_alleles`, `indel_absent` or `rsid_absent`.
+    For `swapped_alleles`, `cpra` is the row's CPRA that the swapped spelling names and
+    `variant_index` its index; for the other two both are None. `cpra_normal_form` is the
     release's."""
 
     identifier: str

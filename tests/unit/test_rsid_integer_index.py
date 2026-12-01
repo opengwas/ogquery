@@ -135,7 +135,8 @@ def test_rsid_resolution_searches_only_the_indexes_needed(new, monkeypatch):
     assert absent not in planted.numbers and absent not in planted.aliases
     resolved = axis.resolve_identifiers([f"rs{absent}"])
     assert resolved.indices.size == 0
-    assert resolved.aliases == () and resolved.misses == ()
+    assert resolved.aliases == ()
+    assert [(m.identifier, m.reason) for m in resolved.misses] == [(f"rs{absent}", "rsid_absent")]
     assert searches == [("current", absent), ("alias", absent)]
 
     searches.clear()
@@ -202,11 +203,16 @@ def test_phewas_by_a_merged_rsid_reports_it_too(new):
 @pytest.mark.parametrize(
     "asked", ["rs999999999", "rs4294967295", "rs4294967296", "rs99999999999999"]
 )
-def test_an_absent_rsid_gives_no_row_and_no_diagnostic(new, asked):
-    """Plain absence, a number past uint32 included (spec §4.0): no row, no alias, no miss."""
+def test_an_absent_rsid_gives_no_row_and_a_named_miss(new, asked):
+    """Absence, a number past uint32 included (spec §4.0, #544): no row, no alias, and an
+    `rsid_absent` miss naming the identifier, so an empty answer is not "no association"."""
     with _query(new) as q:
         found = q.lookup([asked], _ids(q))
-        assert found.count == 0 and found.aliases == () and found.misses == ()
+        assert found.count == 0 and found.aliases == ()
+        [miss] = found.misses
+        assert (miss.identifier, miss.reason, miss.cpra, miss.variant_index) == (
+            asked, "rsid_absent", None, None,
+        )
         assert q.variants([asked]) == {}
 
 
@@ -837,11 +843,12 @@ def test_the_first_use_check_runs_once_per_index(built_0_4, tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("digits", [11, 12, 5_000])
-def test_an_oversized_rsid_is_a_bare_miss(new, digits):
+def test_an_oversized_rsid_is_an_absent_rsid(new, digits):
     asked = "rs1" + "0" * (digits - 1)
     with _query(new) as q:
         found = q.lookup([asked], _ids(q))
-        assert found.count == 0 and found.aliases == () and found.misses == ()
+        assert found.count == 0 and found.aliases == ()
+        assert [(m.identifier, m.reason) for m in found.misses] == [(asked, "rsid_absent")]
 
 
 # --- round 1: a Dense Component declares no dbsnp, from either entry point ---------------
