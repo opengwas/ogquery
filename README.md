@@ -100,7 +100,10 @@ pgens it pins (opengwasdb builds it; `ogquery.ld.genotypes` reads it, with the
 `genotype` extra), from a local path only: its reader opens the pgens it pins
 by path and memory-maps its arrays. `ogquery.ld.open` reads a store's root once
 and opens either kind; the answers and refusals are the ones opengwasdb's
-reader gives.
+reader gives. It reads Genotype Store formats 0.1.0 (sorted keys), 0.2.0 (CPRA keys) and
+0.3.0, in which one Store per ancestry holds the autosomes, X, Y and MT, each
+chromosome read from its own sample mask with its own n and t_far
+(opengwas/opengwasdb#538); a sample outside a chromosome's mask is never read.
 
 ## Develop
 
