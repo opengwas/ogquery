@@ -348,20 +348,22 @@ def _map_rsid_indexes(store: Path, n_rows: int) -> tuple[RsidIntegerIndex, RsidA
 
 
 def require_rsid_support_consistent(store_path: str | Path, provenance: dict[str, Any]) -> bool:
-    """Whether the 0.4.0 release at `store_path` carries rsid support, refusing one that carries
-    half of it: its four files and its `provenance.dbsnp` go together (spec §2, §4.0).
+    """Require the dbSNP declaration and all four rsid files on a 0.4.0 root (spec §2, §4.0).
 
-    TEMPORARY (epic #525): until #524's stage B, the engine's 0.4.0 builds write neither, so a
-    release with **neither** is let through, and returns False: it reads by CPRA, and any rsid
-    query or rsid cell on it raises (`rsid_pending`). Any rsid path without the declaration
-    raises `MalformedDbsnpProvenance`. A declaration with a non-regular file raises
-    `MalformedRsidIndex` at that path, and a missing file raises `MissingRsidIndex`.
+    Returns True after checking the paths, which the release can pass on to its axis. A
+    release lacking both the declaration and the files is incomplete. Any rsid path without
+    the declaration raises `MalformedDbsnpProvenance`. A declaration with a non-regular
+    file raises `MalformedRsidIndex` at that path, and a missing file raises
+    `MissingRsidIndex`.
     """
     store = Path(store_path)
     present = _rsid_paths(store)
     declared = "dbsnp" in provenance
     if not declared and not present:
-        return False
+        raise MissingRsidIndex(
+            f"{store}: a format 0.4.0 release must declare provenance.dbsnp and carry its "
+            f"rsid and alias index files ({', '.join(RSID_FILENAMES)}). Rebuild it"
+        )
     if not declared:
         raise MalformedDbsnpProvenance(
             f"{store}: a 0.4.0 release with rsid index files ({', '.join(sorted(present))}) "
@@ -395,13 +397,3 @@ def _require_regular_rsid_files(store: Path, present: dict[str, int]) -> list[st
         if not (S_ISREG(mode) or (S_ISLNK(mode) and path.is_file())):
             raise MalformedRsidIndex(f"{path}: expected a regular rsid index file")
     return [name for name in RSID_FILENAMES if name not in present]
-
-
-def rsid_pending(store_path: str | Path) -> MissingRsidIndex:
-    """The refusal an rsid query, or a row's rsid cell, raises on a 0.4.0 release with no rsid
-    index. TEMPORARY (epic #525): until #524's stage B, the engine writes none."""
-    return MissingRsidIndex(
-        f"{store_path}: this 0.4.0 release has no rsid index and no provenance.dbsnp, because "
-        "the engine builds that write them (#524, stage B) are not in yet; it reads by CPRA "
-        "only, and an rsid is neither looked up nor named. Rebuild it once #524 lands"
-    )

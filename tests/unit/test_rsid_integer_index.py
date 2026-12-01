@@ -860,53 +860,66 @@ def test_a_dense_component_with_dbsnp_is_refused(
         open_release(release / entry, refuse_declarations=refuse_declarations)
 
 
-# --- round 1: TEMPORARY (epic #525): a 0.4.0 release with neither index nor declaration --
+# --- strict release admission for the complete rsid and alias declaration ---------
 
 
 def _without_rsid_support(release: Path) -> None:
-    for name in (*RSID_INDEX_FILENAMES, *RSID_ALIAS_FILENAMES):
+    for name in RSID_FILES:
         (release / name).unlink()
     _edit_manifest(release, lambda m: m["provenance"].pop("dbsnp"))
 
 
 @HYBRID_ENTRY
 @DECLARATION_MODE
-def test_a_release_with_neither_index_nor_declaration_still_opens_and_reads_by_cpra(
+def test_a_hybrid_without_dbsnp_and_its_indexes_is_refused_at_open(
     built_0_4, tmp_path, entry, refuse_declarations
 ):
     release = _copy(built_0_4, tmp_path, "hybrid_observed")
     _without_rsid_support(release)
-    row = int(np.load(release / "dense" / "dense_to_shared.npy")[0])
-    cpra = cpras(release)[row]
-    opened = open_release(release / entry, refuse_declarations=refuse_declarations)
-    with opened.query() as query:
-        axis = query._variant_axis
-        assert axis.resolve_identifiers([cpra]).indices.tolist() == [row if entry == "." else 0]
-        with pytest.raises(MissingRsidIndex, match="#524"):
+    with pytest.raises(MissingRsidIndex, match="provenance.dbsnp"):
+        open_release(release / entry, refuse_declarations=refuse_declarations)
+
+
+@pytest.mark.parametrize("layout", ["dense_observed", "ragged_observed"])
+def test_a_standalone_release_without_dbsnp_and_its_indexes_is_refused_at_open(
+    built_0_4, tmp_path, layout
+):
+    release = _copy(built_0_4, tmp_path, layout)
+    _without_rsid_support(release)
+    with pytest.raises(MissingRsidIndex, match="provenance.dbsnp"):
+        _query(release)
+
+
+def test_a_direct_axis_without_dbsnp_and_its_indexes_is_refused(built_0_4, tmp_path):
+    from ogquery.variant_axis import NoVariantTable, VariantAxis
+
+    release = _copy(built_0_4, tmp_path)
+    _without_rsid_support(release)
+    with pytest.raises(MissingRsidIndex, match="provenance.dbsnp"):
+        VariantAxis(release, NoVariantTable(release), format_version="0.4.0")
+
+
+def test_a_private_validation_axis_can_check_cpras_without_reading_rsid_files(
+    built_0_4, tmp_path
+):
+    from ogquery.variant_axis import NoVariantTable, VariantAxis
+
+    release = _copy(built_0_4, tmp_path)
+    first = cpras(release)[0]
+    _without_rsid_support(release)
+    axis = VariantAxis(
+        release, NoVariantTable(release), format_version="0.4.0", _rsid_support=False
+    )
+    try:
+        assert axis.resolve_identifiers([first]).indices.tolist() == [0]
+        with pytest.raises(MissingRsidIndex):
             axis.resolve_identifiers(["rs1005"])
-        with pytest.raises(MissingRsidIndex, match="#524"):
+        with pytest.raises(MissingRsidIndex):
             axis.rsids_by_indices(np.array([0]), expect_space=axis.index_space)
-
-
-def test_an_rsid_asked_of_that_release_raises_naming_524(built_0_4, tmp_path):
-    release = _copy(built_0_4, tmp_path)
-    _without_rsid_support(release)
-    with _query(release) as q:
-        with pytest.raises(MissingRsidIndex, match="#524"):
-            q.lookup(["rs1005"], _ids(q))
-
-
-def test_an_rsid_cell_of_that_release_raises_naming_524(built_0_4, tmp_path):
-    release = _copy(built_0_4, tmp_path)
-    _without_rsid_support(release)
-    with _query(release) as q:
-        with pytest.raises(MissingRsidIndex, match="#524"):
-            q.variants_table()
-    axis = open_release(release).variant_axis(aliases=False)
-    with pytest.raises(MissingRsidIndex, match="#524"):
-        axis.rsids_by_indices(np.arange(2), expect_space=axis.index_space)
-    with pytest.raises(MissingRsidIndex, match="#524"):
-        axis.check_rsid_indexes()
+        with pytest.raises(MissingRsidIndex):
+            axis.check_rsid_indexes()
+    finally:
+        axis.close()
 
 
 @HYBRID_ENTRY

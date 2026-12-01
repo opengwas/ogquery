@@ -85,7 +85,6 @@ from ogquery.rsid_integer_index import (
     RsidIntegerIndex,
     _map_rsid_indexes,
     require_rsid_support_consistent,
-    rsid_pending,
 )
 from ogquery.source_alid_sidecar import (
     MissingSourceAlidSidecar,
@@ -396,19 +395,14 @@ class VariantAxis:
         # before that index existed). On 0.3.0 it is also how a row's rsID is named,
         # so a 0.3.0 release without it is refused rather than read as naming none.
         self._rsid_index: RsidIndex | None
-        #: TEMPORARY (epic #525): a 0.4.0 release before #524's stage B has no rsid support.
-        self._rsid_pending = False
-        if manifest is not None and self._form is not None:
-            # An axis may be opened directly. Check the files here before allowing CPRA-only
-            # reads, then map the arrays and check their sizes against the manifest and axis.
-            if _rsid_support is None:
-                _rsid_support = require_rsid_support_consistent(
-                    self.store_path, manifest.provenance
-                )
-            self._rsid_pending = not _rsid_support
-        if self._rsid_pending:
+        # Only the engine's private validation axis explicitly disables rsID reads.
+        self._rsid_reads_disabled = manifest is not None and _rsid_support is False
+        if self._rsid_reads_disabled:
             self._rsid_index = None
         elif manifest is not None and self._form is not None:
+            # A directly opened axis has no preflight from open_release.
+            if _rsid_support is None:
+                require_rsid_support_consistent(self.store_path, manifest.provenance)
             self._rsid_index, self._alias_index = _map_rsid_indexes(
                 self.store_path, self._n_variants
             )
@@ -629,6 +623,12 @@ class VariantAxis:
             rsids=self._rsid_resolution,
         )
 
+    def _require_rsid_reads_enabled(self) -> None:
+        if self._rsid_reads_disabled:
+            raise MissingRsidIndex(
+                f"{self.store_path}: rsid reads are disabled on this validation axis"
+            )
+
     def check_rsid_indexes(self) -> None:
         """Read the rsid index and the alias index of a 0.4.0 release through and refuse what
         spec §4.0 does not lay out (`RsidIntegerIndex.check`, `RsidAliasIndex.check`,
@@ -638,8 +638,7 @@ class VariantAxis:
         caller that wants the answer before trusting the release.
 
         Raises `TypeError` on a release before 0.4.0, which has no such indexes."""
-        if self._rsid_pending:
-            raise rsid_pending(self.store_path)
+        self._require_rsid_reads_enabled()
         if not isinstance(self._rsid_index, RsidIntegerIndex) or self._alias_index is None:
             raise TypeError("only a format 0.4.0 release has an integer rsid index to check")
         self._rsid_index.check()
@@ -652,10 +651,9 @@ class VariantAxis:
         one of the alias index and one of the rsid index for the current number. An rsid
         neither holds names no row and gives no diagnostic; an alias whose current rsid the
         rsid index lacks is a malformed release, not an absent rsid."""
-        if self._rsid_pending and identifiers:
-            raise rsid_pending(self.store_path)
         if not identifiers:
             return [], []
+        self._require_rsid_reads_enabled()
         assert isinstance(self._rsid_index, RsidIntegerIndex) and self._alias_index is not None
         release_id = self.identity.release_id
         rows: list[int] = []
@@ -856,8 +854,7 @@ class VariantAxis:
         """
         require_space(self.index_space, expect_space, "a variant index")
         vi = np.asarray(variant_index, dtype=np.int64).reshape(-1)
-        if self._rsid_pending:
-            raise rsid_pending(self.store_path)
+        self._require_rsid_reads_enabled()
         if not self.reads_table:
             assert self._rsid_index is not None, "a 0.3.0 or 0.4.0 axis is refused without one"
             return self._rsid_index.rsids(vi, self.n_variants, expect_space=self.index_space)

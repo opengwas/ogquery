@@ -380,9 +380,10 @@ def open_release(
     format_version this build cannot interpret (ADR 0038 §2).
 
     A Hybrid needs a Dense Component manifest. Mixing CPRA and ALID formats in a
-    Hybrid raises ``UnsupportedFormatVersion``. A 0.4.0 release declaring dbSNP
-    provenance with missing rsid files raises ``MissingRsidIndex``, and a declared
-    rsid path that is not a regular file raises ``MalformedRsidIndex``. Rsid paths
+    Hybrid raises ``UnsupportedFormatVersion``. A 0.4.0 root missing the dbSNP
+    declaration and indexes, or declaring dbSNP provenance with missing rsid files,
+    raises ``MissingRsidIndex``. A declared rsid path that is not a regular file
+    raises ``MalformedRsidIndex``. Rsid paths
     without that declaration, or a Dense Component carrying rsid paths or its own
     declaration, raise ``MalformedDbsnpProvenance``.
 
