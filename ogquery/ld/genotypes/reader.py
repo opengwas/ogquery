@@ -353,6 +353,30 @@ class GenotypeReader(ComponentWorkers):
             list(pool.map(read, bounds))
         return calls
 
+    def adjusted_dosages(self, rows: npt.NDArray[np.int64]) -> npt.NDArray[np.float64]:
+        """The standardised, PC-adjusted ALT dosages of `rows`, all on one chromosome, read on
+        that chromosome's sample mask: an n x m float64 matrix X, column j the row's dosages with
+        the store's covariates regressed out, signed as its r is and scaled so XᵀX / n is the r
+        the store computes for those rows, unrounded and with no pair masked (`pair_r` is that r
+        quantised and kept by the store's floors). For a completion panel's eigendecomposition
+        (opengwas/opengwasdb#535). Rows on more than one chromosome are refused."""
+        rows = self._variant_table.checked_rows(rows)
+        chrom, _ = self.loci_of(rows)
+        names = np.unique(chrom)
+        if len(names) != 1:
+            raise InputError(
+                f"{self.location}: adjusted dosages are read on one chromosome's sample mask, and "
+                f"these rows are on {names.tolist()}"
+            )
+        held = self.chromosome_samples(str(names[0]))
+        block = self._data(rows, held.chromosome)
+        lo, hi = held.basis_rows
+        basis = np.asarray(self._arrays["basis"][lo:hi], dtype=np.float64)
+        residual = block.calls - block.projection @ basis.T
+        scale = block.sign * np.sqrt(held.n) / block.norm
+        adjusted: npt.NDArray[np.float64] = (residual * scale[:, None]).T
+        return adjusted
+
     def pair_r(self, rows: npt.NDArray[np.int64]) -> npt.NDArray[np.float64]:
         rows = self._variant_table.checked_rows(rows)
         out = np.full((len(rows), len(rows)), np.nan)
