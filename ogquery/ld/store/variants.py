@@ -23,15 +23,18 @@ from __future__ import annotations
 import mmap
 import os
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import numpy as np
 import numpy.typing as npt
 import zarr
 
-from ogquery.alid import refuse_reference_first_indel, sorted_alid_locus
+from ogquery.alid import cpra_locus, refuse_reference_first_indel, sorted_alid_locus
+from ogquery.cpra import trim_alleles
+from ogquery.cpra_query import NotNormalCpra
+from ogquery.format import CpraNormalForm
 from ogquery.ld.format import InputError, Provenance
 from ogquery.ld.format.geometry import (
     chromosome_index,
@@ -41,13 +44,12 @@ from ogquery.ld.format.geometry import (
     position_rows,
     spans,
 )
+from ogquery.ld.format.identity import SORTED_FORM, KeyColumns, form_of_root, key_columns
 from ogquery.ld.store import layout
 from ogquery.ld.store.layout import chromosomes_listed, refused_if_lost
 from ogquery.ld.store.location import OpenedStore, elements_of, kept_array, runs_of
-from ogquery.ld.store.tables import Variants
+from ogquery.ld.store.tables import CpraVariants, VariantRows, Variants
 
-#: The variant table's columns (ld-store §2).
-_VARIANT_COLUMNS: Final = ("position", "alid", "a1", "a2", "a1_frequency")
 #: How long a list of ALIDs makes the index worth reading: a `_INDEX_SHARE`th of the Variant Set's
 #: entries or more (ogld#42). The whole index costs about what the exact scan's ALID string chunks
 #: do at about 4,000 of EUR's 8.59 M ALIDs, and below that a list's loci touch fewer chunks than the
@@ -188,6 +190,9 @@ class VariantTable:
     """
 
     _opened: OpenedStore
+    _form: CpraNormalForm
+    _keys: KeyColumns
+    _index_names: layout.IndexNames
     _ranges: dict[str, tuple[int, int]]
     _names: list[str]
     _stops: npt.NDArray[np.int64]
@@ -211,6 +216,11 @@ class VariantTable:
         (opengwas/ogld#94)."""
         self._opened = opened
         root = opened.root
+        # The store's identity, from its version: sorted, or CPRA from LD Store 0.3.0 and
+        # Genotype Store 0.2.0 (ld-store §2, §13). It names the columns read below.
+        self._form = form_of_root(root.attrs, opened.location)
+        self._keys = key_columns(self._form)
+        self._index_names = layout.index_names(self._form != SORTED_FORM)
         listed = chromosomes_listed(_group(root, "variants").attrs["chromosomes"])
         self._ranges = {name: (start, stop) for name, start, stop in listed}
         self._names = list(self._ranges)
@@ -218,14 +228,16 @@ class VariantTable:
         self._located = {}
         # A chromosome's first use is one load, however many threads make it (opengwas/ogld#71).
         self._loci_lock = threading.Lock()
-        self._columns = {name: kept_array(root, f"variants/{name}") for name in _VARIANT_COLUMNS}
+        k = self._keys
+        names = ("position", k.key, k.first, k.second, k.frequency)
+        self._columns = {name: kept_array(root, f"variants/{name}") for name in names}
         self._index_arrays = None
         self._alid_lock = threading.Lock()
         self._alid_checked = False
         self._alid_error = None
         self._alid_mmap = None
         self._has_alid_mmap = (
-            layout.local_path(root) is not None and layout.ALID_MMAP_ATTR in root.attrs
+            layout.local_path(root) is not None and self._index_names.mmap_attr in root.attrs
         )
         self._closed = False
 
@@ -248,6 +260,12 @@ class VariantTable:
     def provenance(self) -> Provenance:
         """The root group's `ld_store` attribute, as recorded (ld-store §7)."""
         return self._opened.provenance
+
+    @property
+    def cpra_normal_form(self) -> CpraNormalForm:
+        """The store's identity (`ogquery.ld.format.identity`): `SORTED_FORM` for a sorted
+        store, and a CPRA store's recorded `cpra_normal_form` (ld-store §2, §7)."""
+        return self._form
 
     @property
     def ranges(self) -> dict[str, tuple[int, int]]:
@@ -282,19 +300,23 @@ class VariantTable:
             return self._loaded_loci(chrom)
 
     def rows_of(self, alids: Sequence[str]) -> npt.NDArray[np.int64]:
-        """The Variant Set row of each ALID, in order; −1 where the ALID is Absent (ld-store §2).
+        """The Variant Set row of each key, in order; −1 where the key is Absent (ld-store §2).
 
-        A malformed ALID is Absent too: it names no variant in the store. A deletion's ALID
-        spelt reference first, as a GWAS Store of format 0.2.2 spells it (ADR 0079), is refused
-        instead, raising `opengwasdb.variants.sorted_spelling.ReferenceFirstIndel`: the store
-        spells indels sorted (#462), so it would hold that variant under the swapped ALID, and
-        Absent would read as "not in the panel". Only a miss is judged so, so a hit costs
-        nothing.
+        A key is the store's: an ALID in the sorted spelling for a sorted store (0.1.0, 0.2.0),
+        a CPRA for a CPRA store (0.3.0). A malformed key is Absent too: it names no variant in
+        the store. A miss a store of this form could never hold under that spelling is refused
+        instead (`_judge_miss`), so Absent never reads as "not in the panel": in a sorted store a
+        deletion's ALID spelt reference first, as a GWAS Store of format 0.2.2 to 0.3.x spells it
+        (ADR 0079), raises `ogquery.alid.ReferenceFirstIndel`, since the store holds it under the
+        swapped ALID; in a CPRA store a CPRA that is not normal by shape raises
+        `ogquery.cpra_query.NotNormalCpra`, naming the trimmed one. Only a miss is judged, so a
+        hit costs nothing.
 
-        The reverse is silent, and no reader can refuse it: an insertion's reference-first ALID
-        is also a sorted ALID, so at a site where the store holds only the deletion of the same
-        two alleles (a tandem repeat, `G>GGGGCC` against `GGGGCC>G`) it finds the deletion's row.
-        The store records no REF to tell them apart. This is recorded on #462.
+        In a sorted store the reverse is silent, and no reader can refuse it: an insertion's
+        reference-first ALID is also a sorted ALID, so at a site where the store holds only the
+        deletion of the same two alleles (a tandem repeat, `G>GGGGCC` against `GGGGCC>G`) it finds
+        the deletion's row. A CPRA store has no such case: an insertion and a deletion are two
+        CPRAs (opengwasdb#462).
 
         A long list is searched for in the store's ALID index (ADR 0096), which holds every ALID of
         the table that fits its 32-byte slot, sorted, so one search answers it without reading the
@@ -309,8 +331,26 @@ class VariantTable:
         """
         found = self._found_rows(alids)
         for missed in np.flatnonzero(found < 0):
-            refuse_reference_first_indel(alids[int(missed)], f"the Store at {self.location}")
+            self._judge_miss(alids[int(missed)])
         return found
+
+    def _judge_miss(self, key: str) -> None:
+        """Refuse a key a store of this form could never hold under that spelling, rather than
+        call it Absent. A sorted store refuses a reference-first indel ALID; a CPRA store refuses
+        a CPRA that is not normal by shape, naming the trimmed one (ADR 0108 §9, item 5), since
+        Absent would read as "not in the panel"."""
+        if self._form == SORTED_FORM:
+            refuse_reference_first_indel(key, f"the Store at {self.location}")
+            return
+        locus = cpra_locus(key)
+        if locus is None:
+            return
+        _, _, ref, alt = key.split(":")
+        position, trimmed_ref, trimmed_alt = trim_alleles(locus[1], ref, alt)
+        if (position, trimmed_ref, trimmed_alt) != (locus[1], ref, alt):
+            raise NotNormalCpra(
+                key, f"{locus[0]}:{position}:{trimmed_ref}:{trimmed_alt}"
+            )
 
     def _found_rows(self, alids: Sequence[str]) -> npt.NDArray[np.int64]:
         """`rows_of` before a miss is judged: −1 for every ALID the store does not hold."""
@@ -320,7 +360,7 @@ class VariantTable:
         mapped = self._mapped_rows(alids)
         if mapped is not None:
             return mapped
-        loci = _loci(alids, self._ranges)
+        loci = self._loci_of_keys(alids)
         if not loci:
             return found
         scanned = np.ones(len(alids), dtype=bool)
@@ -339,7 +379,7 @@ class VariantTable:
                 raise self._alid_refusal("reader has been released")
             if not self._alid_checked:
                 try:
-                    companion = layout.alid_companion(self._opened.root)
+                    companion = layout.alid_companion(self._opened.root, self._index_names)
                     self._alid_mmap = None if companion is None else _MappedAlids(companion)
                 except Exception as failed:
                     # Keep text, not a traceback retaining the half-built table/mappings.
@@ -352,7 +392,7 @@ class VariantTable:
     def _alid_refusal(self, reason: object) -> InputError:
         return InputError(
             f"{self.location}: ALID companion "
-            f"{self._opened.root.attrs.get(layout.ALID_MMAP_ATTR)!r}, "
+            f"{self._opened.root.attrs.get(self._index_names.mmap_attr)!r}, "
             f"{layout.ALID_MMAP_MANIFEST}: {reason}"
         )
 
@@ -389,7 +429,7 @@ class VariantTable:
         keys, fitting = layout.alid_keys([alids[i] for i in asked])
         if not len(keys) or not _index_pays(len(keys), self._entries()):
             return
-        if self._opened.root.get(layout.ALID_INDEX) is None:
+        if self._opened.root.get(self._index_names.index) is None:
             return
         hits = self._searched(keys)
         where = hits >= 0
@@ -403,7 +443,8 @@ class VariantTable:
         slot, which the store's provenance counts (ld-store §7). A store written before the index
         records no count; `_from_index` keeps that store on the exact-scan fallback (ADR 0098)."""
         counts = self._opened.provenance["counts"]
-        return int(self._opened.provenance["n_variants"]) - int(counts.get("alids_left_out", 0))
+        left_out = int(cast(dict[str, int], counts).get(self._index_names.left_out, 0))
+        return int(self._opened.provenance["n_variants"]) - left_out
 
     def _scanned(self, alids: Sequence[str], which: npt.NDArray[np.int64]) -> npt.NDArray[np.int64]:
         """The rows of the ALIDs at `which`, in that order: the exact scan of the variant table
@@ -413,7 +454,7 @@ class VariantTable:
         chosen = [alids[int(i)] for i in which]
         asked: list[int] = []
         candidates: list[npt.NDArray[np.int64]] = []
-        for chrom, (at, positions) in _loci(chosen, self._ranges).items():
+        for chrom, (at, positions) in self._loci_of_keys(chosen).items():
             c = self.loci(chrom)
             lo, hi = position_rows(c.position, positions, positions)
             asked.extend(owners(hi - lo, at).tolist())
@@ -421,7 +462,7 @@ class VariantTable:
         if not asked:
             return found
         rows = np.concatenate(candidates)
-        names = self._strings("alid", rows)
+        names = self._strings(self._keys.key, rows)
         query = np.array([chosen[i] for i in asked], dtype=np.str_)
         hit = names == query
         found[np.array(asked, dtype=np.int64)[hit]] = rows[hit]
@@ -477,8 +518,8 @@ class VariantTable:
         metadata, and nothing reads them until a search does."""
         if self._index_arrays is None:
             self._index_arrays = _AlidIndex(
-                kept_array(self._opened.root, layout.ALID_INDEX_ALID),
-                kept_array(self._opened.root, layout.ALID_INDEX_ROW),
+                kept_array(self._opened.root, self._index_names.key),
+                kept_array(self._opened.root, self._index_names.row),
             )
         return self._index_arrays
 
@@ -512,7 +553,7 @@ class VariantTable:
     def alids_of(self, rows: npt.NDArray[np.int64]) -> npt.NDArray[np.str_]:
         """The ALID of each of `rows`, in the order given (ld-store §2): the one string column a
         query names its rows by, read without the others (ogld#14)."""
-        return self._strings("alid", self.checked_rows(rows))
+        return self._strings(self._keys.key, self.checked_rows(rows))
 
     def loci_of(
         self, rows: npt.NDArray[np.int64]
@@ -531,11 +572,22 @@ class VariantTable:
         names = np.array(self._names, dtype=np.str_)
         return names[chromosome_index(self._stops, rows)], position
 
-    def variants(self, rows: npt.NDArray[np.int64]) -> Variants:
-        """The Variant Set's columns at `rows`, in the order given (ld-store §2)."""
+    def variants(self, rows: npt.NDArray[np.int64]) -> VariantRows:
+        """The Variant Set's columns at `rows`, in the order given (ld-store §2): `Variants` for
+        a sorted store, `CpraVariants` for a CPRA store."""
         rows = self.checked_rows(rows)
         chrom, position = self.loci_of(rows)
-        frequency = elements_of(self._columns["a1_frequency"], self._opened.cache, rows)
+        k = self._keys
+        frequency = elements_of(self._columns[k.frequency], self._opened.cache, rows)
+        if self._form != SORTED_FORM:
+            return CpraVariants(
+                chrom=chrom,
+                position=position,
+                cpra=self._strings(k.key, rows),
+                ref=self._strings(k.first, rows),
+                alt=self._strings(k.second, rows),
+                alt_frequency=frequency.astype(np.float64),
+            )
         return Variants(
             chrom=chrom,
             position=position,
@@ -557,6 +609,13 @@ class VariantTable:
                 f"{size} rows: an Absent ALID is not a row (ld-store §8)"
             )
         return rows
+
+    def _loci_of_keys(
+        self, keys: Sequence[str]
+    ) -> dict[str, tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]]:
+        """`_loci` with this store's key parser: a sorted ALID's or a CPRA's."""
+        parse = sorted_alid_locus if self._form == SORTED_FORM else cpra_locus
+        return _loci(keys, self._ranges, parse)
 
     def _loaded_loci(self, name: str) -> Loci:
         """`loci` with the lock held: the one load a chromosome's positions get."""
@@ -594,12 +653,15 @@ class VariantTable:
 
 
 def _loci(
-    alids: Sequence[str], ranges: dict[str, tuple[int, int]]
+    alids: Sequence[str],
+    ranges: dict[str, tuple[int, int]],
+    parse: Callable[[str], tuple[str, int] | None],
 ) -> dict[str, tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]]:
-    """Per chromosome of the store, which of `alids` name a locus on it, and its position."""
+    """Per chromosome of the store, which of `alids` name a locus on it, and its position, as
+    `parse` reads a key of the store's form."""
     by_chrom: dict[str, tuple[list[int], list[int]]] = {}
     for i, alid in enumerate(alids):
-        locus = sorted_alid_locus(alid)
+        locus = parse(alid)
         if locus is not None and locus[0] in ranges:
             which, at = by_chrom.setdefault(locus[0], ([], []))
             which.append(i)

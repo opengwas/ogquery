@@ -147,12 +147,25 @@ def _unrising_pairs(
                 yield before, after
 
 
-def write_alid_sidecar(store_path: str | Path, alids: Sequence[str]) -> None:
-    """Write the four sidecar files for `alids` (one per row, in row order) into `store_path`."""
+def write_alid_sidecar(
+    store_path: str | Path,
+    alids: Sequence[str],
+    *,
+    filenames: Sequence[str] = ALID_SIDECAR_FILENAMES,
+) -> None:
+    """Write the four sidecar files for `alids` (one per row, in row order) into `store_path`.
+
+    ``filenames`` names the four files: the ALID sidecar's by default, the CPRA sidecar's
+    (`ogquery.cpra_sidecar.CPRA_SIDECAR_FILENAMES`) for a 0.4.0 release, which is this
+    layout under other names."""
+    if len(filenames) != len(ALID_SIDECAR_FILENAMES):
+        raise ValueError(
+            f"the sidecar is {len(ALID_SIDECAR_FILENAMES)} files, not {len(filenames)}"
+        )
     encoded = encode_alids(alids)
     store = Path(store_path)
     arrays = (encoded.utf8, encoded.offsets, encoded.keys, encoded.order)
-    for name, array in zip(ALID_SIDECAR_FILENAMES, arrays, strict=True):
+    for name, array in zip(filenames, arrays, strict=True):
         np.save(store / name, array)
 
 
@@ -164,6 +177,11 @@ class AlidSidecar(SpaceBound):
     """
 
     FILENAMES: ClassVar[tuple[str, ...]] = ALID_SIDECAR_FILENAMES
+    #: What the sidecar is called in a refusal; the CPRA sidecar (`ogquery.cpra_sidecar`) is
+    #: this one's layout under other file names.
+    WHAT: ClassVar[str] = "ALID sidecar"
+    #: What a row's key is called in a refusal: the CPRA sidecar says CPRA (spec §21.5).
+    KEY: ClassVar[str] = "ALID"
 
     def __init__(
         self, utf8: np.ndarray, offsets: np.ndarray, keys: np.ndarray, order: np.ndarray
@@ -181,7 +199,7 @@ class AlidSidecar(SpaceBound):
         A directory holding some of them and not the others is refused: a half-written
         sidecar answers some lookups and not others, which reads as absence.
         """
-        arrays = open_sidecar_arrays(store_path, ALID_SIDECAR_FILENAMES, "ALID sidecar")
+        arrays = open_sidecar_arrays(store_path, cls.FILENAMES, cls.WHAT)
         return None if arrays is None else cls(*arrays)
 
     @property
@@ -220,7 +238,7 @@ class AlidSidecar(SpaceBound):
         yield from found
         if not found and self.n_rows != table_rows:
             yield (
-                f"the ALID sidecar names {self.n_rows} rows but variants.tsv.gz has "
+                f"the {self.WHAT} names {self.n_rows} rows but variants.tsv.gz has "
                 f"{table_rows}"
             )
 
@@ -266,19 +284,20 @@ def sidecar_problems(sidecar: AlidSidecar) -> Iterator[str]:
     Variant Table gives it is the validator's comparison (`variant_table.alid_sidecar`).
     """
     n_rows = sidecar.n_rows
+    utf8_name, offsets_name, _keys, _order = sidecar.FILENAMES
     fault = offsets_fault(
         sidecar.offsets,
         len(sidecar.utf8),
-        names=(ALID_OFFSETS_FILENAME, ALID_UTF8_FILENAME),
-        rising=("row", "every row has an ALID"),
+        names=(offsets_name, utf8_name),
+        rising=("row", f"every row has a {sidecar.KEY}"),
     )
     if fault:
         yield fault
         return
     if len(sidecar.keys) != n_rows or len(sidecar.order) != n_rows:
         yield (
-            f"variant_alid_keys.npy has {len(sidecar.keys)} keys and variant_alid_order.npy "
-            f"{len(sidecar.order)} rows, for {n_rows} ALIDs"
+            f"{sidecar.FILENAMES[2]} has {len(sidecar.keys)} keys and {sidecar.FILENAMES[3]} "
+            f"{len(sidecar.order)} rows, for {n_rows} {sidecar.KEY}s"
         )
         return
     yield from _order_problems(sidecar)
@@ -288,13 +307,13 @@ def _order_problems(sidecar: AlidSidecar) -> Iterator[str]:
     order = np.asarray(sidecar.order, dtype=np.int64)
     n_rows = sidecar.n_rows
     if order.size and (int(order.min()) < 0 or int(order.max()) >= n_rows):
-        yield f"variant_alid_order.npy names a row outside 0..{n_rows - 1}"
+        yield f"{sidecar.FILENAMES[3]} names a row outside 0..{n_rows - 1}"
         return
     unindexed = int(np.count_nonzero(np.bincount(order, minlength=n_rows) == 0))
     if unindexed:
         yield (
-            f"variant_alid_order.npy leaves {unindexed} row(s) out: an ALID the index lacks "
-            "answers its own lookup with nothing"
+            f"{sidecar.FILENAMES[3]} leaves {unindexed} row(s) out: a {sidecar.KEY} the index "
+            "lacks answers its own lookup with nothing"
         )
         return
     yield from _key_problems(sidecar, order)
@@ -319,8 +338,8 @@ def _wrong_keys(sidecar: AlidSidecar, order: np.ndarray) -> Iterator[str]:
             row = int(rows[wrong[0]])
             alid = sidecar.alid(row, expect_space=sidecar.index_space)
             yield (
-                f"variant_alid_keys.npy holds a key for row {row} that is not the start of "
-                f"its ALID {alid!r} ({wrong.size} such key(s) in rows "
+                f"{sidecar.FILENAMES[2]} holds a key for row {row} that is not the start of "
+                f"its {sidecar.KEY} {alid!r} ({wrong.size} such key(s) in rows "
                 f"{start}..{start + len(rows) - 1})"
             )
 
@@ -331,13 +350,13 @@ def _unordered_keys(sidecar: AlidSidecar) -> Iterator[str]:
     if len(keys) > 1:
         falling = np.flatnonzero(np.asarray(keys[1:]) < np.asarray(keys[:-1]))
         if falling.size:
-            yield f"variant_alid_keys.npy is not sorted at slot {int(falling[0]) + 1}"
+            yield f"{sidecar.FILENAMES[2]} is not sorted at slot {int(falling[0]) + 1}"
             return
     fault = next(_unrising_pairs(np.asarray(keys), sidecar.alid_bytes_at_slot), None)
     if fault is not None:
         before, after = fault
         word = "names more than one row" if before == after else "is out of order"
-        yield f"ALID {after.decode('utf-8', 'replace')!r} {word} in variant_alid_keys.npy"
+        yield f"{sidecar.KEY} {after.decode('utf-8', 'replace')!r} {word} in {sidecar.FILENAMES[2]}"
 
 
 def _keys_of(sidecar: AlidSidecar, rows: np.ndarray) -> np.ndarray:

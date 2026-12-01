@@ -24,8 +24,10 @@ from typing import cast
 import numpy as np
 import numpy.typing as npt
 
+from ogquery.format import CpraNormalForm
 from ogquery.identity import normalise_chromosome
 from ogquery.ld.format import InputError, Provenance
+from ogquery.ld.format.identity import FormHolder, require_ld_joinable
 from ogquery.ld.query import clumping, matrices
 from ogquery.ld.query import proxies as proxies_query
 from ogquery.ld.query.kind import GENOTYPE, open_kind
@@ -33,7 +35,7 @@ from ogquery.ld.query.reader import Reader
 from ogquery.ld.query.results import Clumps, LDMatrix, Proxies
 from ogquery.ld.store.location import OpenedStore
 from ogquery.ld.store.reader import StoreReader, opened_ld
-from ogquery.ld.store.tables import Variants
+from ogquery.ld.store.tables import VariantRows
 from ogquery.opening import is_http, require_genotype
 
 
@@ -60,6 +62,26 @@ class LDStore:
         self.close()
 
     @property
+    def cpra_normal_form(self) -> CpraNormalForm:
+        """The store's identity (ld-store §2, §7; `ogquery.ld.format.identity`): `SORTED_FORM`
+        for a sorted store, whose r is signed for A1, and a CPRA store's recorded form, whose r
+        is signed for ALT. `ogquery.ld.format.require_ld_joinable` compares it with a release's."""
+        return self._reader.cpra_normal_form
+
+    @property
+    def release_id(self) -> str:
+        """The name a join refusal gives this store: where it was opened from."""
+        return self._reader.release_id
+
+    def _joined(self, release: FormHolder | None) -> None:
+        """Refuse, before any key is looked up, a `release` whose keys this store's cannot be
+        compared with (`require_ld_joinable`, opengwasdb ADR 0108 §9): a 0.4.0 release needs a
+        CPRA store on its sequence, a 0.3 release a sorted one. A caller passing no release
+        looks up keys it vouches for itself."""
+        if release is not None:
+            require_ld_joinable(release, self)
+
+    @property
     def t_far(self) -> float:
         """The Far Threshold this store recorded, the one every answer uses (ld-store §3)."""
         return self._reader.provenance["t_far"]
@@ -74,8 +96,12 @@ class LDStore:
         """The distance up to which the store measured pairs (ld-store §7)."""
         return self._reader.provenance["far_bp"]
 
-    def matrix(self, alids: Sequence[str], *, fill: float | None = None) -> LDMatrix:
-        """The signed-r matrix of `alids`, in request order; NaN where unstored unless `fill`."""
+    def matrix(
+        self, alids: Sequence[str], *, fill: float | None = None, release: FormHolder | None = None
+    ) -> LDMatrix:
+        """The signed-r matrix of `alids`, in request order; NaN where unstored unless `fill`.
+        Given the `release` the keys come from, the join guard runs first (`_joined`)."""
+        self._joined(release)
         with self._reader.request():
             return matrices.matrix(self._reader, alids, fill=fill)
 
@@ -86,17 +112,36 @@ class LDStore:
         with self._reader.request():
             return matrices.region(self._reader, chrom, centre, radius, fill=fill)
 
-    def proxies(self, alids: Sequence[str], *, r2: float = 0.8, kb: float = 10_000) -> Proxies:
-        """Each ALID's proxies at r̂² ≥ r2 within kb × 1,000 bp, with signed r."""
+    def proxies(
+        self,
+        alids: Sequence[str],
+        *,
+        r2: float = 0.8,
+        kb: float = 10_000,
+        release: FormHolder | None = None,
+    ) -> Proxies:
+        """Each key's proxies at r̂² ≥ r2 within kb × 1,000 bp, with signed r. Given the
+        `release` the keys come from, the join guard runs first (`_joined`)."""
+        self._joined(release)
         with self._reader.request():
             return proxies_query.proxies(self._reader, alids, r2=r2, kb=kb)
 
-    def clump(self, alids: Sequence[str], score: npt.ArrayLike, *, r2: float, kb: float) -> Clumps:
-        """Clump `alids` by `score`: join at r̂² > r2, within kb × 1,000 bp, as plink2 does."""
+    def clump(
+        self,
+        alids: Sequence[str],
+        score: npt.ArrayLike,
+        *,
+        r2: float,
+        kb: float,
+        release: FormHolder | None = None,
+    ) -> Clumps:
+        """Clump `alids` by `score`: join at r̂² > r2, within kb × 1,000 bp, as plink2 does.
+        Given the `release` the keys come from, the join guard runs first (`_joined`)."""
+        self._joined(release)
         with self._reader.request():
             return clumping.clump(self._reader, alids, score, r2=r2, kb=kb)
 
-    def variants_in(self, chrom: str, start: int, stop: int) -> Variants:
+    def variants_in(self, chrom: str, start: int, stop: int) -> VariantRows:
         """The Variant Set's variants on `chrom` with start ≤ position ≤ stop, in genomic order.
 
         What a `region` would hold, read from the variant table alone, so a caller can see how

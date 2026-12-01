@@ -13,7 +13,7 @@ import numpy as np
 import zarr
 
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, require_space
-from ogquery.manifest import group_identity
+from ogquery.manifest import ReleaseScope, group_identity
 
 #: The attribute of a Hybrid Dense Component's `rho` group listing, by `analysis_index`
 #: ascending, its Overflow-only Analyses (#496). A standalone Dense release's carries none.
@@ -87,11 +87,18 @@ class DenseRhoReader:
     asked for -- are held in memory rather than re-read per query."""
 
     def __init__(
-        self, group: zarr.Group, n_analyses: int, *, identity: ReleaseIdentity | None = None
+        self,
+        group: zarr.Group,
+        n_analyses: int,
+        *,
+        identity: ReleaseIdentity | None = None,
+        _scope: ReleaseScope | None = None,
     ):
         #: The release this matrix belongs to: its indices are scoped to it (`ogquery.guard`).
         #: Learned from the release's manifest; `identity=` only where none is reachable.
-        self.index_space = IndexSpace(group_identity(group, explicit=identity), ANALYSIS)
+        self.index_space = IndexSpace(
+            group_identity(group, explicit=identity, _scope=_scope), ANALYSIS
+        )
         self.group = group
         self.n_analyses = n_analyses
         self._packed_rho, self._packed_n_null = packed_rho(group)

@@ -61,6 +61,7 @@ CONDITIONAL: dict[str, str] = {
     "ogquery.alid_index.FixedWidthAlidIndex.alids": _BOUND,
     "ogquery.panel_axis.PanelAlidIndex.alids": _BOUND,
     "ogquery.rsid_index.RsidIndex.rsids": _BOUND,
+    "ogquery.rsid_integer_index.RsidIntegerIndex.rsids": _BOUND,
     "ogquery.position_sidecar.PositionSidecar.chromosomes_of": _BOUND,
     "ogquery.position_sidecar.PositionSidecar.placements": _BOUND,
     "ogquery.position_sidecar.PositionSidecar.misplaced": _BOUND,
@@ -87,6 +88,11 @@ _SELECTOR = (
 _OWN = "positions within this record itself, not a release's index"
 _GENOMIC = "a genomic position on a chromosome, which a splice does not renumber"
 _SLOT = "a slot of the sidecar's sorted keys, which only its own search returns"
+_REFERENCE = (
+    "a coordinate in the reference sequence itself (the byte genome, opengwas/ogquery#14), "
+    "on a chromosome: no Store Release's index, which a splice does not renumber, and "
+    "bounded by its contig (`PositionOutsideContig`)"
+)
 
 #: Each method that takes an index-bearing value and no space, and why that is safe.
 EXEMPT: dict[str, str] = {
@@ -101,6 +107,7 @@ EXEMPT: dict[str, str] = {
     "ogquery.associations.record.Inspection.of": _SELECTOR,
     "ogquery.associations.record.Associations.take": _OWN,
     "ogquery.associations.record.Inspection.take": _OWN,
+    "ogquery.cpra.CpraSnvs.result": _OWN,
     "ogquery.csr.RaggedCSRReader.analysis_index_at": _POSITIONS,
     "ogquery.csr.RaggedCSRReader.eaf_at": _POSITIONS,
     "ogquery.csr.RaggedCSRReader.eaf_at_read": _POSITIONS,
@@ -145,6 +152,8 @@ EXEMPT: dict[str, str] = {
     "ogquery.facade.RaggedStoreQuery.range_phewas": _GENOMIC,
     "ogquery.facade.StoreQuery.range_phewas": _GENOMIC,
     "ogquery.facade._StoreQueryBase.variants_in_range": _GENOMIC,
+    "ogquery.genome.ByteGenome.bases": _REFERENCE,
+    "ogquery.genome.ByteGenome.fetch": _REFERENCE,
     "ogquery.panel_axis.PanelVariantAxis.range": _GENOMIC,
     "ogquery.panel_axis.PanelVariantAxis.range_indices": _GENOMIC,
     "ogquery.panel_axis.PanelVariantAxis.tabix_range": _GENOMIC,

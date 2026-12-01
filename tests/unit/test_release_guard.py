@@ -29,6 +29,7 @@ from ogquery import digests
 from ogquery.alid_index import FixedWidthAlidIndex
 from ogquery.associations import Associations, SubsetReader
 from ogquery.associations.cells import Cells
+from ogquery.format import cpra_normal_form
 from ogquery.guard import (
     ANALYSIS,
     PANEL,
@@ -40,6 +41,7 @@ from ogquery.guard import (
 )
 from ogquery.indexed import open_indexed_subset
 from ogquery.manifest import StoreManifest
+from ogquery.release import StoreRelease
 
 RELEASES = Path(__file__).parents[1] / "contract" / "releases"
 DENSE = ReleaseIdentity("s", "comp")
@@ -80,6 +82,93 @@ def test_a_result_carries_the_spaces_of_its_indices_outside_its_mapping() -> Non
         assert replace(found, z=found.z).variant_space == found.variant_space
     with query("ragged_completed") as q:
         assert q.analysis("a").variant_space == IndexSpace(RAGGED, VARIANT)
+
+
+@pytest.mark.parametrize("directory_exists", [False, True])
+def test_a_direct_store_release_exposes_metadata_without_a_manifest(
+    tmp_path: Path, directory_exists: bool
+) -> None:
+    path = tmp_path / "release"
+    if directory_exists:
+        path.mkdir()
+    supplied = StoreManifest.load(RELEASES / "dense_completed")
+
+    release = StoreRelease(path, supplied)
+
+    assert release.manifest is supplied
+    assert release.release_id == supplied.release_id
+    assert release.cpra_normal_form == cpra_normal_form(supplied)
+    assert release.manifest_path == path / "manifest.json"
+    assert release.data_path == path / "data.zarr"
+    assert release.analyses_path == path / "analyses.tsv"
+    assert release.shared_root is None
+
+
+def test_a_direct_store_release_requires_disk_scope_and_can_retry(tmp_path: Path) -> None:
+    source = RELEASES / "dense_completed"
+    path = tmp_path / "release"
+    shutil.copytree(source, path, ignore=shutil.ignore_patterns("manifest.json"))
+    manifest = StoreManifest.load(source)
+    supplied = replace(manifest, store_id="fabricated-store", release_id="fabricated-release")
+    release = StoreRelease(path, supplied)
+
+    for read in (lambda: release.variant_axis(aliases=False), release.query, release.top_hit_tiers):
+        with pytest.raises(ReleaseIdUnknown, match="manifest.json"):
+            read()
+
+    shutil.copyfile(source / "manifest.json", release.manifest_path)
+    with release.query() as q:
+        found = q.analysis("a")
+        assert found.variant_space == IndexSpace(manifest.identity, VARIANT)
+        assert found.analysis_space == IndexSpace(manifest.identity, ANALYSIS)
+    assert release.manifest is supplied
+
+
+@pytest.mark.parametrize("component_first", [False, True], ids=["together", "component-first"])
+def test_a_direct_dense_component_discovers_its_late_hybrid_manifest(
+    tmp_path: Path, component_first: bool
+) -> None:
+    source = RELEASES / "hybrid_completed"
+    root = tmp_path / "hybrid"
+    path = root / "dense"
+    supplied = replace(StoreManifest.load(source / "dense"), release_id="deliberately-stale")
+    release = StoreRelease(path, supplied)
+    assert release.shared_root is None
+    assert release.analyses_path == path / "analyses.tsv"
+
+    if component_first:
+        path.mkdir(parents=True)
+        shutil.copyfile(source / "dense" / "manifest.json", release.manifest_path)
+        assert release.analyses_path == path / "analyses.tsv"
+        assert release.shared_root is None
+
+    shutil.copytree(source, root, dirs_exist_ok=True)
+
+    assert release.shared_root == root
+    assert release.analyses_path == root / "analyses.tsv"
+    with release.query() as q:
+        found = q.analysis("trait_a")
+        assert found.variant_space == IndexSpace(HYBRID, PANEL)
+        assert found.analysis_space == IndexSpace(HYBRID, ANALYSIS)
+
+
+@pytest.mark.parametrize("field", ["store_id", "release_id"])
+@pytest.mark.parametrize(
+    ("name", "analysis_id"), [("dense_completed", "a"), ("hybrid_completed", "trait_a")]
+)
+def test_a_direct_store_release_query_uses_the_identity_on_disk(
+    name: str, analysis_id: str, field: str
+) -> None:
+    path = RELEASES / name
+    manifest = StoreManifest.load(path)
+    supplied = replace(manifest, **{field: "deliberately-stale"})
+    release = StoreRelease(path, supplied)
+    assert release.manifest is supplied
+
+    with release.query() as q:
+        found = q.analysis(analysis_id)
+        assert found.variant_space == IndexSpace(manifest.identity, VARIANT)
+        assert found.analysis_space == IndexSpace(manifest.identity, ANALYSIS)
 
 
 def test_a_hybrids_answers_are_in_the_shared_space_on_both_sides_of_the_join() -> None:
@@ -260,6 +349,10 @@ def entry_points() -> dict[str, tuple[Any, Callable[[Any], Any]]]:
         "RsidIndex.rsids": (
             axis.index_space,
             lambda e: axis.rsid_index.rsids(rows, axis.n_variants, expect_space=e),
+        ),
+        "RsidIntegerIndex.rsids": (
+            axis.index_space,
+            lambda e: _integer_rsid_index(axis).rsids(rows, axis.n_variants, expect_space=e),
         ),
         "PositionSidecar.chromosomes_of": (
             axis.index_space,
@@ -615,3 +708,16 @@ def test_a_restored_reference_asks_the_same_questions() -> None:
         digests.release_digests(path, reference=reference),
         digests.release_digests(path, reference=again),
     )
+
+
+def _integer_rsid_index(axis):
+    """A 0.4.0 rsid index over `axis`'s rows (one rs number per row), bound to its space."""
+    import numpy as np
+
+    from ogquery.rsid_integer_index import RsidIntegerIndex
+
+    n = axis.n_variants
+    index = RsidIntegerIndex(
+        np.arange(1, n + 1, dtype="<u4"), np.arange(n, dtype="<i4"), n
+    )
+    return index.bind(axis.index_space)

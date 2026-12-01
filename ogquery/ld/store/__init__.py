@@ -7,7 +7,7 @@ reader's variant half — the Variant Set's rows and the ALID lookup — which a
 """
 
 from ogquery.ld.store.reader import StoreReader
-from ogquery.ld.store.tables import Variants
+from ogquery.ld.store.tables import CpraVariants, VariantRows, Variants
 from ogquery.ld.store.variants import VariantTable
 
-__all__ = ["StoreReader", "VariantTable", "Variants"]
+__all__ = ["CpraVariants", "StoreReader", "VariantRows", "VariantTable", "Variants"]

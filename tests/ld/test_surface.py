@@ -35,7 +35,8 @@ SURFACE: dict[str, tuple[Callable[..., Any], str]] = {
     ),
     "ogquery.ld.LDStore.matrix": (
         ogquery.ld.LDStore.matrix,
-        "(self, alids: 'Sequence[str]', *, fill: 'float | None' = None) -> 'LDMatrix'",
+        "(self, alids: 'Sequence[str]', *, fill: 'float | None' = None, "
+        "release: 'FormHolder | None' = None) -> 'LDMatrix'",
     ),
     "ogquery.ld.LDStore.region": (
         ogquery.ld.LDStore.region,
@@ -44,16 +45,17 @@ SURFACE: dict[str, tuple[Callable[..., Any], str]] = {
     ),
     "ogquery.ld.LDStore.proxies": (
         ogquery.ld.LDStore.proxies,
-        "(self, alids: 'Sequence[str]', *, r2: 'float' = 0.8, kb: 'float' = 10000) -> 'Proxies'",
+        "(self, alids: 'Sequence[str]', *, r2: 'float' = 0.8, kb: 'float' = 10000, "
+        "release: 'FormHolder | None' = None) -> 'Proxies'",
     ),
     "ogquery.ld.LDStore.clump": (
         ogquery.ld.LDStore.clump,
-        "(self, alids: 'Sequence[str]', score: 'npt.ArrayLike', *, r2: 'float', kb: 'float')"
-        " -> 'Clumps'",
+        "(self, alids: 'Sequence[str]', score: 'npt.ArrayLike', *, r2: 'float', kb: 'float', "
+        "release: 'FormHolder | None' = None) -> 'Clumps'",
     ),
     "ogquery.ld.LDMatrix": (
         ogquery.ld.LDMatrix,
-        "(r: 'npt.NDArray[np.float64]', variants: 'Variants', absent: 'tuple[str, ...]', "
+        "(r: 'npt.NDArray[np.float64]', variants: 'VariantRows', absent: 'tuple[str, ...]', "
         "t_far: 'float', near_bp: 'int', far_bp: 'int', fill: 'float | None') -> None",
     ),
     "ogquery.ld.LDMatrix.kinds": (
@@ -95,7 +97,7 @@ SURFACE: dict[str, tuple[Callable[..., Any], str]] = {
     ),
     "ogquery.ld.LDStore.variants_in": (
         ogquery.ld.LDStore.variants_in,
-        "(self, chrom: 'str', start: 'int', stop: 'int') -> 'Variants'",
+        "(self, chrom: 'str', start: 'int', stop: 'int') -> 'VariantRows'",
     ),
     "ogquery.ld.LDStore.count_in": (
         ogquery.ld.LDStore.count_in,

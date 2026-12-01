@@ -17,7 +17,7 @@ import numpy as np
 import zarr
 
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, require_space
-from ogquery.manifest import group_identity
+from ogquery.manifest import ReleaseScope, group_identity
 
 #: The group a Store's data.zarr holds the Top-Hit Index in.
 TOP_HIT_GROUP = "top_hits"
@@ -470,9 +470,14 @@ class TopHitTiers:
     """
 
     def __init__(
-        self, root: zarr.Group, *, identity: ReleaseIdentity | None = None, clumps: Any = None
+        self,
+        root: zarr.Group,
+        *,
+        identity: ReleaseIdentity | None = None,
+        clumps: Any = None,
+        _scope: ReleaseScope | None = None,
     ):
-        self.identity = group_identity(root, explicit=identity)
+        self.identity = group_identity(root, explicit=identity, _scope=_scope)
         self._root = root
         self._tiers: dict[str, TopHitTier | None] = {}
         # The release's manifest's `clumps` entry (spec §2), None where it has none: which

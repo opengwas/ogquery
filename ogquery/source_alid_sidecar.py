@@ -158,14 +158,26 @@ def _encoded(row: int, value: str | None) -> bytes:
 
 
 def write_source_alid_sidecar(
-    store_path: str | Path, values: Sequence[str | None], alids: Sequence[str]
+    store_path: str | Path,
+    values: Sequence[str | None],
+    alids: Sequence[str],
+    *,
+    filenames: Sequence[str] = SOURCE_ALID_SIDECAR_FILENAMES,
 ) -> None:
     """Write the three sidecar files for `values` (one per row, in row order, beside
-    each row's ALID in `alids`) into `store_path`."""
+    each row's ALID in `alids`) into `store_path`.
+
+    ``filenames`` names the three files: the `source_alid` sidecar's by default, the
+    `source_cpra` sidecar's (`ogquery.cpra_sidecar.SOURCE_CPRA_SIDECAR_FILENAMES`) for a
+    0.4.0 release, which is this layout under other names."""
+    if len(filenames) != len(SOURCE_ALID_SIDECAR_FILENAMES):
+        raise ValueError(
+            f"the sidecar is {len(SOURCE_ALID_SIDECAR_FILENAMES)} files, not {len(filenames)}"
+        )
     encoded = encode_source_alids(values, alids)
     store = Path(store_path)
     arrays = (encoded.state, encoded.utf8, encoded.offsets)
-    for name, array in zip(SOURCE_ALID_SIDECAR_FILENAMES, arrays, strict=True):
+    for name, array in zip(filenames, arrays, strict=True):
         np.save(store / name, array)
 
 
@@ -174,6 +186,11 @@ class SourceAlidSidecar(SpaceBound):
     lifted row's `source_alid`."""
 
     FILENAMES: ClassVar[tuple[str, ...]] = SOURCE_ALID_SIDECAR_FILENAMES
+    #: What the sidecar is called in a refusal; the `source_cpra` sidecar
+    #: (`ogquery.cpra_sidecar`) is this one's layout under other file names.
+    WHAT: ClassVar[str] = _WHAT
+    #: What a row's source is called in a refusal (`source_cpra` from 0.4.0, spec §21.5).
+    SOURCE: ClassVar[str] = "source_alid"
 
     def __init__(self, state: np.ndarray, utf8: np.ndarray, offsets: np.ndarray) -> None:
         """Refuses offsets that cannot slice the bytes (`MalformedSourceAlidSidecar`):
@@ -183,9 +200,9 @@ class SourceAlidSidecar(SpaceBound):
         self.state = state
         self.utf8 = utf8
         self.offsets = offsets
-        fault = _slicing_fault(state, utf8, offsets)
+        fault = _slicing_fault(state, utf8, offsets, self.FILENAMES)
         if fault:
-            raise MalformedSourceAlidSidecar(f"the {_WHAT} cannot be read: {fault}")
+            raise MalformedSourceAlidSidecar(f"the {self.WHAT} cannot be read: {fault}")
         self._text = memoryview(np.asarray(utf8))
         #: The `OTHER` rows, gathered once (`_other_rows`), and whether `lifted_rows`
         #: has checked that the state and offsets agree on them.
@@ -196,14 +213,14 @@ class SourceAlidSidecar(SpaceBound):
     def open(cls, store_path: str | Path) -> SourceAlidSidecar | None:
         """The sidecar in `store_path`; None when it holds none of its files. A directory
         holding some and not the others is refused (`npy_sidecar.holds_sidecar`)."""
-        arrays = open_sidecar_arrays(store_path, SOURCE_ALID_SIDECAR_FILENAMES, _WHAT)
+        arrays = open_sidecar_arrays(store_path, cls.FILENAMES, cls.WHAT)
         return None if arrays is None else cls(*arrays)
 
-    @staticmethod
-    def held_in(store_path: str | Path) -> bool:
+    @classmethod
+    def held_in(cls, store_path: str | Path) -> bool:
         """Whether `store_path` holds the sidecar's files, without reading them; a
         partial set is refused."""
-        return holds_sidecar(store_path, SOURCE_ALID_SIDECAR_FILENAMES, _WHAT)
+        return holds_sidecar(store_path, cls.FILENAMES, cls.WHAT)
 
     @property
     def n_rows(self) -> int:
@@ -214,9 +231,11 @@ class SourceAlidSidecar(SpaceBound):
         from the state; refused unless the offsets number them plus one, or if a state
         is outside 0-2."""
         if not self._checked:
-            fault = _state_fault(self.state) or _count_fault(self._other_rows(), self.offsets)
+            fault = _state_fault(self.state, self.FILENAMES) or _count_fault(
+                self._other_rows(), self.offsets, self.FILENAMES
+            )
             if fault:
-                raise MalformedSourceAlidSidecar(f"the {_WHAT} cannot be read: {fault}")
+                raise MalformedSourceAlidSidecar(f"the {self.WHAT} cannot be read: {fault}")
             self._checked = True
         return self._other_rows()
 
@@ -241,7 +260,7 @@ class SourceAlidSidecar(SpaceBound):
         rows = np.asarray(rows, dtype=np.int64).reshape(-1)
         if rows.size and (int(rows.min()) < 0 or int(rows.max()) >= self.n_rows):
             outside = int(rows[(rows < 0) | (rows >= self.n_rows)][0])
-            raise IndexError(f"row {outside} is outside the {_WHAT}'s {self.n_rows} rows")
+            raise IndexError(f"row {outside} is outside the {self.WHAT}'s {self.n_rows} rows")
         lifted = self.lifted_rows()
         state = np.asarray(self.state[rows])
         out = np.full(rows.size, None, dtype=object)
@@ -360,20 +379,20 @@ class SourceAlidSidecar(SpaceBound):
         `differing`'s.
         """
         fault = (
-            _state_fault(self.state)
-            or _count_fault(self._other_rows(), self.offsets)
+            _state_fault(self.state, self.FILENAMES)
+            or _count_fault(self._other_rows(), self.offsets, self.FILENAMES)
             or offsets_fault(
                 self.offsets,
                 len(self.utf8),
-                names=(SOURCE_ALID_OFFSETS_FILENAME, SOURCE_ALID_UTF8_FILENAME),
-                rising=("lifted row", "each holds a source_alid"),
+                names=(self.FILENAMES[2], self.FILENAMES[1]),
+                rising=("lifted row", f"each holds a {self.SOURCE}"),
             )
         )
         if fault:
             yield fault
             return
         if self.n_rows != table_rows:
-            yield f"the {_WHAT} holds {self.n_rows} rows but variants.tsv.gz has {table_rows}"
+            yield f"the {self.WHAT} holds {self.n_rows} rows but variants.tsv.gz has {table_rows}"
 
 
 def _ranks_holding(
@@ -395,45 +414,49 @@ def _ranks_holding(
             yield int(ranks[k]), value
 
 
-def _slicing_fault(state: np.ndarray, utf8: np.ndarray, offsets: np.ndarray) -> str:
+def _slicing_fault(
+    state: np.ndarray, utf8: np.ndarray, offsets: np.ndarray, names: Sequence[str]
+) -> str:
     """Why `offsets` cannot slice `utf8` at all, or ``""``: the dtypes, and offsets that
     do not start at 0 and end at the byte array's end (`offsets_fault`, without the read
     of every offset that whether they rise needs)."""
-    return _dtype_fault(state, utf8, offsets) or offsets_fault(
+    return _dtype_fault(state, utf8, offsets, names) or offsets_fault(
         offsets,
         len(utf8),
-        names=(SOURCE_ALID_OFFSETS_FILENAME, SOURCE_ALID_UTF8_FILENAME),
+        names=(names[2], names[1]),
         rising=None,
     )
 
 
-def _dtype_fault(state: np.ndarray, utf8: np.ndarray, offsets: np.ndarray) -> str:
+def _dtype_fault(
+    state: np.ndarray, utf8: np.ndarray, offsets: np.ndarray, names: Sequence[str]
+) -> str:
     """The first array not 1-d of the dtype the layout gives it, or ``""``."""
     return dtype_fault(
         (
-            (SOURCE_ALID_STATE_FILENAME, state, STATE_DTYPE),
-            (SOURCE_ALID_UTF8_FILENAME, utf8, UTF8_DTYPE),
-            (SOURCE_ALID_OFFSETS_FILENAME, offsets, OFFSET_DTYPE),
+            (names[0], state, STATE_DTYPE),
+            (names[1], utf8, UTF8_DTYPE),
+            (names[2], offsets, OFFSET_DTYPE),
         )
     )
 
 
-def _state_fault(state: np.ndarray) -> str:
+def _state_fault(state: np.ndarray, names: Sequence[str]) -> str:
     """The first row whose state is not 0, 1 or 2, or ``""``: one byte a row, read whole."""
     values = np.asarray(state)
     bad = np.flatnonzero(values > OTHER)
     if bad.size:
         row = int(bad[0])
-        return f"{SOURCE_ALID_STATE_FILENAME} holds state {int(values[row])} at row {row}"
+        return f"{names[0]} holds state {int(values[row])} at row {row}"
     return ""
 
 
-def _count_fault(others: np.ndarray, offsets: np.ndarray) -> str:
+def _count_fault(others: np.ndarray, offsets: np.ndarray, names: Sequence[str]) -> str:
     """Why the offsets do not number the `OTHER` rows, `others`, plus one, or ``""``."""
     n_other = len(others)
     if len(offsets) != n_other + 1:
         return (
-            f"{SOURCE_ALID_OFFSETS_FILENAME} has {len(offsets)} offsets for {n_other} lifted "
+            f"{names[2]} has {len(offsets)} offsets for {n_other} lifted "
             "row(s); it holds one more than they"
         )
     return ""

@@ -112,9 +112,9 @@ class RsidIndex(SpaceBound):
         truncated into a false match) or does not."""
         if not len(self.names) or not is_indexable_rsid(rsid):
             return np.empty(0, dtype="int32")
-        query = np.array(rsid, dtype=RSID_DTYPE)
-        lo = int(np.searchsorted(self.names, query, side="left"))
-        hi = int(np.searchsorted(self.names, query, side="right"))
+        key = np.array(rsid, dtype=RSID_DTYPE)
+        lo = int(np.searchsorted(self.names, key, side="left"))
+        hi = int(np.searchsorted(self.names, key, side="right"))
         return np.asarray(self.rows[lo:hi], dtype="int32")
 
     def rsids(
@@ -137,8 +137,12 @@ class RsidIndex(SpaceBound):
         named = np.flatnonzero(slots >= 0)
         if named.size:
             names = np.asarray(self.names[slots[named]])
-            out[named] = [bytes(name).decode("utf-8") for name in names]
+            out[named] = self._spell(names)
         return out
+
+    def _spell(self, names: np.ndarray) -> list[str]:
+        """Each of `names`, entries of the index's name array, as the rsID text it is."""
+        return [bytes(name).decode("utf-8") for name in names]
 
     def _slots(self, rows: np.ndarray, n_rows: int) -> np.ndarray:
         """Each row's entry in the index, -1 for a row it does not name: scanned while
