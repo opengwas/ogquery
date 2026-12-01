@@ -153,9 +153,9 @@ def test_clump_computes_only_hit_rows(
     computed: list[int] = []
     original = GenotypeReader._data
 
-    def counted(self: GenotypeReader, rows: Any) -> Any:
+    def counted(self: GenotypeReader, rows: Any, chrom: str) -> Any:
         computed.extend(rows.tolist())
-        return original(self, rows)
+        return original(self, rows, chrom)
 
     monkeypatch.setattr(GenotypeReader, "_data", counted)
     scores = np.arange(len(names), dtype=float)
