@@ -493,6 +493,11 @@ class StoreReader(ComponentWorkers):
         self._scatter_far(c, _Placed(local, np.arange(len(local), dtype=np.int64), out))
         return out
 
+    def t_far_of(self, chrom: str) -> float:
+        """The Far Threshold of `chrom`'s pairs: an LD Store has one sample axis, so its own
+        t_far, for every chromosome (ogquery's `Reader.t_far_of`)."""
+        return float(self.provenance["t_far"])
+
     # ------------------------------------------------------------ partner rows
     def require_partner_rows(self) -> float:
         """The Partner Threshold this store recorded (ld-store §7; partner-rows §3).

@@ -10,7 +10,7 @@ kind's own name, `ogquery.ld.query.kind.KEY`, not a second spelling of it.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,8 +33,11 @@ __all__ = [
     "check_input",
     "chromosome_samples",
     "mapped_arrays",
+    "mask_selection_problem",
     "open_filesets",
+    "psam_iids",
     "samples_sha256",
+    "selected_iids",
 ]
 
 #: The sidecar format a build writes: 0.3.0 holds every chromosome on one sample axis, each read
@@ -164,19 +167,57 @@ def chromosome_samples(record: Mapping[str, Any]) -> dict[str, ChromosomeSamples
     return out
 
 
-def samples_sha256(iids: list[str]) -> str:
-    """`panel.samples_sha256`'s hash of a set of IIDs: SHA-256 of them sorted, one per line."""
+def samples_sha256(iids: Sequence[str]) -> str:
+    """The SHA-256 `panel.samples_sha256` records of a set of IIDs: of them sorted, one per line
+    (ld-store §7). The one owner: opengwasdb's `Samples.sha256` and a mask's record call it."""
     return hashlib.sha256(("\n".join(sorted(iids)) + "\n").encode()).hexdigest()
 
 
-def psam_iids(psam: Path) -> list[str]:
-    """A psam's IIDs, in its order: its `IID` column, under a `#IID` or `#FID IID` header."""
-    lines = [line for line in psam.read_text(encoding="utf-8").splitlines() if line.strip()]
-    header = [lines[0].split()[0].lstrip("#"), *lines[0].split()[1:]] if lines else []
-    if "IID" not in header:
-        raise InputError(f"{psam}: no IID column in its header")
-    column = header.index("IID")
-    return [line.split()[column] for line in lines[1:]]
+def psam_iids(psam: Path, *, panel: str | None = None) -> list[str]:
+    """A psam's IIDs, in its order: its `IID` column, under a `#IID` or `#FID IID` header. A
+    psam that is missing, empty, or has no IID column is an `InputError` naming it (and the
+    `panel`, when given). The one owner: opengwasdb's build reads its psams through it."""
+    where = f"panel {panel}: " if panel else ""
+    if not psam.is_file():
+        raise InputError(f"{where}{psam} does not exist")
+    lines = psam.read_text().splitlines()
+    if not lines or not lines[0].strip():
+        raise InputError(f"{where}{psam.name} is empty, or its first line is blank")
+    header = lines[0].split()
+    names = [header[0].lstrip("#"), *header[1:]]
+    if "IID" not in names:
+        raise InputError(f"{where}{psam.name} has no IID column in its header")
+    column = names.index("IID")
+    return [line.split()[column] for line in lines[1:] if line.strip()]
+
+
+def selected_iids(
+    psam: Path, subset: Sequence[int], order: Sequence[int] | None
+) -> list[str]:
+    """The IIDs a fileset is read for, in the order its columns are read: its psam's at `subset`
+    (ascending, as pgenlib selects them), then permuted by `order` when it has one."""
+    iids = psam_iids(psam)
+    read = [iids[int(at)] for at in subset]
+    return read if order is None else [read[int(at)] for at in order]
+
+
+def mask_selection_problem(
+    selected: Sequence[str], axis: Sequence[str], positions: Sequence[int]
+) -> str | None:
+    """Why a fileset whose columns read `selected` is not read for its sample mask, or None: its
+    columns must be the axis's IIDs at the mask's `positions`, in that order (#538). The axis is
+    the selection of a fileset of the whole axis."""
+    expected = [axis[int(at)] for at in positions]
+    if len(selected) != len(expected):
+        return f"reads {len(selected)} samples, and its mask holds {len(expected)}"
+    if list(selected) != expected:
+        wrong = next(i for i, (a, b) in enumerate(zip(selected, expected, strict=True)) if a != b)
+        return (
+            f"reads {selected[wrong]} as its column {wrong}, where the axis holds "
+            f"{expected[wrong]} at its mask's position {int(positions[wrong])}: it is read for "
+            "samples that are not the axis's samples at its mask's positions"
+        )
+    return None
 
 
 def mapped_arrays(root: Path, metadata: dict[str, Any]) -> dict[str, npt.NDArray[Any]]:

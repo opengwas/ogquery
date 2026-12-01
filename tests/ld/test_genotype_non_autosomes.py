@@ -148,30 +148,49 @@ def write_store(
     return store
 
 
-def _column(group: zarr.Group, name: str, data: npt.ArrayLike, dtype: str) -> None:
-    group.create_array(name, data=np.asarray(data, dtype=dtype), chunks=(len(DOSAGES),),
-                       fill_value=np.nan if dtype == "float32" else 0,
-                       compressors=ZstdCodec(level=3))
-
-
 def _write_variants(store: Path, chrom: str, positions: tuple[int, ...], identities: Any) -> None:
+    write_variant_table(
+        store,
+        [(chrom, len(positions))],
+        list(positions),
+        {name: [getattr(i, name) for i in identities] for name in ("alid", "a1", "a2")},
+        ("a1_frequency", [0.5, 0.375, 0.5]),
+    )
+
+
+def write_variant_table(
+    store: Path,
+    chromosomes: list[tuple[str, int]],
+    positions: list[int],
+    strings: dict[str, list[str]],
+    frequency: tuple[str, list[float]],
+) -> None:
+    """`store`'s variant table: `chromosomes` as (name, rows) in order, `positions`, the string
+    columns `strings` -- the key first (`alid` or `cpra`), then its two alleles -- and the
+    frequency column, with the key's index (`alid_index` or `cpra_index`)."""
     root = zarr.open_group(LocalStore(str(store)), mode="r+")
     group = root.create_group("variants")
-    group.attrs["chromosomes"] = [{"name": chrom, "row_start": 0, "row_stop": len(positions)}]
-    _column(group, "position", positions, "int64")
-    _column(group, "a1_frequency", [0.5, 0.375, 0.5], "float32")
-    for name in ("alid", "a1", "a2"):
-        group.create_array(
-            name, data=np.array([getattr(i, name) for i in identities], dtype=np.str_),
-            chunks=(len(positions),), compressors=ZstdCodec(level=3),
-        )
-    order = sorted(range(len(identities)), key=lambda i: identities[i].alid.encode())
-    keys = np.zeros((len(order), 32), dtype=np.uint8)
+    ranges, start = [], 0
+    for name, rows in chromosomes:
+        ranges.append({"name": name, "row_start": start, "row_stop": start + rows})
+        start += rows
+    group.attrs["chromosomes"] = ranges
+    count = len(positions)
+    group.create_array("position", data=np.asarray(positions, dtype="int64"), chunks=(count,),
+                       fill_value=0, compressors=ZstdCodec(level=3))
+    group.create_array(frequency[0], data=np.asarray(frequency[1], dtype="float32"),
+                       chunks=(count,), fill_value=np.nan, compressors=ZstdCodec(level=3))
+    for name, values in strings.items():
+        group.create_array(name, data=np.array(values, dtype=np.str_), chunks=(count,),
+                           compressors=ZstdCodec(level=3))
+    key = next(iter(strings))
+    order = sorted(range(count), key=lambda i: strings[key][i].encode())
+    keys = np.zeros((count, 32), dtype=np.uint8)
     for at, i in enumerate(order):
-        encoded = identities[i].alid.encode()
+        encoded = strings[key][i].encode()
         keys[at, : len(encoded)] = list(encoded)
-    index = group.create_group("alid_index")
-    index.create_array("alid", data=keys.reshape(-1), compressors=ZstdCodec(level=3))
+    index = group.create_group(f"{key}_index")
+    index.create_array(key, data=keys.reshape(-1), compressors=ZstdCodec(level=3))
     index.create_array("row", data=np.array(order, dtype=np.int32), fill_value=-1,
                        compressors=ZstdCodec(level=3))
 

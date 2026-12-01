@@ -23,7 +23,6 @@ far floor. Y's recorded t_far is 0.2 (far floor 229, since (229/511)² = 0.2008)
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -34,13 +33,19 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import pytest
-import zarr
-from test_genotype_non_autosomes import MIXED, MIXED_SEXES, TEST_STORE, _pin, _write_pgen
-from zarr.codecs import ZstdCodec
-from zarr.storage import LocalStore
+from test_genotype_non_autosomes import (
+    MIXED,
+    MIXED_SEXES,
+    TEST_STORE,
+    _pin,
+    _sha256,
+    _write_pgen,
+    write_variant_table,
+)
 
 import ogquery.ld
 from ogquery.ld.format.identity import cpra_entry
+from ogquery.ld.genotypes.layout import samples_sha256
 
 pytestmark = pytest.mark.genotype
 
@@ -68,14 +73,6 @@ Y_R = np.array([
 Y_T_FAR, Y_FAR_FLOOR = 0.2, 229
 
 
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _samples_sha256(iids: list[str]) -> str:
-    return hashlib.sha256(("\n".join(sorted(iids)) + "\n").encode()).hexdigest()
-
-
 def _fileset(tree: Path, name: str, dosages: npt.NDArray[np.float64]) -> None:
     _write_pgen(tree / f"{name}.pgen", dosages)
     (tree / f"{name}.psam").write_text(
@@ -90,29 +87,15 @@ def _fileset(tree: Path, name: str, dosages: npt.NDArray[np.float64]) -> None:
 def _write_variants(
     store: Path, cpras: list[str], positions: list[int], *, y: bool = True
 ) -> None:
-    root = zarr.open_group(LocalStore(str(store)), mode="r+")
-    group = root.create_group("variants")
-    group.attrs["chromosomes"] = [
-        {"name": "X", "row_start": 0, "row_stop": 3},
-        *([{"name": "Y", "row_start": 3, "row_stop": 7}] if y else []),
-    ]
+    """X's three variants and, with `y`, Y's four: CPRA keys, every REF A and ALT C."""
     count = len(cpras)
-    group.create_array("position", data=np.asarray(positions, dtype="int64"), chunks=(count,),
-                       fill_value=0, compressors=ZstdCodec(level=3))
-    group.create_array("alt_frequency", data=np.full(count, 0.5, dtype="float32"),
-                       chunks=(count,), fill_value=np.nan, compressors=ZstdCodec(level=3))
-    for name, values in (("cpra", cpras), ("ref", ["A"] * count), ("alt", ["C"] * count)):
-        group.create_array(name, data=np.array(values, dtype=np.str_), chunks=(count,),
-                           compressors=ZstdCodec(level=3))
-    order = sorted(range(count), key=lambda i: cpras[i].encode())
-    keys = np.zeros((count, 32), dtype=np.uint8)
-    for at, i in enumerate(order):
-        encoded = cpras[i].encode()
-        keys[at, : len(encoded)] = list(encoded)
-    index = group.create_group("cpra_index")
-    index.create_array("cpra", data=keys.reshape(-1), compressors=ZstdCodec(level=3))
-    index.create_array("row", data=np.array(order, dtype=np.int32), fill_value=-1,
-                       compressors=ZstdCodec(level=3))
+    write_variant_table(
+        store,
+        [("X", 3), *([("Y", 4)] if y else [])],
+        positions,
+        {"cpra": cpras, "ref": ["A"] * count, "alt": ["C"] * count},
+        ("alt_frequency", [0.5] * count),
+    )
 
 
 def _adjusted(dosages: npt.NDArray[np.float64], n: int) -> tuple[Any, Any]:
@@ -155,7 +138,7 @@ def write_store(tree: Path, *, y_subset: list[int] = MALES) -> Path:
         "cpra_normal_form": cpra_entry(DIGEST),
         "n_variants": 7,
         "panel": {"id": "masks", "ancestry": "EUR", "n": N,
-                  "samples_sha256": _samples_sha256(iids)},
+                  "samples_sha256": samples_sha256(iids)},
         "filesets": [
             {"order": None, "panel": "masks", "samples": N, "subset": list(range(N)),
              "mask": 0,
@@ -164,9 +147,9 @@ def write_store(tree: Path, *, y_subset: list[int] = MALES) -> Path:
              **{ext: _pin(store, tree / f"y.{ext}") for ext in ("pgen", "psam", "pvar")}},
         ],
         "sample_masks": [
-            {"n": N, "samples": list(range(N)), "samples_sha256": _samples_sha256(iids),
+            {"n": N, "samples": list(range(N)), "samples_sha256": samples_sha256(iids),
              "basis_rows": [0, N]},
-            {"n": 4, "samples": MALES, "samples_sha256": _samples_sha256(iids[:4]),
+            {"n": 4, "samples": MALES, "samples_sha256": samples_sha256(iids[:4]),
              "basis_rows": [N, N + 4]},
         ],
         "chromosomes": {
@@ -216,11 +199,49 @@ def test_x_keeps_every_sample_in_the_same_store(masked: Any) -> None:
 
 
 def test_y_s_far_pairs_are_kept_at_y_s_own_floor(masked: Any) -> None:
-    """(b, d) is 3.9 Mb apart with r² = 0.111: above X's t_far (0.027) and the r2 asked (0.05),
-    below Y's t_far (0.2), so it is no proxy on Y; (a, d) and (c, d), r² = 0.333, are."""
+    """At Y's own t_far, 0.2, (a, d) and (c, d), r² = 0.333 and 3.8-4.0 Mb apart, are proxies of
+    d; (b, d), r² = 0.111, is not stored on Y."""
     a, b, c, d = (f"Y:{p}:A:C" for p in Y_POSITIONS)
-    found = masked.proxies([d], r2=0.05, kb=5000)
+    found = masked.proxies([d], r2=Y_T_FAR, kb=5000)
     assert sorted(found.proxy.tolist()) == sorted([a, c])
+    assert found.t_far == Y_T_FAR, "the result publishes Y's t_far, which its rows are kept at"
+
+
+@pytest.mark.parametrize("query", ["proxies", "clump"])
+def test_a_request_below_a_masked_chromosome_s_t_far_is_refused_naming_it(
+    masked: Any, query: str
+) -> None:
+    """r² 0.05 over 5 Mb: above the Store's t_far (X's, 0.027) and below Y's (0.2), so a Store of
+    Y alone would refuse it, and so does the one Store, naming Y and its t_far; the same request
+    on X is answered. Judged against the Store's t_far, it would be answered without (b, d)."""
+    from ogquery.ld import Refusal, RefusalReason
+
+    y = [f"Y:{p}:A:C" for p in Y_POSITIONS]
+    x = [f"X:{p}:A:C" for p in X_POSITIONS]
+
+    def ask(alids: list[str]) -> Any:
+        if query == "proxies":
+            return masked.proxies(alids, r2=0.05, kb=5000)
+        return masked.clump(alids, np.arange(len(alids), 0, -1.0), r2=0.05, kb=5000)
+
+    with pytest.raises(Refusal, match=r"chromosome Y.*t_far=0\.2") as refused:
+        ask(y)
+    assert refused.value.reason is RefusalReason.THRESHOLD_BELOW_T_FAR
+    assert len(ask(x)) > 0, "X, read from the whole axis, is answered at the Store's t_far"
+
+
+def test_a_matrix_publishes_each_chromosome_s_own_bound(masked: Any) -> None:
+    """A matrix of Y alone carries Y's t_far, and one of X and Y labels each NaN by its own
+    chromosome's: (b, d) on Y is the Bound r² < 0.2."""
+    y = [f"Y:{p}:A:C" for p in Y_POSITIONS]
+    x = [f"X:{p}:A:C" for p in X_POSITIONS]
+    assert masked.matrix(y).t_far == Y_T_FAR
+    assert masked.t_far_of("Y") == Y_T_FAR and masked.t_far_of("X") == masked.t_far
+    both = masked.matrix([*x, *y])
+    assert both.t_far == Y_T_FAR, "the largest, which bounds every unstored pair"
+    assert both.t_far_by_chromosome == {"X": masked.t_far, "Y": Y_T_FAR}
+    kinds = both.kinds()
+    assert kinds[4, 6] == "bound" and kinds[3, 6] == "stored"
 
 
 def test_a_fileset_read_for_more_than_its_chromosome_s_mask_is_refused(tmp_path: Path) -> None:
@@ -236,6 +257,23 @@ def test_a_fileset_read_for_other_samples_than_its_mask_is_refused(tmp_path: Pat
     of s3): the count agrees, the samples do not, and the open refuses it."""
     store = write_store(tmp_path, y_subset=[0, 1, 2, 4])
     with pytest.raises(ogquery.ld.InputError, match=r"y\.psam.*mask"):
+        ogquery.ld.open(store)
+
+
+def test_a_fileset_whose_samples_and_digest_both_name_a_female_is_refused(
+    tmp_path: Path,
+) -> None:
+    """The review's tampering: Y's selection reads s4 in place of s3, and the mask's
+    `samples_sha256` is rewritten to match, its positions on the axis left at s0-s3. The digest
+    agrees with the selection, so only the positions can tell: the open refuses, naming the
+    fileset, before any call is decoded. Read, s4's calls would flip r(a, b) from +295 to -295."""
+    store = write_store(tmp_path, y_subset=[0, 1, 2, 4])
+    document = json.loads((store / "zarr.json").read_text(encoding="utf-8"))
+    mask = document["attributes"]["genotype_store"]["sample_masks"][1]
+    mask["samples_sha256"] = samples_sha256(["s0", "s1", "s2", "s4"])
+    assert mask["samples"] == MALES, "the mask's positions still name the four males"
+    (store / "zarr.json").write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ogquery.ld.InputError, match=r"y\.pgen.*not the axis's samples"):
         ogquery.ld.open(store)
 
 

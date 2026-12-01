@@ -8,7 +8,8 @@ still says what every unstored pair means, and no second matrix is needed for it
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 import numpy as np
 import numpy.typing as npt
@@ -45,7 +46,8 @@ class LDMatrix:
     def kinds(self) -> npt.NDArray[np.str_]:
         """The `AnswerKind` value of every cell: stored, bound or not_measured (ld-store §8).
 
-        Recovered from the variants' chromosomes and positions and t_far, and defined only
+        Recovered from the variants' chromosomes and positions and their t_far (each one's
+        chromosome's, `row_t_far`), and defined only
         for a matrix made without a fill: a filled cell cannot be told from a stored one,
         so a filled matrix raises rather than mislabel. Ask for the matrix with fill=None.
         """
@@ -58,10 +60,29 @@ class LDMatrix:
             self.r,
             chrom=self.variants.chrom,
             position=self.variants.position,
-            t_far=self.t_far,
+            t_far=self.row_t_far(),
             near_bp=self.near_bp,
             far_bp=self.far_bp,
         )
+
+
+    def row_t_far(self) -> float | npt.NDArray[np.float64]:
+        """The t_far each row's unstored far pairs are bounded by: `t_far`, for every row."""
+        return self.t_far
+
+
+@dataclass(frozen=True)
+class LDMatrixByChromosome(LDMatrix):
+    """An `LDMatrix` over chromosomes whose t_far differ: a Genotype Store of 0.3.0 reads a
+    chromosome from its own sample mask, at its own t_far (opengwasdb#538). `t_far` is the
+    largest, which bounds every unstored pair; `t_far_by_chromosome` gives each chromosome's,
+    which `kinds()` labels its cells by. A matrix of one t_far is a plain `LDMatrix` of it."""
+
+    t_far_by_chromosome: Mapping[str, float] = field(default_factory=dict)
+
+    def row_t_far(self) -> float | npt.NDArray[np.float64]:
+        held = self.t_far_by_chromosome
+        return np.array([held[str(c)] for c in self.variants.chrom], dtype=np.float64)
 
 
 @dataclass(frozen=True)

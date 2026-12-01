@@ -35,9 +35,10 @@ from ogquery.ld.genotypes.layout import (
     Fileset,
     chromosome_samples,
     mapped_arrays,
+    mask_selection_problem,
     open_filesets,
-    psam_iids,
     samples_sha256,
+    selected_iids,
 )
 from ogquery.ld.genotypes.pgen import Genotypes, import_pgenlib
 from ogquery.ld.store.location import ChunkCache, OpenedStore, open_group
@@ -288,6 +289,11 @@ class GenotypeReader(ComponentWorkers):
         """The Partner Threshold this sidecar recorded (ld-store §7; partner-rows §3)."""
         return float(self.provenance["t_partner"])
 
+    def t_far_of(self, chrom: str) -> float:
+        """`chrom`'s own t_far (`chromosome_samples`): its mask's in a 0.3.0 store, the store's
+        before; a chromosome the store does not hold is refused (opengwasdb#538)."""
+        return self.chromosome_samples(chrom).t_far
+
     def chromosome_samples(self, chrom: str) -> ChromosomeSamples:
         """The samples chromosome `chrom` is read from, its n and its Far Threshold with its
         floors (opengwasdb#538). A store before 0.3.0 reads every chromosome from its one sample
@@ -525,14 +531,40 @@ def _chromosomes(
         if samples.basis_rows[1] > basis:
             raise InputError(f"{location}: mask {samples.mask}'s basis rows are outside basis.npy")
     masks = list(record["sample_masks"])
+    axis = _axis(location, record, reader._filesets, masks)
     for fileset in reader._filesets:
-        _check_mask(location, fileset, masks)
+        _check_mask(location, fileset, masks, axis)
     return held
 
 
-def _check_mask(location: str, fileset: Fileset, masks: list[dict[str, Any]]) -> None:
-    """`fileset` is read for exactly its mask's samples, or refused naming it and its mask. A
-    fileset none of whose rows the store kept is held to its mask too."""
+def _axis(
+    location: str, record: dict[str, Any], filesets: list[Fileset], masks: list[dict[str, Any]]
+) -> list[str]:
+    """The sample axis's IIDs, in its order: the selection of the first fileset read for a mask
+    of the whole axis (`panel.n` samples, `panel.samples_sha256`'s), which a store must have."""
+    n, digest = record["panel"]["n"], record["panel"]["samples_sha256"]
+    for fileset in filesets:
+        if 0 <= fileset.mask < len(masks) and masks[fileset.mask]["n"] == n:
+            axis = selected_iids(fileset.psam, fileset.subset.tolist(), _order(fileset))
+            if samples_sha256(axis) != digest:
+                raise InputError(
+                    f"{location}: {fileset.psam.name}'s samples read for {fileset.pgen.name} are "
+                    "not the sample axis panel.samples_sha256 records"
+                )
+            return axis
+    raise InputError(f"{location}: no fileset is read for the whole sample axis")
+
+
+def _order(fileset: Fileset) -> list[int] | None:
+    return None if fileset.order is None else fileset.order.tolist()
+
+
+def _check_mask(
+    location: str, fileset: Fileset, masks: list[dict[str, Any]], axis: list[str]
+) -> None:
+    """`fileset` is read for exactly its mask's samples, at the mask's positions on the axis and
+    in their order (`mask_selection_problem`), or refused naming it and its mask, before any call
+    is decoded. A fileset none of whose rows the store kept is held to its mask too."""
     if not 0 <= fileset.mask < len(masks):
         raise InputError(
             f"{location}: {fileset.pgen.name} is read for sample mask {fileset.mask}, which the "
@@ -545,11 +577,16 @@ def _check_mask(location: str, fileset: Fileset, masks: list[dict[str, Any]]) ->
             f"sample mask {fileset.mask} holds {mask['n']}: a sample outside a chromosome's mask "
             "is never read as a genotype"
         )
-    iids = psam_iids(fileset.psam)
-    read = [iids[int(at)] for at in fileset.subset]
+    read = selected_iids(fileset.psam, fileset.subset.tolist(), _order(fileset))
     if samples_sha256(read) != mask["samples_sha256"]:
         raise InputError(
             f"{location}: {fileset.psam.name}'s samples read for {fileset.pgen.name} are not its "
             f"sample mask {fileset.mask}'s (their SHA-256 differs): a sample outside a "
             "chromosome's mask is never read as a genotype"
+        )
+    problem = mask_selection_problem(read, axis, mask["samples"])
+    if problem is not None:
+        raise InputError(
+            f"{location}: {fileset.pgen.name}, sample mask {fileset.mask}, {problem}: a sample "
+            "outside a chromosome's mask is never read as a genotype"
         )

@@ -83,8 +83,17 @@ class LDStore:
 
     @property
     def t_far(self) -> float:
-        """The Far Threshold this store recorded, the one every answer uses (ld-store §3)."""
+        """The Far Threshold this store recorded (ld-store §3): every answer's, but on a
+        chromosome a Genotype Store of 0.3.0 reads from its own sample mask, whose own is
+        `t_far_of`'s (opengwasdb#538)."""
         return self._reader.provenance["t_far"]
+
+    def t_far_of(self, chrom: str) -> float:
+        """The Far Threshold of `chrom`'s pairs, which a request on it is judged by and its
+        unstored pairs are bounded by: `t_far`, but for a chromosome a 0.3.0 Genotype Store reads
+        from its own sample mask, whose mask's it is (opengwasdb#538). `chrom` is normalised as
+        `region`'s is."""
+        return self._reader.t_far_of(normalise_chromosome(chrom))
 
     @property
     def near_bp(self) -> int:

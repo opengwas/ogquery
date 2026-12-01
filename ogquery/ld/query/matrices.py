@@ -17,7 +17,8 @@ import numpy.typing as npt
 from ogquery.identity import normalise_chromosome
 from ogquery.ld.format import judge_region
 from ogquery.ld.query.reader import Reader
-from ogquery.ld.query.results import LDMatrix
+from ogquery.ld.query.requests import published_t_far
+from ogquery.ld.query.results import LDMatrix, LDMatrixByChromosome
 
 
 def matrix(reader: Reader, alids: Sequence[str], *, fill: float | None) -> LDMatrix:
@@ -54,12 +55,11 @@ def _ld_matrix(
     if fill is not None:
         r[np.isnan(r)] = float(fill)
     p = reader.provenance
-    return LDMatrix(
-        r=r,
-        variants=reader.variants(rows),
-        absent=absent,
-        t_far=p["t_far"],
-        near_bp=p["near_bp"],
-        far_bp=p["far_bp"],
-        fill=fill,
-    )
+    variants = reader.variants(rows)
+    held = {str(c): reader.t_far_of(str(c)) for c in sorted(set(variants.chrom.tolist()))}
+    t_far = published_t_far(reader, held)
+    if len(set(held.values())) > 1:
+        return LDMatrixByChromosome(
+            r, variants, absent, t_far, p["near_bp"], p["far_bp"], fill, t_far_by_chromosome=held
+        )
+    return LDMatrix(r, variants, absent, t_far, p["near_bp"], p["far_bp"], fill)

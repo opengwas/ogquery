@@ -11,6 +11,14 @@
   `samples_sha256`, `MASKED_SINCE`, `Fileset.mask` and `GenotypeReader.chromosome_samples`.
   `GenotypeReader.pair_r`, `region_r`, `partner_row(s)` and `clump_rows` keep their signatures.
   Genotype Stores of 0.1.0 and 0.2.0 read as before, every chromosome from their one sample
-  axis; an older ogquery refuses a 0.3.0 Store as an unsupported format. `matrix`, `proxies` and
-  `clump` still judge a request against the Store's own `t_far` (the full axis's), so a request
-  between it and a masked chromosome's `t_far` is answered at that chromosome's floor.
+  axis; an older ogquery refuses a 0.3.0 Store as an unsupported format. The open also checks
+  each fileset's selection against its mask's positions on the axis, in order, so a selection
+  whose digest was rewritten to match a female is still refused. `proxies` and `clump` judge a
+  request on a masked chromosome against that chromosome's own `t_far` as well as the Store's,
+  refusing (`threshold_below_t_far`, naming the chromosome) what a Store of it alone would
+  refuse; `Proxies.t_far` and `LDMatrix.t_far` publish the largest t_far of the chromosomes they
+  hold, and a matrix over chromosomes of different t_far is an `LDMatrixByChromosome`, whose
+  `t_far_by_chromosome` labels each cell's Bound. New: `Reader.t_far_of` and `LDStore.t_far_of`
+  (an LD Store's is its own `t_far` for every chromosome); `answer_kinds` takes one t_far per
+  row; `layout.psam_iids`, `samples_sha256` and `selected_iids`, the one owners opengwasdb's
+  build calls. Every LD Store, and every Genotype Store before 0.3.0, answers as before.

@@ -20,7 +20,7 @@ import numpy.typing as npt
 from ogquery.ld.format import Refusal, RefusalReason
 from ogquery.ld.format.geometry import global_rows, local_rows
 from ogquery.ld.query.reader import Reader
-from ogquery.ld.query.requests import window_of
+from ogquery.ld.query.requests import judge_chromosomes, window_of
 from ogquery.ld.query.results import Clumps
 
 
@@ -62,6 +62,7 @@ def clump(
     strength = np.full(len(hits), -np.inf)
     np.maximum.at(strength, back, scores)
     chrom, position = reader.loci_of(hits)
+    judge_chromosomes(reader, chrom.tolist(), r2=r2, kb=kb)
     lead, r_lead = _components(reader, hits, strength, chrom, position, r2=r2, window=window)
     return Clumps(
         alid=names,
