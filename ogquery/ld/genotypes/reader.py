@@ -521,32 +521,33 @@ def _chromosomes(
             f"{location}: records the samples of chromosomes {sorted(held)}, and its variant "
             f"table holds {sorted(reader._ranges)}"
         )
-    masks = {c.mask: c for c in held.values()}
-    for samples in masks.values():
+    for samples in held.values():
         if samples.basis_rows[1] > basis:
             raise InputError(f"{location}: mask {samples.mask}'s basis rows are outside basis.npy")
+    masks = list(record["sample_masks"])
     for fileset in reader._filesets:
         _check_mask(location, fileset, masks)
     return held
 
 
-def _check_mask(location: str, fileset: Fileset, masks: dict[int, ChromosomeSamples]) -> None:
-    """`fileset` is read for exactly its mask's samples, or refused naming it and its mask."""
-    samples = masks.get(fileset.mask)
-    if samples is None:
+def _check_mask(location: str, fileset: Fileset, masks: list[dict[str, Any]]) -> None:
+    """`fileset` is read for exactly its mask's samples, or refused naming it and its mask. A
+    fileset none of whose rows the store kept is held to its mask too."""
+    if not 0 <= fileset.mask < len(masks):
         raise InputError(
-            f"{location}: {fileset.pgen.name} is read for sample mask {fileset.mask}, which no "
-            "chromosome is read from"
+            f"{location}: {fileset.pgen.name} is read for sample mask {fileset.mask}, which the "
+            f"store does not record ({len(masks)} masks)"
         )
-    if len(fileset.subset) != samples.n:
+    mask = masks[fileset.mask]
+    if len(fileset.subset) != int(mask["n"]):
         raise InputError(
             f"{location}: {fileset.pgen.name} is read for {len(fileset.subset)} samples, and its "
-            f"sample mask {fileset.mask} holds {samples.n}: a sample outside a chromosome's mask "
+            f"sample mask {fileset.mask} holds {mask['n']}: a sample outside a chromosome's mask "
             "is never read as a genotype"
         )
     iids = psam_iids(fileset.psam)
     read = [iids[int(at)] for at in fileset.subset]
-    if samples_sha256(read) != samples.samples_sha256:
+    if samples_sha256(read) != mask["samples_sha256"]:
         raise InputError(
             f"{location}: {fileset.psam.name}'s samples read for {fileset.pgen.name} are not its "
             f"sample mask {fileset.mask}'s (their SHA-256 differs): a sample outside a "

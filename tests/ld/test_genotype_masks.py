@@ -87,12 +87,14 @@ def _fileset(tree: Path, name: str, dosages: npt.NDArray[np.float64]) -> None:
         os.utime(tree / f"{name}.{ext}", ns=(1_795_726_371_000_000_000,) * 2)
 
 
-def _write_variants(store: Path, cpras: list[str], positions: list[int]) -> None:
+def _write_variants(
+    store: Path, cpras: list[str], positions: list[int], *, y: bool = True
+) -> None:
     root = zarr.open_group(LocalStore(str(store)), mode="r+")
     group = root.create_group("variants")
     group.attrs["chromosomes"] = [
         {"name": "X", "row_start": 0, "row_stop": 3},
-        {"name": "Y", "row_start": 3, "row_stop": 7},
+        *([{"name": "Y", "row_start": 3, "row_stop": 7}] if y else []),
     ]
     count = len(cpras)
     group.create_array("position", data=np.asarray(positions, dtype="int64"), chunks=(count,),
@@ -245,3 +247,34 @@ def test_each_chromosome_s_samples_are_read_from_the_record(masked: Any) -> None
     assert (held["X"].n, held["Y"].n) == (N, 4)
     assert (held["Y"].t_far, held["Y"].far_code_floor) == (Y_T_FAR, Y_FAR_FLOOR)
     assert held["Y"].females == 0
+
+
+def test_a_fileset_whose_chromosome_kept_no_variant_is_still_held_to_its_mask(
+    tmp_path: Path,
+) -> None:
+    """A store whose Y rows were all dropped: Y's fileset and mask are still recorded, and the
+    store opens, its X answering; read for a female, the same fileset is refused."""
+    for subset, opens in ((MALES, True), ([0, 1, 2, 4], False)):
+        store = write_store(tmp_path / str(opens), y_subset=subset)
+        document = json.loads((store / "zarr.json").read_text(encoding="utf-8"))
+        record = document["attributes"]["genotype_store"]
+        del record["chromosomes"]["Y"]
+        (store / "zarr.json").write_text(json.dumps(document), encoding="utf-8")
+        _drop_y_rows(store)
+        if opens:
+            with ogquery.ld.open(store) as reader:
+                np.testing.assert_array_equal(
+                    reader.matrix([f"X:{p}:A:C" for p in X_POSITIONS]).r, X_R
+                )
+        else:
+            with pytest.raises(ogquery.ld.InputError, match=r"y\.psam.*mask"):
+                ogquery.ld.open(store)
+
+
+def _drop_y_rows(store: Path) -> None:
+    """The variant table without Y's rows: X's three alone."""
+    shutil.rmtree(store / "variants")
+    _write_variants(store, [f"X:{p}:A:C" for p in X_POSITIONS], list(X_POSITIONS), y=False)
+    document = json.loads((store / "zarr.json").read_text(encoding="utf-8"))
+    document["attributes"]["genotype_store"]["n_variants"] = 3
+    (store / "zarr.json").write_text(json.dumps(document), encoding="utf-8")
