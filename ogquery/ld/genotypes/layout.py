@@ -164,6 +164,12 @@ def mask_index(value: Any, masks: int, what: str) -> int:
     return index
 
 
+def _sex_count(value: Any, what: str) -> int | None:
+    """A mask's males or females: a whole number, or None (null) where a sample's sex is unknown;
+    never false read as 0 or 263.5 as 263 (opengwasdb#538)."""
+    return None if value is None else whole_number(value, what)
+
+
 def chromosome_samples(record: Mapping[str, Any]) -> dict[str, ChromosomeSamples] | None:
     """Each chromosome's samples, as a store of 0.3.0 or later records them (`sample_masks` and
     `chromosomes`), or None for an earlier store, whose one sample axis every chromosome is read
@@ -187,17 +193,18 @@ def chromosome_samples(record: Mapping[str, Any]) -> dict[str, ChromosomeSamples
             )
             if n != whole_number(mask["n"], f"mask {index}'s n") or rows[1] - rows[0] != n:
                 raise ValueError(f"chromosome {name}'s n differs from its mask's")
+            where = f"chromosome {name}'s"
             out[str(name)] = ChromosomeSamples(
                 str(name),
                 index,
                 n,
-                entry["males"],
-                entry["females"],
+                _sex_count(entry["males"], f"{where} males"),
+                _sex_count(entry["females"], f"{where} females"),
                 (rows[0], rows[1]),
                 mask["samples_sha256"],
                 float(entry["t_far"]),
-                int(entry["far_code_floor"]),
-                int(entry["partner_code_floor"]),
+                whole_number(entry["far_code_floor"], f"{where} far_code_floor"),
+                whole_number(entry["partner_code_floor"], f"{where} partner_code_floor"),
             )
     except (KeyError, IndexError, TypeError, ValueError) as broken:
         raise InputError(

@@ -16,9 +16,10 @@
   whose digest was rewritten to match a female is still refused, and the fileset that sets the
   axis must read it in its psam's own order (`layout.axis_order_problem`), so a permuted axis
   cannot move a mask onto other samples. A mask index and every count in `sample_masks` and
-  `chromosomes` must be a whole number, and an index one the store records
-  (`layout.whole_number`, `layout.mask_index`): −1 or 264.5 is refused, never read as the last
-  mask or as 264. `proxies` and `clump` judge a
+  `chromosomes` must be a whole number -- a chromosome's males and females (or null) and its
+  far and partner code floors included -- and an index one the store records
+  (`layout.whole_number`, `layout.mask_index`): −1, 264.5, false or a floor of 144.5 is refused,
+  never read as the last mask, 264, 0 or 144. `proxies` and `clump` judge a
   request on a masked chromosome against that chromosome's own `t_far` as well as the Store's,
   refusing (`threshold_below_t_far`, naming the chromosome) what a Store of it alone would
   refuse, whether or not the request's keys are present: an Absent key is judged by the

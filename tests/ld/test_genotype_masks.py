@@ -385,6 +385,10 @@ def test_an_axis_permuted_by_its_own_fileset_is_refused(tmp_path: Path) -> None:
         ("chromosome mask", 1.0),
         ("chromosome n", 4.5),  # int() would read 4, the mask's n, and agree
         ("mask n", 4.0),
+        ("chromosome males", 4.5),
+        ("chromosome females", False),  # JSON false, which Python would count as 0 females
+        ("chromosome far_code_floor", Y_FAR_FLOOR + 0.5),  # int() would read Y's own floor
+        ("chromosome partner_code_floor", 0.5),
     ],
 )
 def test_a_mask_index_or_count_that_is_not_a_whole_number_in_range_is_refused(
@@ -392,7 +396,9 @@ def test_a_mask_index_or_count_that_is_not_a_whole_number_in_range_is_refused(
 ) -> None:
     """A mask's index and a count are whole numbers, and an index names a recorded mask. Read
     loosely, Y's mask -1 is the last mask (Y's own) and its n 4.5 is 4: the store would open as
-    if nothing were wrong. Each is refused at open, naming what is malformed."""
+    if nothing were wrong. So are a chromosome's males and females (or null) and its floors: a
+    floor of 229.5 read by `int()` is Y's own 229. Each is refused at open, naming what is
+    malformed, as opengwasdb's validation refuses it (review 538b round 2)."""
     store = write_store(tmp_path)
     document = json.loads((store / "zarr.json").read_text(encoding="utf-8"))
     record = document["attributes"]["genotype_store"]
@@ -401,7 +407,9 @@ def test_a_mask_index_or_count_that_is_not_a_whole_number_in_range_is_refused(
         "fileset mask": (record["filesets"][1], "mask"),
         "chromosome n": (record["chromosomes"]["Y"], "n"),
         "mask n": (record["sample_masks"][1], "n"),
-    }[where]
+    }.get(where, (record["chromosomes"]["Y"], where.removeprefix("chromosome ")))
+    if where == "chromosome partner_code_floor":
+        value += record["chromosomes"]["Y"]["partner_code_floor"]
     target[0][target[1]] = value
     (store / "zarr.json").write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ogquery.ld.InputError, match=r"whole number|mask"):
