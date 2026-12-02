@@ -20,7 +20,12 @@ import numpy.typing as npt
 from ogquery.ld.format import Refusal, RefusalReason
 from ogquery.ld.format.geometry import global_rows, local_rows
 from ogquery.ld.query.reader import Reader
-from ogquery.ld.query.requests import window_of
+from ogquery.ld.query.requests import (
+    absent_chromosomes,
+    judge_chromosomes,
+    window_before_lookup,
+    window_of,
+)
 from ogquery.ld.query.results import Clumps
 
 
@@ -30,8 +35,10 @@ def clump(
     """Clump the present `alids` by `score`, strongest first (ogld#6).
 
     `score` is |z| or −log10 p, one per ALID, finite and ≥ 0; never raw p, which
-    underflows to 0 past |z| ≈ 38. Judged by `ogquery.ld.query.requests.window_of` first, which
-    asks
+    underflows to 0 past |z| ≈ 38. Judged by `ogquery.ld.query.requests.window_of` before a key
+    is looked up (`window_before_lookup`), or, in a Genotype Store that reads a chromosome from its
+    own sample mask, first by each chromosome the request names (`judge_chromosomes`) and then by
+    it. `window_of` asks
     `ogquery.ld.format.judge_partner_request`: it refuses a store that holds no Partner Rows and
     a
     threshold below the store's own t_partner within `near_bp`, naming the store and both numbers,
@@ -44,7 +51,7 @@ def clump(
     §9). Because leads are taken strongest first, a member joins the strongest lead it
     reaches. Ties go to genomic order, then ALID.
     """
-    window = window_of(reader, r2=r2, kb=kb)
+    early = window_before_lookup(reader, r2=r2, kb=kb)
     scores = _checked_score(score, len(alids))
 
     found = reader.rows_of(alids)
@@ -62,6 +69,10 @@ def clump(
     strength = np.full(len(hits), -np.inf)
     np.maximum.at(strength, back, scores)
     chrom, position = reader.loci_of(hits)
+    # Judged by every chromosome the request names, its Absent keys' too; in a masked Store before
+    # the Store's own t_far, so a masked chromosome's refusal names its t_far (opengwasdb#538).
+    judge_chromosomes(reader, [*chrom.tolist(), *absent_chromosomes(reader, absent)], r2=r2, kb=kb)
+    window = window_of(reader, r2=r2, kb=kb) if early is None else early
     lead, r_lead = _components(reader, hits, strength, chrom, position, r2=r2, window=window)
     return Clumps(
         alid=names,

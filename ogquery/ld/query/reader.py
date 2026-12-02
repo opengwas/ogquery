@@ -81,6 +81,12 @@ class Reader(Protocol):
 
     def require_partner_rows(self) -> float: ...
 
+    def t_far_of(self, chrom: str) -> float:
+        """The Far Threshold every pair on `chrom` is kept by: the store's own t_far, but for a
+        chromosome a Genotype Store of 0.3.0 reads from its own sample mask, whose t_far is its
+        mask's (opengwasdb#538). A request on `chrom` is judged, and its Bound published, by it."""
+        ...
+
     def partner_rows(
         self, chrom: str, local_rows: npt.NDArray[np.int64]
     ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int32], Codes]: ...

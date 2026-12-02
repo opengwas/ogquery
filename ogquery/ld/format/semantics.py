@@ -59,11 +59,15 @@ def answer_kinds(
     *,
     chrom: npt.NDArray[np.str_],
     position: npt.NDArray[np.integer],
-    t_far: float,
+    t_far: float | npt.NDArray[np.float64],
     near_bp: int,
     far_bp: int,
 ) -> npt.NDArray[np.str_]:
     """The AnswerKind value of every cell of an unfilled signed-r matrix (ld-store §8).
+
+    `t_far` is the store's, or one per row: its chromosome's own, where a Genotype Store of 0.3.0
+    reads a chromosome from its own sample mask (opengwasdb#538). A far pair is on one
+    chromosome, so its row's t_far is its pair's.
 
     This is how an unstored pair's meaning is recovered from the matrix alone, as the
     owner decided on 7 November 2026: from the rows' chromosomes and positions and the
@@ -88,7 +92,8 @@ def answer_kinds(
             "a fill or a broken read, not a Pair Answer (ld-store §8)"
         )
     with np.errstate(invalid="ignore"):
-        below = ~unstored & far & (r * r < t_far)
+        limit = np.asarray(t_far, dtype=np.float64)
+        below = ~unstored & far & (r * r < (limit[:, None] if limit.ndim else limit))
     if below.any():
         raise ValueError(
             "a number beyond near_bp below t_far, where no pair is stored: a fill or a broken "

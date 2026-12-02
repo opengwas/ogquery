@@ -28,7 +28,20 @@ from ogquery.format import CpraNormalForm
 from ogquery.ld.format import Codes, InputError, Provenance, REncoding
 from ogquery.ld.format.geometry import global_rows, local_rows, position_rows
 from ogquery.ld.genotypes.adjust import Block, r
-from ogquery.ld.genotypes.layout import KEY, READABLE, Fileset, mapped_arrays, open_filesets
+from ogquery.ld.genotypes.layout import (
+    KEY,
+    READABLE,
+    ChromosomeSamples,
+    Fileset,
+    axis_order_problem,
+    chromosome_samples,
+    mapped_arrays,
+    mask_index,
+    mask_selection_problem,
+    open_filesets,
+    samples_sha256,
+    selected_iids,
+)
 from ogquery.ld.genotypes.pgen import Genotypes, import_pgenlib
 from ogquery.ld.store.location import ChunkCache, OpenedStore, open_group
 from ogquery.ld.store.reader import record_store_opened
@@ -161,6 +174,7 @@ class GenotypeReader(ComponentWorkers):
     _filesets: list[Fileset]
     _handles: _PgenHandles
     _arrays: dict[str, npt.NDArray[Any]]
+    _chromosomes: dict[str, ChromosomeSamples]
     _query_workers: int
     _closed: bool
 
@@ -196,6 +210,7 @@ class GenotypeReader(ComponentWorkers):
         reader._filesets = open_filesets(path, record["filesets"])
         reader._handles = _PgenHandles(reader._filesets)
         reader._arrays = mapped_arrays(path, record["arrays"])
+        reader._chromosomes = _chromosomes(opened.location, record, reader)
         reader._query_workers = 1
         reader._closed = False
         record_store_opened(reader.cpra_normal_form, reader.release_id)
@@ -276,16 +291,40 @@ class GenotypeReader(ComponentWorkers):
         """The Partner Threshold this sidecar recorded (ld-store §7; partner-rows §3)."""
         return float(self.provenance["t_partner"])
 
-    def _data(self, rows: npt.NDArray[np.int64]) -> Block:
+    def t_far_of(self, chrom: str) -> float:
+        """`chrom`'s own t_far (`chromosome_samples`): its mask's in a 0.3.0 store, the store's
+        before; a chromosome the store does not hold is refused (opengwasdb#538)."""
+        return self.chromosome_samples(chrom).t_far
+
+    def chromosome_samples(self, chrom: str) -> ChromosomeSamples:
+        """The samples chromosome `chrom` is read from, its n and its Far Threshold with its
+        floors (opengwasdb#538). A store before 0.3.0 reads every chromosome from its one sample
+        axis, at the store's own n and t_far. A chromosome the store does not hold is refused."""
+        try:
+            return self._chromosomes[chrom]
+        except KeyError:
+            raise InputError(f"{self.location}: holds no chromosome {chrom!r}") from None
+
+    def _data(self, rows: npt.NDArray[np.int64], chrom: str) -> Block:
+        """The Block of `rows`, all on `chrom`, read from `chrom`'s sample mask alone: a row whose
+        fileset is read for another mask is refused, never read as this chromosome's."""
         if self._closed:
             raise InputError(f"{self.location}: Genotype Store reader is closed")
+        held = self.chromosome_samples(chrom)
         a = self._arrays
         files = a["fileset"][rows]
         sources = np.unique(files)
+        for index in sources:
+            if self._filesets[int(index)].mask != held.mask:
+                raise InputError(
+                    f"{self.location}: {self._filesets[int(index)].pgen.name} is read for sample "
+                    f"mask {self._filesets[int(index)].mask}, and chromosome {chrom}'s rows in it "
+                    f"for mask {held.mask}: a sample outside a chromosome's mask is never read"
+                )
         if len(sources) == 1:
             calls = self._calls(int(sources[0]), a["pgen_row"][rows])
         else:
-            calls = np.empty((len(rows), a["basis"].shape[0]), dtype=np.float64)
+            calls = np.empty((len(rows), held.n), dtype=np.float64)
             for index in sources:
                 at = np.flatnonzero(files == index)
                 with self._handles.lease(int(index)) as genotypes:
@@ -320,11 +359,12 @@ class GenotypeReader(ComponentWorkers):
         chrom, position = self.loci_of(rows)
         for name in np.unique(chrom):
             at = np.flatnonzero(chrom == name)
-            block = self._data(rows[at])
+            block = self._data(rows[at], str(name))
+            held = self.chromosome_samples(str(name))
             for first in range(0, len(at), 512):
                 stop = min(first + 512, len(at))
                 values = self._values(
-                    r(block[first:stop], block), position[at[first:stop]], position[at]
+                    r(block[first:stop], block), position[at[first:stop]], position[at], held
                 )
                 if len(at) == len(rows):
                     out[first:stop] = values
@@ -338,6 +378,7 @@ class GenotypeReader(ComponentWorkers):
         correlations: npt.NDArray[np.float64],
         row_position: npt.NDArray[np.int64],
         span_position: npt.NDArray[np.int64],
+        held: ChromosomeSamples,
     ) -> npt.NDArray[np.float64]:
         codes = self.encoding.quantise(correlations)
         values = self.encoding.dequantise(codes)
@@ -348,7 +389,7 @@ class GenotypeReader(ComponentWorkers):
             codes,
             near_bp=p["near_bp"],
             far_bp=p["far_bp"],
-            far_code_floor=p["far_code_floor"],
+            far_code_floor=held.far_code_floor,
         )
         values[~stored] = np.nan
         return values
@@ -359,7 +400,10 @@ class GenotypeReader(ComponentWorkers):
         if len(rows) and chrom[0] != chrom[-1]:
             raise InputError(f"{self.location}: a region cannot cross chromosomes")
         out = np.empty((len(rows), len(rows)), dtype=np.float64)
-        block = self._data(rows)
+        if not len(rows):
+            return out
+        held = self.chromosome_samples(str(chrom[0]))
+        block = self._data(rows, held.chromosome)
         for first in range(0, len(rows), 128):
             last = min(first + 128, len(rows))
             raw = r(block[first:last], block[first:])
@@ -369,7 +413,7 @@ class GenotypeReader(ComponentWorkers):
             for lo in range(first, last, 16):
                 hi = min(lo + 16, last)
                 out[lo:hi, first:] = self._values(
-                    raw[lo - first : hi - first], position[lo:hi], position[first:]
+                    raw[lo - first : hi - first], position[lo:hi], position[first:], held
                 )
             out[first:last, :first] = out[:first, first:last].T
             diagonal = out[first:last, first:last]
@@ -384,7 +428,8 @@ class GenotypeReader(ComponentWorkers):
         position = int(self.loci_of(np.array([lead], dtype=np.int64))[1][0])
         far = self.provenance["far_bp"]
         rows = self.rows_in(chrom, position - far, position + far)
-        return self._partners(start, lead, rows, self._data(rows))
+        held = self.chromosome_samples(chrom)
+        return self._partners(start, lead, rows, self._data(rows, chrom), held)
 
     def partner_rows(
         self, chrom: str, local_rows: npt.NDArray[np.int64]
@@ -404,7 +449,8 @@ class GenotypeReader(ComponentWorkers):
         positions = self.loci_of(hits)[1]
         # This is component-local working memory, released when its greedy ends, not a call cache.
         # No non-hit is decoded and no eliminated lead's correlation row is computed.
-        block = self._data(hits)
+        block = self._data(hits, chrom)
+        held = self.chromosome_samples(chrom)
 
         def partners(row: int) -> tuple[npt.NDArray[np.int32], Codes]:
             lead = int(global_rows(row, start))
@@ -412,7 +458,7 @@ class GenotypeReader(ComponentWorkers):
             lo, hi = position_rows(positions, positions[at] - window, positions[at] + window)
             first, last = int(lo), int(hi)
             return self._partners(
-                start, lead, hits[first:last], block[first:last], positions[first:last]
+                start, lead, hits[first:last], block[first:last], held, positions[first:last]
             )
 
         yield partners
@@ -436,6 +482,7 @@ class GenotypeReader(ComponentWorkers):
         lead: int,
         rows: npt.NDArray[np.int64],
         block: Block,
+        held: ChromosomeSamples,
         position: npt.NDArray[np.int64] | None = None,
     ) -> tuple[npt.NDArray[np.int32], Codes]:
         at = self._locate(rows, lead)
@@ -449,7 +496,104 @@ class GenotypeReader(ComponentWorkers):
             codes,
             near_bp=p["near_bp"],
             far_bp=p["far_bp"],
-            partner_code_floor=p["partner_code_floor"],
-            far_code_floor=p["far_code_floor"],
+            partner_code_floor=held.partner_code_floor,
+            far_code_floor=held.far_code_floor,
         )
         return local_rows(rows[keep], start).astype(np.int32), codes[keep]
+
+
+def _chromosomes(
+    location: str, record: dict[str, Any], reader: GenotypeReader
+) -> dict[str, ChromosomeSamples]:
+    """Each chromosome's samples, checked against the filesets that read them (opengwasdb#538).
+
+    Before 0.3.0 every chromosome is read from the one sample axis at the store's n and t_far.
+    From it, the store must record exactly the chromosomes its variant table holds, and each
+    fileset must read exactly its mask's samples: as many as the mask holds, and the same IIDs
+    (their SHA-256, as `panel.samples_sha256` hashes them). A fileset read for a sample outside
+    its mask is refused here, naming it, so no request can read that sample as a genotype.
+    """
+    basis = reader._arrays["basis"].shape[0]
+    held = chromosome_samples(record)
+    if held is None:
+        return {
+            name: ChromosomeSamples(
+                name, 0, basis, None, None, (0, basis), record["panel"].get("samples_sha256"),
+                float(record["t_far"]), int(record["far_code_floor"]),
+                int(record["partner_code_floor"]),
+            )
+            for name in reader._ranges
+        }
+    if set(held) != set(reader._ranges):
+        raise InputError(
+            f"{location}: records the samples of chromosomes {sorted(held)}, and its variant "
+            f"table holds {sorted(reader._ranges)}"
+        )
+    for samples in held.values():
+        if samples.basis_rows[1] > basis:
+            raise InputError(f"{location}: mask {samples.mask}'s basis rows are outside basis.npy")
+    masks = list(record["sample_masks"])
+    axis = _axis(location, record, reader._filesets, masks)
+    for fileset in reader._filesets:
+        _check_mask(location, fileset, masks, axis)
+    return held
+
+
+def _axis(
+    location: str, record: dict[str, Any], filesets: list[Fileset], masks: list[dict[str, Any]]
+) -> list[str]:
+    """The sample axis's IIDs, in its order: the selection of the first fileset read for a mask
+    of the whole axis (`panel.n` samples, `panel.samples_sha256`'s), which a store must have, read
+    in its psam's own order (`axis_order_problem`), so the axis is the psam's, not its own."""
+    n, digest = record["panel"]["n"], record["panel"]["samples_sha256"]
+    for fileset in filesets:
+        if fileset.mask < len(masks) and masks[fileset.mask]["n"] == n:
+            problem = axis_order_problem(fileset.subset.tolist(), _order(fileset))
+            if problem is not None:
+                raise InputError(
+                    f"{location}: {fileset.pgen.name} sets the sample axis and {problem}; the "
+                    "axis is the psam's own order (ADR 0113, decision 1)"
+                )
+            axis = selected_iids(fileset.psam, fileset.subset.tolist(), _order(fileset))
+            if samples_sha256(axis) != digest:
+                raise InputError(
+                    f"{location}: {fileset.psam.name}'s samples read for {fileset.pgen.name} are "
+                    "not the sample axis panel.samples_sha256 records"
+                )
+            return axis
+    raise InputError(f"{location}: no fileset is read for the whole sample axis")
+
+
+def _order(fileset: Fileset) -> list[int] | None:
+    return None if fileset.order is None else fileset.order.tolist()
+
+
+def _check_mask(
+    location: str, fileset: Fileset, masks: list[dict[str, Any]], axis: list[str]
+) -> None:
+    """`fileset` is read for exactly its mask's samples, at the mask's positions on the axis and
+    in their order (`mask_selection_problem`), or refused naming it and its mask, before any call
+    is decoded. A fileset none of whose rows the store kept is held to its mask too."""
+    try:
+        mask = masks[mask_index(fileset.mask, len(masks), f"{fileset.pgen.name}'s sample mask")]
+    except ValueError as broken:
+        raise InputError(f"{location}: {broken}") from broken
+    if len(fileset.subset) != int(mask["n"]):
+        raise InputError(
+            f"{location}: {fileset.pgen.name} is read for {len(fileset.subset)} samples, and its "
+            f"sample mask {fileset.mask} holds {mask['n']}: a sample outside a chromosome's mask "
+            "is never read as a genotype"
+        )
+    read = selected_iids(fileset.psam, fileset.subset.tolist(), _order(fileset))
+    if samples_sha256(read) != mask["samples_sha256"]:
+        raise InputError(
+            f"{location}: {fileset.psam.name}'s samples read for {fileset.pgen.name} are not its "
+            f"sample mask {fileset.mask}'s (their SHA-256 differs): a sample outside a "
+            "chromosome's mask is never read as a genotype"
+        )
+    problem = mask_selection_problem(read, axis, mask["samples"])
+    if problem is not None:
+        raise InputError(
+            f"{location}: {fileset.pgen.name}, sample mask {fileset.mask}, {problem}: a sample "
+            "outside a chromosome's mask is never read as a genotype"
+        )

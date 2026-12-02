@@ -70,6 +70,24 @@ def test_threshold_refusals_equal_the_test_store(
     assert reasons[0] == reasons[1]
 
 
+@pytest.mark.parametrize("query", ["clump", "proxies"])
+def test_a_threshold_refusal_precedes_a_key_s_lookup_as_in_the_test_store(
+    genotype_store: Path, query: str
+) -> None:
+    """A Genotype Store before 0.3.0 has one sample axis, and is judged in the LD Store's order:
+    the threshold first, before a key is looked up, so a key the lookup would refuse (a deletion
+    spelt reference first) never preempts `threshold_below_t_far` (opengwasdb#538)."""
+    reasons = []
+    for path in (TEST_STORE, genotype_store):
+        call = getattr(ogquery.ld.open(path), query)
+        args = (["22:1:TA:T"], [1]) if query == "clump" else (["22:1:TA:T"],)
+        with pytest.raises(Exception) as refused:
+            call(*args, r2=0.01, kb=5000)
+        assert isinstance(refused.value, ogquery.ld.Refusal), f"{path}: {refused.value!r}"
+        reasons.append(refused.value.reason)
+    assert reasons == [ogquery.ld.RefusalReason.THRESHOLD_BELOW_T_FAR] * 2
+
+
 @pytest.mark.parametrize("radius", [-1, 5000001])
 def test_region_refusal_equals_the_test_store(genotype_store: Path, radius: int) -> None:
     reasons = []

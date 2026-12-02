@@ -391,6 +391,22 @@ def test_a_store_without_partner_rows_is_refused_naming_the_component_and_the_wa
     assert seen == [], f"a store without Partner Rows fell back to {seen}"
 
 
+@pytest.mark.parametrize("query", ["clump", "proxies"])
+def test_a_store_without_partner_rows_is_refused_before_a_key_is_looked_up(
+    tmp_path: Path, query: str
+) -> None:
+    """Missing Partner Rows is refused before any read (ld-store §9), so a key the lookup itself
+    would refuse, a deletion spelt reference first in this sorted store, never preempts it: an LD
+    Store is judged in its own order, whatever a masked Genotype Store judges first
+    (opengwasdb#538)."""
+    old = ogquery.ld.open(_without_partner_rows(tmp_path))
+    names = ["22:1:TA:T"]
+    with pytest.raises(Exception) as refused:
+        _ask(old, query, names, np.ones(1), r2=0.01, kb=3000)
+    assert type(refused.value) is InputError, f"refused by {type(refused.value).__name__} first"
+    assert "Partner Rows" in str(refused.value)
+
+
 # --------------------------------------------------------------- components
 
 

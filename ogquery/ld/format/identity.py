@@ -6,9 +6,10 @@ A store holds one of two identities, and its `format_version` says which:
 - **Sorted** (LD Store 0.1.0 and 0.2.0, Genotype Store 0.1.0): keys spell both alleles sorted, an
   indel's too, and r is signed for A1, the allele sorted first. Its form is derived from the
   version, `SORTED_FORM`, and such a store records no `cpra_normal_form`.
-- **CPRA** (LD Store 0.3.0, Genotype Store 0.2.0): keys are CPRAs, `chrom:pos:REF:ALT` normalised
-  against GRCh38, and r is signed for ALT, as a 0.4.0 Store Release's statistics are. Such a store
-  records a `cpra_normal_form` entry, exactly a 0.4.0 release's, and is refused at open without one.
+- **CPRA** (LD Store 0.3.0, Genotype Store 0.2.0 and 0.3.0): keys are CPRAs, `chrom:pos:REF:ALT`
+  normalised against GRCh38, and r is signed for ALT, as a 0.4.0 Store Release's statistics are.
+  Such a store records a `cpra_normal_form` entry, exactly a 0.4.0 release's, and is refused at
+  open without one.
 
 `stored_form` is the one place a store's version is read for its form, and `key_columns` the one
 place the form names the variant table's columns. `require_ld_joinable` is the join guard every
@@ -33,7 +34,9 @@ from ogquery.ld.format.semantics import InputError
 
 #: The LD Store format that keys variants by CPRA and signs r for ALT (ld-store §13).
 LD_CPRA_SINCE: Final = (0, 3, 0)
-#: The Genotype Store format that does the same (genotype-store spec; opengwasdb#462).
+#: The Genotype Store format that does the same (genotype-store spec; opengwasdb#462), and every
+#: later one: 0.3.0, whose chromosomes are each read from their own sample mask (opengwasdb#538),
+#: keeps CPRA keys and ALT-signed r.
 GENOTYPE_CPRA_SINCE: Final = (0, 2, 0)
 #: The provenance key a CPRA store records its form under, as a 0.4.0 manifest does.
 CPRA_NORMAL_FORM_KEY: Final = "cpra_normal_form"
