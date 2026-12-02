@@ -642,7 +642,9 @@ def test_a_manifest_without_provenance_dbsnp_is_refused(built_0_4, tmp_path):
         (lambda d: d["vcf"].update(md5="AB" * 16), "vcf.md5"),
         (lambda d: d["merged"].update(sha256="cd" * 16), "merged.sha256"),
         (lambda d: d["merged"].update(bytes="5"), "merged.bytes"),
-        (lambda d: d["table"].update(format_version=2), "table.format_version"),
+        (lambda d: d["table"].update(format_version=3), "table.format_version"),
+        (lambda d: d["table"].update(format_version=True), "table.format_version"),
+        (lambda d: d["table"].update(format_version=2.0), "table.format_version"),
         (lambda d: d["table"].update(format="other"), "table.format"),
         (lambda d: d["table"].update(sequence_digest="ef" * 32), "sequence_digest"),
         (lambda d: d["variants"].update(named=-1), "variants.named"),
@@ -656,18 +658,41 @@ def test_a_malformed_provenance_dbsnp_is_refused(built_0_4, tmp_path, edit, matc
     _refused(release, MalformedDbsnpProvenance, match)
 
 
+def _table_version(version: int, disputed: int, absent: int = 0) -> Any:
+    """Declare dbSNP table `version` with `disputed` variants, moving `absent` by `absent`."""
+
+    def edit(d: dict[str, Any]) -> None:
+        d["table"]["format_version"] = version
+        d["variants"].update(disputed=disputed, absent=d["variants"]["absent"] + absent)
+
+    return edit
+
+
 def test_the_manifests_counts_must_equal_the_arrays(built_0_4, tmp_path):
+    """Table version 1's `disputed` counts unnamed variants, so the three counts sum to the
+    variants; version 2's counts named variants (the lowest of several rsids, opengwasdb
+    #541), so `named + absent` does and `disputed` is at most `named`."""
     for n, (key, edit) in enumerate(
         (
         ("named", lambda d: d["variants"].update(named=d["variants"]["named"] + 1,
                                                  absent=d["variants"]["absent"] - 1)),
         ("aliases", lambda d: d.update(aliases=d["aliases"] + 1)),
         (r"named \+ absent", lambda d: d["variants"].update(absent=d["variants"]["absent"] + 1)),
+        (r"named \+ absent \+ disputed", _table_version(1, 1)),
+        (r"named \+ absent is", _table_version(2, 1, absent=-1)),
+        (r"disputed .* more than named", _table_version(2, 10**6)),
+        (None, _table_version(1, 1, absent=-1)),
+        (None, _table_version(2, 1)),
         )
     ):
         release = Path(shutil.copytree(built_0_4("ragged_observed"), tmp_path / f"r{n}"))
         _edit_manifest(release, lambda m, edit=edit: edit(m["provenance"]["dbsnp"]))
-        _refused(release, MalformedDbsnpProvenance, key)
+        if key is None:
+            manifest = json.loads((release / "manifest.json").read_text(encoding="utf-8"))
+            assert manifest["provenance"]["dbsnp"]["variants"]["named"] >= 1  # 1 can be named
+            open_release(release).variant_axis(aliases=False)
+        else:
+            _refused(release, MalformedDbsnpProvenance, key)
 
 
 @HYBRID_ENTRY
