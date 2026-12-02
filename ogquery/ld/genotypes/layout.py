@@ -180,7 +180,7 @@ def psam_iids(psam: Path, *, panel: str | None = None) -> list[str]:
     where = f"panel {panel}: " if panel else ""
     if not psam.is_file():
         raise InputError(f"{where}{psam} does not exist")
-    lines = psam.read_text().splitlines()
+    lines = psam.read_text(encoding="utf-8").splitlines()
     if not lines or not lines[0].strip():
         raise InputError(f"{where}{psam.name} is empty, or its first line is blank")
     header = lines[0].split()
