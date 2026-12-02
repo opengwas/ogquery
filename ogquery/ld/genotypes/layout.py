@@ -35,6 +35,7 @@ __all__ = [
     "axis_order_problem",
     "check_input",
     "chromosome_samples",
+    "fileset_indexes",
     "header_names",
     "known_sexes",
     "mapped_arrays",
@@ -103,18 +104,51 @@ def open_filesets(root: Path, records: list[dict[str, Any]]) -> list[Fileset]:
     out = []
     for record in records:
         paths = {name: check_input(root, record[name]) for name in ("pgen", "psam", "pvar")}
+        try:
+            subset, order = fileset_indexes(record)
+        except ValueError as broken:
+            raise InputError(str(broken)) from broken
         out.append(
             Fileset(
                 paths["pgen"],
                 paths["psam"],
-                np.asarray(record["subset"], dtype=np.uint32),
-                None if record["order"] is None else np.asarray(record["order"], dtype=np.int64),
+                np.asarray(subset, dtype=np.uint32),
+                None if order is None else np.asarray(order, dtype=np.int64),
                 record["samples"],
                 record["panel"],
                 _fileset_mask(record),
             )
         )
     return out
+
+
+def fileset_indexes(record: Mapping[str, Any]) -> tuple[list[int], list[int] | None]:
+    """A fileset record's `subset` and `order`, judged before any is used to index or cast: each
+    subset index a whole number below its psam's `samples`, ascending and distinct, as pgenlib
+    selects them; `order`, when there is one, a permutation of the subset's positions. Else a
+    `ValueError` naming the fileset. The one check, at the reader's open and in opengwasdb's
+    validation: Python reads an index of −771 as one counted from the end, and a uint32 cast of
+    it overflows (opengwasdb#538)."""
+    name = Path(str(record["pgen"]["path"])).name
+    samples = whole_number(record["samples"], f"{name}'s samples")
+    subset, order = record["subset"], record["order"]
+    if not isinstance(subset, list):
+        raise ValueError(f"{name}'s subset is {type(subset).__name__}, not a list of indexes")
+    at = [whole_number(i, f"{name}'s subset index") for i in subset]
+    outside = [i for i in at if i >= samples]
+    if outside:
+        raise ValueError(f"{name}'s subset index {outside[0]} is outside its psam's {samples} "
+                         "samples")
+    if any(b <= a for a, b in zip(at, at[1:], strict=False)):
+        raise ValueError(f"{name}'s subset is not ascending and distinct, as pgenlib reads it")
+    if order is None:
+        return at, None
+    if not isinstance(order, list):
+        raise ValueError(f"{name}'s order is {type(order).__name__}, not a list of indexes")
+    permuted = [whole_number(i, f"{name}'s order index") for i in order]
+    if sorted(permuted) != list(range(len(at))):
+        raise ValueError(f"{name}'s order is not a permutation of its {len(at)} subset positions")
+    return at, permuted
 
 
 def _fileset_mask(record: Mapping[str, Any]) -> int:
