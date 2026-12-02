@@ -653,7 +653,8 @@ class VariantAxis:
         """The rows the rsids of a 0.4.0 release name, in the order asked, and the translation
         of each that dbSNP has merged (spec §4.0): one binary search of the rsid index, else
         one of the alias index and one of the rsid index for the current number. An rsid
-        neither holds names no row and gives no diagnostic; an alias whose current rsid the
+        neither holds names no row and is returned third, as absent (a `VariantMiss` of reason
+        `rsid_absent`, made by `resolve_cpra_identifiers`); an alias whose current rsid the
         rsid index lacks is a malformed release, not an absent rsid."""
         if not identifiers:
             return [], [], []

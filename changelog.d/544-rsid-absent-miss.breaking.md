@@ -5,3 +5,7 @@
   must handle the third; `MISS_REASONS` lists all three.
 - `VariantMissWarning` and `RsidAliasWarning` now hold their record as `args`, so a warning that crosses a process boundary
   (multiprocessing, pytest-xdist) is rebuilt as `cls(*args)`; before, that raised `AttributeError`.
+
+  **What breaks:** `VariantMissWarning` and `RsidAliasWarning` now carry their record in `args[0]`
+  (`miss`, `alias`), where `args[0]` was the message string; code that read the text from `args` must
+  use `str(warning)`, which is unchanged. `VariantMiss.reason` takes a third value, `rsid_absent`.
