@@ -3,3 +3,5 @@
   from "no association" (opengwas/opengwasdb#544). `identifier` is as asked; `cpra` and `variant_index` are `None`. Misses
   stay in the order asked, CPRAs and rsIDs interleaved. A consumer that assumed `reason` is `swapped_alleles` or `indel_absent`
   must handle the third; `MISS_REASONS` lists all three.
+- `VariantMissWarning` and `RsidAliasWarning` now hold their record as `args`, so a warning that crosses a process boundary
+  (multiprocessing, pytest-xdist) is rebuilt as `cls(*args)`; before, that raised `AttributeError`.

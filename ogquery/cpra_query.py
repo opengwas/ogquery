@@ -6,12 +6,14 @@ The query rules of spec §4.0, which `VariantAxis` applies to a release of the 0
   asked and its form after `trim_alleles` (the one owner of that rule, `ogquery.cpra`);
   one that is not well-formed is refused as a malformed ALID is (`MalformedIdentity`,
   `UnsupportedChromosome`);
-- an identifier the release lacks gives **no row**, and two misses are never bare: a
+- an identifier the release lacks gives **no row**, and these misses are never bare: a
   `VariantMiss` says an SNV or substitution was asked in the swapped spelling of a row
   the release holds (`swapped_alleles`), or that an indel is absent, naming the form the
   release spells indels in (`indel_absent`), or that an rsID is in neither the release's
   rsid index nor its alias index (`rsid_absent`: dbSNP does not know it, it names a site the
-  release does not hold, or the release withheld it).
+  release does not hold, or the release withheld it). An absent SNV or substitution CPRA whose
+  swap names no row is not recorded: the reader cannot say why, and the CLI names it
+  (`cpra_absent`, opengwasdb spec §19).
 
 A `VariantMiss` rides `Associations.misses` and is issued by `variants()` as a
 `VariantMissWarning`. An rsid dbSNP has merged finds its variant through the alias index, and
@@ -111,7 +113,12 @@ class RsidAliasWarning(UserWarning):
 
     def __init__(self, alias: RsidAlias) -> None:
         self.alias = alias
-        super().__init__(f"rsid merged: {alias.describe()}")
+        # `args` is the record, not the message: a warning that crosses a process boundary
+        # (multiprocessing, pytest-xdist) is rebuilt as `cls(*args)`, which a string cannot do.
+        super().__init__(alias)
+
+    def __str__(self) -> str:
+        return f"rsid merged: {self.alias.describe()}"
 
 
 class VariantMissWarning(UserWarning):
@@ -119,7 +126,10 @@ class VariantMissWarning(UserWarning):
 
     def __init__(self, miss: VariantMiss) -> None:
         self.miss = miss
-        super().__init__(f"variant not found: {miss.describe()}")
+        super().__init__(miss)  # the record, as `RsidAliasWarning`'s
+
+    def __str__(self) -> str:
+        return f"variant not found: {self.miss.describe()}"
 
 
 @dataclass(frozen=True)

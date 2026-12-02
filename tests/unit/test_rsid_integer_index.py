@@ -9,6 +9,7 @@ the index, the merged ones are in the alias index only, and one rsid names two r
 from __future__ import annotations
 
 import json
+import pickle
 import shutil
 import warnings
 from pathlib import Path
@@ -213,7 +214,14 @@ def test_an_absent_rsid_gives_no_row_and_a_named_miss(new, asked):
         assert (miss.identifier, miss.reason, miss.cpra, miss.variant_index) == (
             asked, "rsid_absent", None, None,
         )
-        assert q.variants([asked]) == {}
+        with pytest.warns(VariantMissWarning) as caught:
+            assert q.variants([asked]) == {}
+        [warned] = [w.message for w in caught if isinstance(w.message, VariantMissWarning)]
+        assert warned.miss == miss
+        # A warning crosses a process boundary rebuilt as `cls(*args)` (pytest-xdist) or
+        # pickled (multiprocessing): both give the record back, and the same message.
+        for rebuilt in (type(warned)(*warned.args), pickle.loads(pickle.dumps(warned))):
+            assert rebuilt.miss == miss and str(rebuilt) == str(warned)
 
 
 @pytest.mark.parametrize("asked", ["rs0", "rs00", "rs007", "rs01"])
