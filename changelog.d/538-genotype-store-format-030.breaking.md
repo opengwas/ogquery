@@ -13,7 +13,9 @@
   Genotype Stores of 0.1.0 and 0.2.0 read as before, every chromosome from their one sample
   axis; an older ogquery refuses a 0.3.0 Store as an unsupported format. The open also checks
   each fileset's selection against its mask's positions on the axis, in order, so a selection
-  whose digest was rewritten to match a female is still refused. `proxies` and `clump` judge a
+  whose digest was rewritten to match a female is still refused, and the fileset that sets the
+  axis must read it in its psam's own order (`layout.axis_order_problem`), so a permuted axis
+  cannot move a mask onto other samples. `proxies` and `clump` judge a
   request on a masked chromosome against that chromosome's own `t_far` as well as the Store's,
   refusing (`threshold_below_t_far`, naming the chromosome) what a Store of it alone would
   refuse, whether or not the request's keys are present: an Absent key is judged by the
@@ -22,5 +24,5 @@
   key's and an empty region's included), and a matrix over chromosomes of different t_far is an `LDMatrixByChromosome`, whose
   `t_far_by_chromosome` labels each cell's Bound. New: `Reader.t_far_of` and `LDStore.t_far_of`
   (an LD Store's is its own `t_far` for every chromosome); `answer_kinds` takes one t_far per
-  row; `layout.psam_iids`, `samples_sha256` and `selected_iids`, the one owners opengwasdb's
+  row; `layout.psam_iids`, `header_names`, `samples_sha256` and `selected_iids`, the one owners opengwasdb's
   build calls. Every LD Store, and every Genotype Store before 0.3.0, answers as before.

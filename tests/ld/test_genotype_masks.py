@@ -335,6 +335,28 @@ def test_a_fileset_whose_samples_and_digest_both_name_a_female_is_refused(
         ogquery.ld.open(store)
 
 
+def test_an_axis_permuted_by_its_own_fileset_is_refused(tmp_path: Path) -> None:
+    """The review's second tampering: X's fileset, which sets the axis, reads s4 and s0 swapped,
+    and Y's selection, subset and digest follow, so Y's mask positions (s0-s3 on the true axis)
+    now name s4, a female. Every record agrees with every other; only the psam's own order can
+    tell. The axis is the anchor's psam order (ADR 0113, decision 1), so the open refuses the
+    anchor's permutation, naming it, before any call is decoded. Read, Y's r(a, b) flips sign."""
+    store = write_store(tmp_path)
+    document = json.loads((store / "zarr.json").read_text(encoding="utf-8"))
+    record = document["attributes"]["genotype_store"]
+    x, y = record["filesets"]
+    x["order"] = [4, 1, 2, 3, 0, 5, 6, 7]
+    y["subset"], y["order"] = [1, 2, 3, 4], [3, 0, 1, 2]
+    record["sample_masks"][1]["samples_sha256"] = samples_sha256(["s4", "s1", "s2", "s3"])
+    assert record["panel"]["samples_sha256"] == samples_sha256([f"s{i}" for i in range(N)]), (
+        "the axis's digest is of the set, so it cannot see the swap"
+    )
+    assert record["sample_masks"][1]["samples"] == MALES
+    (store / "zarr.json").write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ogquery.ld.InputError, match=r"x\.pgen.*psam's own order"):
+        ogquery.ld.open(store)
+
+
 def test_each_chromosome_s_samples_are_read_from_the_record(masked: Any) -> None:
     from ogquery.ld.genotypes.layout import chromosome_samples
 

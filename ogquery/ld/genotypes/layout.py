@@ -173,6 +173,12 @@ def samples_sha256(iids: Sequence[str]) -> str:
     return hashlib.sha256(("\n".join(sorted(iids)) + "\n").encode()).hexdigest()
 
 
+def header_names(header: Sequence[str]) -> list[str]:
+    """A plink `#…` header's column names, the `#` dropped: a psam's (`#IID`, `#FID IID`) and a
+    PC File's alike. The one owner: `psam_iids` and opengwasdb's input readers parse with it."""
+    return [header[0].lstrip("#"), *header[1:]]
+
+
 def psam_iids(psam: Path, *, panel: str | None = None) -> list[str]:
     """A psam's IIDs, in its order: its `IID` column, under a `#IID` or `#FID IID` header. A
     psam that is missing, empty, or has no IID column is an `InputError` naming it (and the
@@ -183,8 +189,7 @@ def psam_iids(psam: Path, *, panel: str | None = None) -> list[str]:
     lines = psam.read_text(encoding="utf-8").splitlines()
     if not lines or not lines[0].strip():
         raise InputError(f"{where}{psam.name} is empty, or its first line is blank")
-    header = lines[0].split()
-    names = [header[0].lstrip("#"), *header[1:]]
+    names = header_names(lines[0].split())
     if "IID" not in names:
         raise InputError(f"{where}{psam.name} has no IID column in its header")
     column = names.index("IID")
@@ -199,6 +204,21 @@ def selected_iids(
     iids = psam_iids(psam)
     read = [iids[int(at)] for at in subset]
     return read if order is None else [read[int(at)] for at in order]
+
+
+def axis_order_problem(subset: Sequence[int], order: Sequence[int] | None) -> str | None:
+    """Why the fileset that sets the sample axis does not read it in its psam's own order, or
+    None (opengwasdb#538, ADR 0113 decision 1). The axis is that psam's kept IIDs in the psam's
+    order, so its selection is ascending and unpermuted. Judged only against itself, a permuted
+    anchor would move every mask's positions onto other samples with every digest still agreeing,
+    since `samples_sha256` hashes a set. The one owner: the reader's open and opengwasdb's
+    validation both ask it."""
+    at = [int(i) for i in subset]
+    if any(b <= a for a, b in zip(at, at[1:], strict=False)):
+        return "selects its samples out of its psam's own order (its subset is not ascending)"
+    if order is not None and [int(i) for i in order] != list(range(len(at))):
+        return "permutes its samples out of its psam's own order"
+    return None
 
 
 def mask_selection_problem(

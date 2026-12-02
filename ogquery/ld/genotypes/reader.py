@@ -33,6 +33,7 @@ from ogquery.ld.genotypes.layout import (
     READABLE,
     ChromosomeSamples,
     Fileset,
+    axis_order_problem,
     chromosome_samples,
     mapped_arrays,
     mask_selection_problem,
@@ -541,10 +542,17 @@ def _axis(
     location: str, record: dict[str, Any], filesets: list[Fileset], masks: list[dict[str, Any]]
 ) -> list[str]:
     """The sample axis's IIDs, in its order: the selection of the first fileset read for a mask
-    of the whole axis (`panel.n` samples, `panel.samples_sha256`'s), which a store must have."""
+    of the whole axis (`panel.n` samples, `panel.samples_sha256`'s), which a store must have, read
+    in its psam's own order (`axis_order_problem`), so the axis is the psam's, not its own."""
     n, digest = record["panel"]["n"], record["panel"]["samples_sha256"]
     for fileset in filesets:
         if 0 <= fileset.mask < len(masks) and masks[fileset.mask]["n"] == n:
+            problem = axis_order_problem(fileset.subset.tolist(), _order(fileset))
+            if problem is not None:
+                raise InputError(
+                    f"{location}: {fileset.pgen.name} sets the sample axis and {problem}; the "
+                    "axis is the psam's own order (ADR 0113, decision 1)"
+                )
             axis = selected_iids(fileset.psam, fileset.subset.tolist(), _order(fileset))
             if samples_sha256(axis) != digest:
                 raise InputError(
