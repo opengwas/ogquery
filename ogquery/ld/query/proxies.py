@@ -14,6 +14,7 @@ from ogquery.ld.query.requests import (
     absent_chromosomes,
     judge_chromosomes,
     published_t_far,
+    window_before_lookup,
     window_of,
 )
 from ogquery.ld.query.results import Proxies
@@ -22,8 +23,10 @@ from ogquery.ld.query.results import Proxies
 def proxies(reader: Reader, alids: Sequence[str], *, r2: float, kb: float) -> Proxies:
     """Every partner of each present ALID within kb × 1,000 bp with r̂² ≥ r2 (ogld#6).
 
-    Judged first by each masked chromosome the request names (`judge_chromosomes`), then by
-    `ogquery.ld.query.requests.window_of`, which asks
+    Judged by `ogquery.ld.query.requests.window_of` before a key is looked up
+    (`window_before_lookup`), or, in a Genotype Store that reads a chromosome from its own sample
+    mask, first by each chromosome the request names (`judge_chromosomes`) and then by it.
+    `window_of` asks
     `ogquery.ld.format.judge_partner_request`: it refuses a store that holds no Partner Rows and
     a
     threshold below the store's own t_partner within `near_bp`, naming the store and both numbers,
@@ -33,17 +36,18 @@ def proxies(reader: Reader, alids: Sequence[str], *, r2: float, kb: float) -> Pr
     §8.3). A row asked for twice is answered twice, and the reader filters on the positions it
     keeps, so the only string read is the ALIDs of the proxies kept.
     """
+    early = window_before_lookup(reader, r2=r2, kb=kb)
     found = reader.rows_of(alids)
     absent = tuple(alid for alid, row in zip(alids, found, strict=True) if row < 0)
     present = [alid for alid, row in zip(alids, found, strict=True) if row >= 0]
     queries = found[found >= 0]
     chrom, query_position = reader.loci_of(queries)
-    # Judged, and published, by every chromosome the request names, its Absent keys' too, and
-    # first: a request a masked chromosome refuses is refused naming that chromosome's t_far,
-    # as a Store of it alone names it, though the Store's own would refuse it too.
+    # Judged, and published, by every chromosome the request names, its Absent keys' too; in a
+    # masked Store first, so a request a masked chromosome refuses is refused naming that
+    # chromosome's t_far, as a Store of it alone names it, though the Store's own would refuse it.
     named = [*chrom.tolist(), *absent_chromosomes(reader, absent)]
     judge_chromosomes(reader, named, r2=r2, kb=kb)
-    window = window_of(reader, r2=r2, kb=kb)
+    window = window_of(reader, r2=r2, kb=kb) if early is None else early
 
     owner, partner, r = _partner_rows(reader, queries, chrom)
     keep = (r * r >= r2) & (partner != queries[owner])

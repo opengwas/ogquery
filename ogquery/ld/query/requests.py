@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from typing import Any, cast
 
 from ogquery.alid import cpra_locus, sorted_alid_locus
 from ogquery.ld.format import Decision, judge_partner_request
@@ -34,13 +35,41 @@ def window_of(reader: Reader, *, r2: float, kb: float) -> float:
     return decision.window_bp
 
 
+def window_before_lookup(reader: Reader, *, r2: float, kb: float) -> float | None:
+    """The request's window, judged before any key is looked up, or None for a store whose
+    request is judged by its chromosomes first (opengwasdb#538).
+
+    Every LD Store, and every Genotype Store but one that reads a chromosome from its own sample
+    mask, is judged here, in the order it always was: missing Partner Rows and the thresholds are
+    refused before any read (ld-store §9), so a key the lookup would refuse never preempts them.
+    A masked store's request is judged once its keys have named their chromosomes
+    (`judge_chromosomes`, then `window_of`); its Partner Rows, which it computes, are still
+    required here, before any read."""
+    if reads_masked_chromosomes(reader):
+        reader.require_partner_rows()
+        return None
+    return window_of(reader, r2=r2, kb=kb)
+
+
+def reads_masked_chromosomes(reader: Reader) -> bool:
+    """Whether some chromosome the store holds has a t_far of its own, not the store's: a Genotype
+    Store of 0.3.0 that reads it from a sample mask of fewer samples (opengwasdb#538). An LD
+    Store, a Genotype Store before 0.3.0 and a 0.3.0 Store of one mask record none."""
+    p = cast("Mapping[str, Any]", reader.provenance)
+    if "sample_masks" not in p:
+        return False
+    return any(reader.t_far_of(str(c)) != p["t_far"] for c in p["chromosomes"])
+
+
 def judge_chromosomes(reader: Reader, chromosomes: Iterable[str], *, r2: float, kb: float) -> None:
     """Refuse the request on any of `chromosomes` whose own t_far (`Reader.t_far_of`) is not the
     store's and does not answer it, naming the chromosome and its t_far (opengwasdb#538): a
     chromosome a Genotype Store reads from its own sample mask keeps its pairs at its own floor,
     so a request a Store of it alone would refuse is refused here too, never answered from that
-    floor in silence. `window_of` has judged the store's own t_far first; a chromosome at it adds
-    nothing, so every LD Store is judged exactly as before."""
+    floor in silence. A chromosome at the store's own t_far adds nothing, so every LD Store is
+    judged exactly as before. In a store that reads a chromosome from its own mask
+    (`reads_masked_chromosomes`) this runs before `window_of`, so a refusal names the chromosome's
+    t_far; in any other store `window_of` has judged the request first (`window_before_lookup`)."""
     p = reader.provenance
     for chrom in sorted({str(c) for c in chromosomes}):
         t_far = reader.t_far_of(chrom)
