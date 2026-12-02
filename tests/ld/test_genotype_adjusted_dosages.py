@@ -11,8 +11,9 @@ floor), so it is NaN there and -1/3 here.
 
 `GenotypeReader.dosages(rows)` returns the same rows' dosages as decoded (m x n), the calls a
 build counts alleles from, columns in `chromosome_iids`' order. Both are read from a store of
-format 0.3.0 or later only: before it, rows are signed for A1 and every chromosome is read from one
-sample axis, so a store of 0.1.0 (the Test Panel's) is refused, naming its format.
+format 0.3.0 or later only: before it, a store has no per-chromosome sample masks and every
+chromosome is read from one sample axis (a 0.2.0 store's rows are signed for ALT, ADR 0111; a 0.1.0
+store's for A1), so a store of 0.1.0 (the Test Panel's) is refused, naming its format.
 """
 
 from __future__ import annotations

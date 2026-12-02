@@ -407,9 +407,10 @@ class GenotypeReader(ComponentWorkers):
         return rows, self.chromosome_samples(str(names[0]))
 
     def _require_masks(self, what: str) -> None:
-        """Refuse a store before 0.3.0, naming its format: its rows are signed for A1, not ALT,
-        and every chromosome is read from its one sample axis, so what a CPRA-native read asks
-        of it (ALT-signed dosages on a chromosome's own samples) it does not hold."""
+        """Refuse a store before 0.3.0, naming its format: it has no per-chromosome sample masks,
+        so every chromosome is read from its one sample axis, and what a CPRA-native read asks of
+        it (dosages on a chromosome's own samples) it does not hold. A 0.2.0 store's rows are
+        signed for ALT already (opengwas/opengwasdb ADR 0111); a 0.1.0 store's for A1."""
         version = self.provenance.get("format_version")
         if READABLE.index(str(version)) < READABLE.index(MASKED_SINCE):
             raise InputError(
