@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from ogquery.alid import cpra_locus, sorted_alid_locus
 from ogquery.ld.format import Decision, judge_partner_request
 from ogquery.ld.query.reader import Reader
 
@@ -67,3 +68,27 @@ def published_t_far(reader: Reader, chromosomes: Iterable[str]) -> float:
     unstored pair of each, or the store's own when there are none (opengwasdb#538)."""
     held = [reader.t_far_of(str(c)) for c in set(chromosomes)]
     return max(held) if held else float(reader.provenance["t_far"])
+
+
+def absent_chromosomes(reader: Reader, absent: Iterable[str]) -> list[str]:
+    """The chromosome each Absent key names, where the store holds that chromosome
+    (opengwasdb#538). A request is judged, and its Bound published, by every chromosome it names,
+    present or not: a Store of Y alone refuses r² 0.05 before it looks a key up, so an Absent Y
+    key in the one Store is judged by Y's t_far too, never answered empty at the Store's. A key
+    that names no chromosome (malformed), or one the store does not hold, names none here: no
+    t_far but the Store's is recorded for it, and the Store's has judged the request already."""
+    named = []
+    for key in absent:
+        locus = cpra_locus(key) or sorted_alid_locus(key)
+        if locus is not None and holds_chromosome(reader, locus[0]):
+            named.append(locus[0])
+    return named
+
+
+def holds_chromosome(reader: Reader, chrom: str) -> bool:
+    """Whether the store's Variant Set holds `chrom`: `chromosome_range` refuses one it does not."""
+    try:
+        reader.chromosome_range(chrom)
+    except ValueError:
+        return False
+    return True

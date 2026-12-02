@@ -16,8 +16,10 @@
   whose digest was rewritten to match a female is still refused. `proxies` and `clump` judge a
   request on a masked chromosome against that chromosome's own `t_far` as well as the Store's,
   refusing (`threshold_below_t_far`, naming the chromosome) what a Store of it alone would
-  refuse; `Proxies.t_far` and `LDMatrix.t_far` publish the largest t_far of the chromosomes they
-  hold, and a matrix over chromosomes of different t_far is an `LDMatrixByChromosome`, whose
+  refuse, whether or not the request's keys are present: an Absent key is judged by the
+  chromosome it names, where the Store holds that chromosome. `Proxies.t_far` and
+  `LDMatrix.t_far` publish the largest t_far of the chromosomes the request names (an Absent
+  key's and an empty region's included), and a matrix over chromosomes of different t_far is an `LDMatrixByChromosome`, whose
   `t_far_by_chromosome` labels each cell's Bound. New: `Reader.t_far_of` and `LDStore.t_far_of`
   (an LD Store's is its own `t_far` for every chromosome); `answer_kinds` takes one t_far per
   row; `layout.psam_iids`, `samples_sha256` and `selected_iids`, the one owners opengwasdb's

@@ -40,6 +40,7 @@ from test_genotype_non_autosomes import (
     _pin,
     _sha256,
     _write_pgen,
+    adjusted,
     write_variant_table,
 )
 
@@ -52,7 +53,9 @@ pytestmark = pytest.mark.genotype
 N = 8
 SCALE = 511
 DIGEST = "263979d2475a76b5396c58dbeee0138d3548cf5011f53f2189662466c789e258"
-X_POSITIONS = (30_000_000, 30_100_000, 30_200_000)
+#: X's third variant lies 3.9-4.0 Mb from the others, beyond near_bp: its pairs, r² = 0.111, are
+#: kept only at X's far floor, and Y's (0.2) would drop them.
+X_POSITIONS = (30_000_000, 30_100_000, 34_000_000)
 Y_POSITIONS = (15_000_000, 15_100_000, 15_200_000, 19_000_000)
 #: Y's ALT dosages over the eight psam samples: the males' (s0-s3) as the docstring has them, and
 #: the females' (s4-s7) planted, 2 2 2 2 or 0 0 0 0, which change r wherever they are read.
@@ -98,12 +101,6 @@ def _write_variants(
     )
 
 
-def _adjusted(dosages: npt.NDArray[np.float64], n: int) -> tuple[Any, Any]:
-    basis = np.full((n, 1), 1 / np.sqrt(n))
-    projection = dosages @ basis
-    return projection, np.sqrt((dosages**2).sum(axis=1) - (projection**2).sum(axis=1))
-
-
 def write_store(tree: Path, *, y_subset: list[int] = MALES) -> Path:
     """The two-chromosome store of the module docstring, beside its X and Y filesets; Y's pgen is
     read for `y_subset`, which a test may set to more than Y's mask."""
@@ -116,12 +113,12 @@ def write_store(tree: Path, *, y_subset: list[int] = MALES) -> Path:
         shutil.rmtree(store / name)
     cpras = [f"X:{p}:A:C" for p in X_POSITIONS] + [f"Y:{p}:A:C" for p in Y_POSITIONS]
     _write_variants(store, cpras, [*X_POSITIONS, *Y_POSITIONS])
-    x_projection, x_norm = _adjusted(MIXED, N)
-    y_projection, y_norm = _adjusted(Y_DOSAGES[:, MALES], len(MALES))
+    x_basis, x_projection, x_norm = adjusted(MIXED)
+    y_basis, y_projection, y_norm = adjusted(Y_DOSAGES[:, MALES])
     arrays = store / "genotypes"
     arrays.mkdir()
     for name, array in {
-        "basis": np.vstack([np.full((N, 1), 1 / np.sqrt(N)), np.full((4, 1), 0.5)]),
+        "basis": np.vstack([x_basis, y_basis]),
         "projection": np.vstack([x_projection, y_projection]),
         "norm": np.concatenate([x_norm, y_norm]),
         "sign": np.ones(7),
@@ -228,6 +225,67 @@ def test_a_request_below_a_masked_chromosome_s_t_far_is_refused_naming_it(
         ask(y)
     assert refused.value.reason is RefusalReason.THRESHOLD_BELOW_T_FAR
     assert len(ask(x)) > 0, "X, read from the whole axis, is answered at the Store's t_far"
+
+
+def _ask(reader: Any, query: str, alids: list[str]) -> Any:
+    """`query` for `alids` at r² 0.05 over 5 Mb: above the Store's t_far, below Y's."""
+    if query == "proxies":
+        return reader.proxies(alids, r2=0.05, kb=5000)
+    return reader.clump(alids, np.arange(len(alids), 0, -1.0), r2=0.05, kb=5000)
+
+
+@pytest.mark.parametrize("query", ["proxies", "clump"])
+def test_an_absent_key_on_a_masked_chromosome_is_judged_by_that_chromosome(
+    masked: Any, query: str
+) -> None:
+    """`Y:1:A:C` is not in the store. A Store of Y alone refuses r² 0.05 before it looks a key up,
+    so the one Store refuses it too, naming Y, alone or beside a present X key: answered, it would
+    read as "no proxy" where Y holds no pair below 0.2 to say so."""
+    from ogquery.ld import Refusal
+
+    absent = "Y:1:A:C"
+    assert masked.matrix([absent]).absent == (absent,), "the key is Absent"
+    for alids in ([absent], [absent, f"X:{X_POSITIONS[0]}:A:C"]):
+        with pytest.raises(Refusal, match=r"chromosome Y.*t_far=0\.2"):
+            _ask(masked, query, alids)
+
+
+@pytest.mark.parametrize("query", ["proxies", "clump"])
+def test_an_absent_key_on_a_chromosome_the_store_does_not_hold_stays_absent(
+    masked: Any, query: str
+) -> None:
+    """Chromosome 1 is not in the store, which has no t_far of its own for it: the key is Absent,
+    and the request is judged by the Store's t_far alone, as before."""
+    found = _ask(masked, query, ["1:1000:A:C"])
+    assert found.absent == ("1:1000:A:C",) and len(found) == 0
+
+
+def test_an_empty_region_or_matrix_on_a_masked_chromosome_publishes_its_own_t_far(
+    masked: Any,
+) -> None:
+    """A region of Y holding no variant, and a matrix of an absent Y key, bound every pair they
+    could hold by Y's t_far (0.2), not the Store's: their Bound is Y's whether or not a variant is
+    there. A region of X does the same with X's."""
+    empty = masked.region("Y", 1_000_000, 100_000)
+    assert len(empty.variants) == 0, "the region holds no variant"
+    assert empty.t_far == Y_T_FAR
+    assert masked.matrix(["Y:1:A:C"]).t_far == Y_T_FAR
+    assert masked.region("X", 1_000_000, 100_000).t_far == masked.t_far < Y_T_FAR
+
+
+def test_far_x_pairs_beside_y_are_labelled_by_x_s_own_bound(masked: Any) -> None:
+    """X's third variant is beyond near_bp of the others, and their r², 0.111, is above X's t_far
+    and below Y's: in a matrix with Y those cells are stored, at X's floor. Labelled or kept by
+    Y's t_far, they would be dropped or refused as a number below t_far."""
+    x = [f"X:{p}:A:C" for p in X_POSITIONS]
+    y = [f"Y:{p}:A:C" for p in Y_POSITIONS]
+    assert X_POSITIONS[2] - X_POSITIONS[1] > masked.near_bp, "a far X pair"
+    both = masked.matrix([*x, *y])
+    np.testing.assert_array_equal(both.r[:3, :3], X_R)
+    assert masked.t_far < X_R[0, 2] ** 2 < Y_T_FAR
+    kinds = both.kinds()
+    assert kinds[0, 2] == "stored" and kinds[1, 2] == "stored"
+    assert kinds[4, 6] == "bound", "Y's (b, d) is Y's Bound"
 
 
 def test_a_matrix_publishes_each_chromosome_s_own_bound(masked: Any) -> None:

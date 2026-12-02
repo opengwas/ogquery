@@ -10,7 +10,12 @@ import numpy.typing as npt
 from ogquery.ld.format import Codes
 from ogquery.ld.format.geometry import global_rows, local_rows, owners
 from ogquery.ld.query.reader import Reader
-from ogquery.ld.query.requests import judge_chromosomes, published_t_far, window_of
+from ogquery.ld.query.requests import (
+    absent_chromosomes,
+    judge_chromosomes,
+    published_t_far,
+    window_of,
+)
 from ogquery.ld.query.results import Proxies
 
 
@@ -34,7 +39,9 @@ def proxies(reader: Reader, alids: Sequence[str], *, r2: float, kb: float) -> Pr
     present = [alid for alid, row in zip(alids, found, strict=True) if row >= 0]
     queries = found[found >= 0]
     chrom, query_position = reader.loci_of(queries)
-    judge_chromosomes(reader, chrom.tolist(), r2=r2, kb=kb)
+    # Judged, and published, by every chromosome the request names, its Absent keys' too.
+    named = [*chrom.tolist(), *absent_chromosomes(reader, absent)]
+    judge_chromosomes(reader, named, r2=r2, kb=kb)
 
     owner, partner, r = _partner_rows(reader, queries, chrom)
     keep = (r * r >= r2) & (partner != queries[owner])
@@ -58,7 +65,7 @@ def proxies(reader: Reader, alids: Sequence[str], *, r2: float, kb: float) -> Pr
         absent=absent,
         r2_min=r2,
         window_bp=window,
-        t_far=published_t_far(reader, chrom.tolist()),
+        t_far=published_t_far(reader, named),
     )
 
 

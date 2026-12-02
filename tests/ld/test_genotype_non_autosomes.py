@@ -195,12 +195,21 @@ def write_variant_table(
                        compressors=ZstdCodec(level=3))
 
 
+def adjusted(
+    dosages: npt.NDArray[np.float64],
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """The intercept-only basis of `dosages`' samples, and each row's projection on it and its
+    residual norm: a store's arrays at k = 0, as the engine's build writes them."""
+    n = dosages.shape[1]
+    basis = np.full((n, 1), 1 / np.sqrt(n))
+    projection = dosages @ basis
+    return basis, projection, np.sqrt((dosages**2).sum(axis=1) - (projection**2).sum(axis=1))
+
+
 def _write_arrays(store: Path, identities: Any, dosages: npt.NDArray[np.float64]) -> None:
     arrays = store / "genotypes"
     arrays.mkdir()
-    basis = np.full((N, 1), 1 / np.sqrt(N))
-    projection = dosages @ basis
-    norm = np.sqrt((dosages**2).sum(axis=1) - (projection**2).sum(axis=1))
+    basis, projection, norm = adjusted(dosages)
     sign = np.array([1.0 if i.a1_is_alt else -1.0 for i in identities])
     for name, array in {
         "basis": basis, "projection": projection, "norm": norm, "sign": sign,
