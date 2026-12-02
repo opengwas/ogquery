@@ -227,6 +227,34 @@ def test_a_request_below_a_masked_chromosome_s_t_far_is_refused_naming_it(
     assert len(ask(x)) > 0, "X, read from the whole axis, is answered at the Store's t_far"
 
 
+@pytest.mark.parametrize("query", ["proxies", "clump"])
+def test_a_restricted_chromosome_at_the_store_s_own_t_far_is_still_judged_first(
+    tmp_path: Path, query: str
+) -> None:
+    """The chromosome-first order is the Store's for holding a restricted mask, not for its
+    floors differing (review 538c): at axis n 25,000 and Y n 22,000 both t_far are capped at
+    0.001. Here Y's recorded t_far and floor are the Store's own; Y is still read from 4 of the
+    8 samples, so a request below that t_far on Y is refused naming chromosome Y."""
+    from ogquery.ld import Refusal, RefusalReason
+
+    store = write_store(tmp_path)
+    document = json.loads((store / "zarr.json").read_text(encoding="utf-8"))
+    record = document["attributes"]["genotype_store"]
+    y = record["chromosomes"]["Y"]
+    y["t_far"], y["far_code_floor"] = record["t_far"], record["far_code_floor"]
+    assert y["n"] < record["panel"]["n"], "Y's mask is restricted"
+    (store / "zarr.json").write_text(json.dumps(document), encoding="utf-8")
+    alids = [f"Y:{p}:A:C" for p in Y_POSITIONS]
+    below = record["t_far"] / 2
+    with ogquery.ld.open(store) as reader, pytest.raises(Refusal) as refused:
+        if query == "proxies":
+            reader.proxies(alids, r2=below, kb=5000)
+        else:
+            reader.clump(alids, np.arange(len(alids), 0, -1.0), r2=below, kb=5000)
+    assert refused.value.reason is RefusalReason.THRESHOLD_BELOW_T_FAR
+    assert "chromosome Y" in str(refused.value), str(refused.value)
+
+
 def _ask(reader: Any, query: str, alids: list[str]) -> Any:
     """`query` for `alids` at r² 0.05 over 5 Mb: above the Store's t_far, below Y's."""
     if query == "proxies":

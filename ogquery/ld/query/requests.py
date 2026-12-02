@@ -52,29 +52,40 @@ def window_before_lookup(reader: Reader, *, r2: float, kb: float) -> float | Non
 
 
 def reads_masked_chromosomes(reader: Reader) -> bool:
-    """Whether some chromosome the store holds has a t_far of its own, not the store's: a Genotype
-    Store of 0.3.0 that reads it from a sample mask of fewer samples (opengwasdb#538). An LD
-    Store, a Genotype Store before 0.3.0 and a 0.3.0 Store of one mask record none."""
+    """Whether the store holds a restricted mask: some chromosome read from fewer samples than
+    its sample axis holds, a Genotype Store of 0.3.0 with Y or MT beside the autosomes
+    (opengwasdb#538). Keyed on the mask, never on the floors: at a large n both t_far are capped
+    at 0.001 (an axis of 25,000 and Y's 22,000) and are equal, yet Y is still restricted. An LD
+    Store, a Genotype Store before 0.3.0 and a 0.3.0 Store of one mask hold none."""
+    return bool(restricted_chromosomes(reader))
+
+
+def restricted_chromosomes(reader: Reader) -> frozenset[str]:
+    """The chromosomes the store reads from a mask of fewer samples than its axis (its `n` below
+    `panel.n`), which the reader validated at open; none in a store without `sample_masks`."""
     p = cast("Mapping[str, Any]", reader.provenance)
     if "sample_masks" not in p:
-        return False
-    return any(reader.t_far_of(str(c)) != p["t_far"] for c in p["chromosomes"])
+        return frozenset()
+    axis = p["panel"]["n"]
+    return frozenset(str(c) for c, entry in p["chromosomes"].items() if entry["n"] != axis)
 
 
 def judge_chromosomes(reader: Reader, chromosomes: Iterable[str], *, r2: float, kb: float) -> None:
-    """Refuse the request on any of `chromosomes` whose own t_far (`Reader.t_far_of`) is not the
-    store's and does not answer it, naming the chromosome and its t_far (opengwasdb#538): a
-    chromosome a Genotype Store reads from its own sample mask keeps its pairs at its own floor,
-    so a request a Store of it alone would refuse is refused here too, never answered from that
-    floor in silence. A chromosome at the store's own t_far adds nothing, so every LD Store is
-    judged exactly as before. In a store that reads a chromosome from its own mask
-    (`reads_masked_chromosomes`) this runs before `window_of`, so a refusal names the chromosome's
-    t_far; in any other store `window_of` has judged the request first (`window_before_lookup`)."""
+    """Refuse the request on any of `chromosomes` read from a restricted mask
+    (`restricted_chromosomes`) whose own t_far (`Reader.t_far_of`) does not answer it, naming the
+    chromosome and its t_far (opengwasdb#538): a chromosome a Genotype Store reads from its own
+    sample mask keeps its pairs at its own floor, so a request a Store of it alone would refuse is
+    refused here too, naming it, never answered from that floor in silence, and so even where its
+    t_far equals the store's. A chromosome of the whole axis adds nothing, so every LD Store is
+    judged exactly as before. In a store with a restricted mask (`reads_masked_chromosomes`) this
+    runs before `window_of`; in any other store `window_of` has judged the request first
+    (`window_before_lookup`)."""
     p = reader.provenance
+    restricted = restricted_chromosomes(reader)
     for chrom in sorted({str(c) for c in chromosomes}):
-        t_far = reader.t_far_of(chrom)
-        if t_far == p["t_far"]:
+        if chrom not in restricted:
             continue
+        t_far = reader.t_far_of(chrom)
         decision = judge_partner_request(
             r2=r2,
             kb=kb,

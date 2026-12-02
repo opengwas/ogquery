@@ -23,9 +23,11 @@
   request on a masked chromosome against that chromosome's own `t_far` as well as the Store's,
   refusing (`threshold_below_t_far`, naming the chromosome) what a Store of it alone would
   refuse, whether or not the request's keys are present: an Absent key is judged by the
-  chromosome it names, where the Store holds that chromosome, and in a Store that reads a
-  chromosome from a mask of fewer samples the chromosomes are judged before the Store's own
-  t_far, so a refusal names the masked chromosome's t_far at any r². Every other store is judged
+  chromosome it names, where the Store holds that chromosome, and in a Store that holds a
+  restricted mask (a chromosome read from fewer samples than its axis,
+  `requests.restricted_chromosomes`) those chromosomes are judged before the Store's own t_far,
+  even where their t_far equals it (both capped at 0.001), so a refusal names the masked
+  chromosome and its t_far at any r². Every other store is judged
   in its old order, before any key is looked up, so missing Partner Rows or a threshold refusal
   is never preempted by a key the lookup refuses (`requests.window_before_lookup`). `Proxies.t_far` and
   `LDMatrix.t_far` publish the largest t_far of the chromosomes the request names (an Absent
