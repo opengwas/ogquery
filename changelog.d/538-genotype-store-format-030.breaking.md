@@ -36,4 +36,7 @@
   (an LD Store's is its own `t_far` for every chromosome); `answer_kinds` takes one t_far per
   row; `layout.psam_iids`, `header_names`, `psam_column`, `known_sexes` (with the SEX codes `MALE`
   and `FEMALE`), `samples_sha256` and `selected_iids`, the one owners opengwasdb's
-  build calls. Every LD Store, and every Genotype Store before 0.3.0, answers as before.
+  build calls; and `layout.fileset_indexes`, which judges a fileset's `subset` and `order` (whole
+  numbers within its psam's samples, the subset ascending, the order a permutation) before the
+  open casts them, refusing one outside its range by name, not with an `OverflowError`; opengwasdb's
+  validation calls it too. Every LD Store, and every Genotype Store before 0.3.0, answers as before.

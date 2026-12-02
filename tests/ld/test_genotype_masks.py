@@ -483,3 +483,26 @@ def _drop_y_rows(store: Path) -> None:
     document = json.loads((store / "zarr.json").read_text(encoding="utf-8"))
     document["attributes"]["genotype_store"]["n_variants"] = 3
     (store / "zarr.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("subset", -8), ("subset", 8), ("subset", 0.0), ("order", [1, 0, 0, 3]), ("order", [-1])],
+)
+def test_a_fileset_s_subset_or_order_index_outside_its_range_is_refused_at_open(
+    tmp_path: Path, field: str, value: Any
+) -> None:
+    """Y's subset and order are whole numbers within its psam's samples and its subset's
+    positions, judged before any is cast or used (opengwas/opengwasdb#538, review 538c round 2):
+    a subset index of −8 reached the uint32 cast and raised OverflowError, not a refusal."""
+    store = write_store(tmp_path)
+    document = json.loads((store / "zarr.json").read_text(encoding="utf-8"))
+    y = document["attributes"]["genotype_store"]["filesets"][1]
+    assert y["subset"] == MALES and y["samples"] == N
+    if field == "subset":
+        y["subset"][0] = value
+    else:
+        y["order"] = value
+    (store / "zarr.json").write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ogquery.ld.InputError, match=rf"y\.pgen's {field}"):
+        ogquery.ld.open(store)
