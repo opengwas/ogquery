@@ -15,11 +15,15 @@
   each fileset's selection against its mask's positions on the axis, in order, so a selection
   whose digest was rewritten to match a female is still refused, and the fileset that sets the
   axis must read it in its psam's own order (`layout.axis_order_problem`), so a permuted axis
-  cannot move a mask onto other samples. `proxies` and `clump` judge a
+  cannot move a mask onto other samples. A mask index and every count in `sample_masks` and
+  `chromosomes` must be a whole number, and an index one the store records
+  (`layout.whole_number`, `layout.mask_index`): −1 or 264.5 is refused, never read as the last
+  mask or as 264. `proxies` and `clump` judge a
   request on a masked chromosome against that chromosome's own `t_far` as well as the Store's,
   refusing (`threshold_below_t_far`, naming the chromosome) what a Store of it alone would
   refuse, whether or not the request's keys are present: an Absent key is judged by the
-  chromosome it names, where the Store holds that chromosome. `Proxies.t_far` and
+  chromosome it names, where the Store holds that chromosome, and the chromosomes are judged
+  before the Store's own t_far, so a refusal names the masked chromosome's t_far at any r². `Proxies.t_far` and
   `LDMatrix.t_far` publish the largest t_far of the chromosomes the request names (an Absent
   key's and an empty region's included), and a matrix over chromosomes of different t_far is an `LDMatrixByChromosome`, whose
   `t_far_by_chromosome` labels each cell's Bound. New: `Reader.t_far_of` and `LDStore.t_far_of`

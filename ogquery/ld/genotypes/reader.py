@@ -36,6 +36,7 @@ from ogquery.ld.genotypes.layout import (
     axis_order_problem,
     chromosome_samples,
     mapped_arrays,
+    mask_index,
     mask_selection_problem,
     open_filesets,
     samples_sha256,
@@ -546,7 +547,7 @@ def _axis(
     in its psam's own order (`axis_order_problem`), so the axis is the psam's, not its own."""
     n, digest = record["panel"]["n"], record["panel"]["samples_sha256"]
     for fileset in filesets:
-        if 0 <= fileset.mask < len(masks) and masks[fileset.mask]["n"] == n:
+        if fileset.mask < len(masks) and masks[fileset.mask]["n"] == n:
             problem = axis_order_problem(fileset.subset.tolist(), _order(fileset))
             if problem is not None:
                 raise InputError(
@@ -573,12 +574,10 @@ def _check_mask(
     """`fileset` is read for exactly its mask's samples, at the mask's positions on the axis and
     in their order (`mask_selection_problem`), or refused naming it and its mask, before any call
     is decoded. A fileset none of whose rows the store kept is held to its mask too."""
-    if not 0 <= fileset.mask < len(masks):
-        raise InputError(
-            f"{location}: {fileset.pgen.name} is read for sample mask {fileset.mask}, which the "
-            f"store does not record ({len(masks)} masks)"
-        )
-    mask = masks[fileset.mask]
+    try:
+        mask = masks[mask_index(fileset.mask, len(masks), f"{fileset.pgen.name}'s sample mask")]
+    except ValueError as broken:
+        raise InputError(f"{location}: {broken}") from broken
     if len(fileset.subset) != int(mask["n"]):
         raise InputError(
             f"{location}: {fileset.pgen.name} is read for {len(fileset.subset)} samples, and its "

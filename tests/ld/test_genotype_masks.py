@@ -33,9 +33,11 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import pytest
+from test_cpra_store import DIGEST
 from test_genotype_non_autosomes import (
     MIXED,
     MIXED_SEXES,
+    SCALE,
     TEST_STORE,
     _pin,
     _sha256,
@@ -51,8 +53,6 @@ from ogquery.ld.genotypes.layout import samples_sha256
 pytestmark = pytest.mark.genotype
 
 N = 8
-SCALE = 511
-DIGEST = "263979d2475a76b5396c58dbeee0138d3548cf5011f53f2189662466c789e258"
 #: X's third variant lies 3.9-4.0 Mb from the others, beyond near_bp: its pairs, r² = 0.111, are
 #: kept only at X's far floor, and Y's (0.2) would drop them.
 X_POSITIONS = (30_000_000, 30_100_000, 34_000_000)
@@ -251,6 +251,26 @@ def test_an_absent_key_on_a_masked_chromosome_is_judged_by_that_chromosome(
 
 
 @pytest.mark.parametrize("query", ["proxies", "clump"])
+def test_a_request_below_the_store_s_t_far_too_names_the_masked_chromosome_s(
+    masked: Any, query: str
+) -> None:
+    """r² 0.02 is below the Store's t_far (X's, 0.027) as well as Y's (0.2). A Store of Y alone
+    refuses it naming 0.2, so the one Store resolves the chromosomes the request names before it
+    judges the Store's own t_far, and names Y's, its key present or Absent."""
+    from ogquery.ld import Refusal
+
+    assert 0.02 < masked.t_far < Y_T_FAR
+    for alids in (["Y:1:A:C"], [f"Y:{Y_POSITIONS[0]}:A:C"]):
+        with pytest.raises(Refusal, match=r"chromosome Y.*t_far=0\.2"):
+            if query == "proxies":
+                masked.proxies(alids, r2=0.02, kb=5000)
+            else:
+                masked.clump(alids, [1.0], r2=0.02, kb=5000)
+    with pytest.raises(Refusal, match=r"t_far=0\.027"):
+        masked.proxies([f"X:{X_POSITIONS[0]}:A:C"], r2=0.02, kb=5000)
+
+
+@pytest.mark.parametrize("query", ["proxies", "clump"])
 def test_an_absent_key_on_a_chromosome_the_store_does_not_hold_stays_absent(
     masked: Any, query: str
 ) -> None:
@@ -354,6 +374,37 @@ def test_an_axis_permuted_by_its_own_fileset_is_refused(tmp_path: Path) -> None:
     assert record["sample_masks"][1]["samples"] == MALES
     (store / "zarr.json").write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ogquery.ld.InputError, match=r"x\.pgen.*psam's own order"):
+        ogquery.ld.open(store)
+
+
+@pytest.mark.parametrize(
+    ("where", "value"),
+    [
+        ("chromosome mask", -1),  # Python would read masks[-1], Y's own, and agree
+        ("fileset mask", -1),
+        ("chromosome mask", 1.0),
+        ("chromosome n", 4.5),  # int() would read 4, the mask's n, and agree
+        ("mask n", 4.0),
+    ],
+)
+def test_a_mask_index_or_count_that_is_not_a_whole_number_in_range_is_refused(
+    tmp_path: Path, where: str, value: Any
+) -> None:
+    """A mask's index and a count are whole numbers, and an index names a recorded mask. Read
+    loosely, Y's mask -1 is the last mask (Y's own) and its n 4.5 is 4: the store would open as
+    if nothing were wrong. Each is refused at open, naming what is malformed."""
+    store = write_store(tmp_path)
+    document = json.loads((store / "zarr.json").read_text(encoding="utf-8"))
+    record = document["attributes"]["genotype_store"]
+    target = {
+        "chromosome mask": (record["chromosomes"]["Y"], "mask"),
+        "fileset mask": (record["filesets"][1], "mask"),
+        "chromosome n": (record["chromosomes"]["Y"], "n"),
+        "mask n": (record["sample_masks"][1], "n"),
+    }[where]
+    target[0][target[1]] = value
+    (store / "zarr.json").write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ogquery.ld.InputError, match=r"whole number|mask"):
         ogquery.ld.open(store)
 
 

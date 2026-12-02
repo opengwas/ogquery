@@ -38,12 +38,14 @@ __all__ = [
     "header_names",
     "known_sexes",
     "mapped_arrays",
+    "mask_index",
     "mask_selection_problem",
     "open_filesets",
     "psam_column",
     "psam_iids",
     "samples_sha256",
     "selected_iids",
+    "whole_number",
 ]
 
 #: The sidecar format a build writes: 0.3.0 holds every chromosome on one sample axis, each read
@@ -109,10 +111,19 @@ def open_filesets(root: Path, records: list[dict[str, Any]]) -> list[Fileset]:
                 None if record["order"] is None else np.asarray(record["order"], dtype=np.int64),
                 record["samples"],
                 record["panel"],
-                int(record.get("mask", 0)),
+                _fileset_mask(record),
             )
         )
     return out
+
+
+def _fileset_mask(record: Mapping[str, Any]) -> int:
+    """A fileset's mask index (0 before 0.3.0, whose one mask is the whole axis), a whole number:
+    whether it names a recorded mask is `mask_index`'s, at open."""
+    try:
+        return whole_number(record.get("mask", 0), f"{record['pgen']['path']}'s mask")
+    except ValueError as broken:
+        raise InputError(str(broken)) from broken
 
 
 @dataclass(frozen=True)
@@ -134,6 +145,25 @@ class ChromosomeSamples:
     partner_code_floor: int
 
 
+def whole_number(value: Any, what: str) -> int:
+    """`value` as a count or an index, if it is a whole number ≥ 0 as JSON spells one; else a
+    `ValueError` naming `what`. Never coerced: `int()` would read n 264.5 as 264 and an index 1.0
+    as 1, and a record that says either is malformed, not the nearest whole number (#538)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{what} is {value!r}, not a whole number")
+    return value
+
+
+def mask_index(value: Any, masks: int, what: str) -> int:
+    """`value` as an index of `sample_masks`, which holds `masks` masks; else a `ValueError`
+    naming `what`. The one check of a mask reference: a chromosome's, a fileset's, at open and
+    in opengwasdb's validation. Python would read −1 as the last mask, which agrees with itself."""
+    index = whole_number(value, what)
+    if index >= masks:
+        raise ValueError(f"{what} is {index}, and the store records {masks} sample masks")
+    return index
+
+
 def chromosome_samples(record: Mapping[str, Any]) -> dict[str, ChromosomeSamples] | None:
     """Each chromosome's samples, as a store of 0.3.0 or later records them (`sample_masks` and
     `chromosomes`), or None for an earlier store, whose one sample axis every chromosome is read
@@ -149,14 +179,18 @@ def chromosome_samples(record: Mapping[str, Any]) -> dict[str, ChromosomeSamples
         held = dict(record["chromosomes"])
         out = {}
         for name, entry in held.items():
-            mask = masks[int(entry["mask"])]
-            rows = tuple(int(at) for at in mask["basis_rows"])
-            if int(entry["n"]) != int(mask["n"]) or rows[1] - rows[0] != int(mask["n"]):
+            index = mask_index(entry["mask"], len(masks), f"chromosome {name}'s mask")
+            mask = masks[index]
+            n = whole_number(entry["n"], f"chromosome {name}'s n")
+            rows = tuple(
+                whole_number(at, f"mask {index}'s basis rows") for at in mask["basis_rows"]
+            )
+            if n != whole_number(mask["n"], f"mask {index}'s n") or rows[1] - rows[0] != n:
                 raise ValueError(f"chromosome {name}'s n differs from its mask's")
             out[str(name)] = ChromosomeSamples(
                 str(name),
-                int(entry["mask"]),
-                int(entry["n"]),
+                index,
+                n,
                 entry["males"],
                 entry["females"],
                 (rows[0], rows[1]),
