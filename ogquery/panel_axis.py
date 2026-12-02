@@ -198,12 +198,15 @@ class PanelVariantAxis:
         translated without being reported; `resolve_identifiers` reports it."""
         return self._to_panel(self._shared.indices_by_identifiers(identifiers))
 
-    def _rsids_on_panel(self, names: list[str]) -> tuple[list[int], list[RsidAlias]]:
+    def _rsids_on_panel(
+        self, names: list[str]
+    ) -> tuple[list[int], list[RsidAlias], list[str]]:
         """The shared axis's rsid rows (`VariantAxis._rsid_resolution`) in panel rows, those off
         the panel left out; the translations are the shared axis's, whether or not their rows
-        are on the panel."""
-        rows, aliases = self._shared._rsid_resolution(names)
-        return self._to_panel(np.array(rows, dtype=np.int64)).tolist(), aliases
+        are on the panel, and an rsid is absent only if the shared axis lacks it: one it holds
+        off the panel is no miss."""
+        rows, aliases, absent = self._shared._rsid_resolution(names)
+        return self._to_panel(np.array(rows, dtype=np.int64)).tolist(), aliases, absent
 
     def resolve_identifiers(self, identifiers: Sequence[str]) -> IdentifierResolution:
         """`VariantAxis.resolve_identifiers` in panel rows: the shared axis resolves, the
