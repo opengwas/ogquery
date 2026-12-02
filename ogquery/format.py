@@ -692,16 +692,30 @@ class MalformedDbsnpProvenance(UnsupportedFormatVersion):
 @dataclass(frozen=True)
 class DbsnpCounts:
     """What `provenance.dbsnp` says the release's rsid indexes hold: `named` is the rsid index's
-    length, `aliases` the alias index's, and `named + absent + disputed` the variant count."""
+    length and `aliases` the alias index's. `table_version` is the dbSNP table's format version,
+    which selects what `disputed` counts (opengwasdb spec §4.0, opengwasdb #541): under 1 the
+    variants a dispute left unnamed, so `named + absent + disputed` is the variant count; under 2
+    the variants named by the lowest of several rsids, a subset of `named`, so `named + absent`
+    is."""
 
     named: int
     absent: int
     disputed: int
     aliases: int
+    table_version: int
+
+    @property
+    def counted(self) -> int:
+        """The variants the counts account for, by `table_version`'s meaning of `disputed`."""
+        if self.table_version == 1:
+            return self.named + self.absent + self.disputed
+        return self.named + self.absent
 
 
 _DBSNP_KEYS = {"build", "reference", "vcf", "merged", "table", "variants", "aliases"}
 _DBSNP_FILE_KEYS = {"name", "bytes", "md5", "sha256"}
+#: The dbSNP table format versions a 0.4.0 release may record (`DbsnpCounts`).
+DBSNP_TABLE_VERSIONS = (1, 2)
 _MD5_HEX = re.compile(r"[0-9a-f]{32}")
 
 
@@ -735,9 +749,10 @@ def dbsnp_counts(manifest: _HasManifestFields, form: CpraNormalForm) -> DbsnpCou
         raise MalformedDbsnpProvenance(
             f"{where}.table.format must be 'opengwasdb-dbsnp-rsids'; got {table['format']!r}"
         )
-    if _not_count(table["format_version"]) or table["format_version"] != 1:
+    version = table["format_version"]
+    if _not_count(version) or version not in DBSNP_TABLE_VERSIONS:
         raise MalformedDbsnpProvenance(
-            f"{where}.table.format_version must be the integer 1; got {table['format_version']!r}"
+            f"{where}.table.format_version must be the integer 1 or 2; got {version!r}"
         )
     if form.sequence is None or table["sequence_digest"] != form.sequence.digest:
         raise MalformedDbsnpProvenance(
@@ -760,7 +775,7 @@ def dbsnp_counts(manifest: _HasManifestFields, form: CpraNormalForm) -> DbsnpCou
             f"{where}.aliases must be a JSON integer of at least 0; got {entry['aliases']!r}"
         )
     return DbsnpCounts(
-        variants["named"], variants["absent"], variants["disputed"], entry["aliases"]
+        variants["named"], variants["absent"], variants["disputed"], entry["aliases"], version
     )
 
 

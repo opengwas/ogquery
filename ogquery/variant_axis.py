@@ -1156,8 +1156,9 @@ def _require_dbsnp_counts(
     aliases: RsidAliasIndex,
 ) -> None:
     """Refuse a release whose `provenance.dbsnp` is malformed (`dbsnp_counts`) or says other than
-    its arrays hold: `named` the rsid index's length, `aliases` the alias index's, and the three
-    variant counts summing to the release's variants (spec §20.0a `manifest.dbsnp`)."""
+    its arrays hold: `named` the rsid index's length, `aliases` the alias index's, and the
+    variant counts accounting for the release's variants as the table version says
+    (`DbsnpCounts.counted`; spec §4.0, §20.0a `manifest.dbsnp`)."""
     counts = dbsnp_counts(manifest, form)
     if counts.named != len(index) or counts.aliases != len(aliases):
         raise MalformedDbsnpProvenance(
@@ -1165,11 +1166,17 @@ def _require_dbsnp_counts(
             f"rsid index holds {len(index)} entries and the alias index {len(aliases)}"
         )
     n_variants = index.n_rows
-    if counts.named + counts.absent + counts.disputed != n_variants:
+    if counts.table_version != 1 and counts.disputed > counts.named:
         raise MalformedDbsnpProvenance(
-            f"provenance.dbsnp.variants named + absent + disputed is "
-            f"{counts.named + counts.absent + counts.disputed}, not the release's "
-            f"{n_variants} variants"
+            f"provenance.dbsnp.variants.disputed is {counts.disputed}, more than named "
+            f"{counts.named}: under table format_version {counts.table_version} it counts named "
+            "variants"
+        )
+    if counts.counted != n_variants:
+        terms = "named + absent + disputed" if counts.table_version == 1 else "named + absent"
+        raise MalformedDbsnpProvenance(
+            f"provenance.dbsnp.variants {terms} is {counts.counted}, not the release's "
+            f"{n_variants} variants (table format_version {counts.table_version})"
         )
 
 
