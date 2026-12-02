@@ -6,4 +6,9 @@
   `named + absent + disputed` is the variant count, as before; under 2, variants named by
   the lowest of several rsids, a subset of `named`, so `named + absent` is the variant
   count and `disputed` may not exceed `named`. Any other version, `true` or `2.0`, is
-  refused. `DbsnpCounts` gains a required `table_version` field and `counted`.
+  refused.
+
+  **What breaks:** the frozen dataclass `DbsnpCounts` gains a required fifth field,
+  `table_version`, which `dbsnp_counts` fills, so code that builds one directly with
+  four arguments must pass it. Its new `counted` property gives the variants the counts
+  account for under that version.
