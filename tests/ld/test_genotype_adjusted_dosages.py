@@ -1,5 +1,5 @@
-"""A block's standardised, PC-adjusted ALT dosages, read on its chromosome's mask
-(opengwas/opengwasdb#535).
+"""A block's standardised, PC-adjusted ALT dosages, and its decoded dosages, read on its
+chromosome's mask (opengwas/opengwasdb#535).
 
 `GenotypeReader.adjusted_dosages(rows)` returns the n x m matrix X whose `XᵀX / n` is the r the
 store computes for those rows, unrounded and with no pair masked: what a completion panel's
@@ -8,6 +8,11 @@ Y is read from its four males alone while its pgen holds four females whose dosa
 every r. The expected r is Pearson's over the males' dosages, worked in that module's docstring:
 r(a, b) = 0.5 / sqrt(0.75) and r(b, d) = -1/3, a pair `pair_r` does not store on Y (its far
 floor), so it is NaN there and -1/3 here.
+
+`GenotypeReader.dosages(rows)` returns the same rows' dosages as decoded (m x n), the calls a
+build counts alleles from, columns in `chromosome_iids`' order. Both are read from a store of
+format 0.3.0 or later only: before it, rows are signed for A1 and every chromosome is read from one
+sample axis, so a store of 0.1.0 (the Test Panel's) is refused, naming its format.
 """
 
 from __future__ import annotations
@@ -62,3 +67,30 @@ def test_rows_on_two_chromosomes_are_refused(tmp_path: Path) -> None:
         rows = reader.rows_of([f"X:{X_POSITIONS[0]}:A:C", f"Y:{Y_POSITIONS[0]}:A:C"])
         with pytest.raises(ogquery.ld.InputError, match="one chromosome"):
             reader.adjusted_dosages(rows)
+
+
+def test_y_s_dosages_are_its_males_calls_as_decoded(tmp_path: Path) -> None:
+    with closing(GenotypeReader.open(write_store(tmp_path))) as reader:
+        rows = reader.rows_of([f"Y:{p}:A:C" for p in Y_POSITIONS])
+        calls = reader.dosages(rows)
+        iids = reader.chromosome_iids("Y")
+    assert iids == tuple(f"s{i}" for i in MALES)
+    np.testing.assert_array_equal(calls, Y_DOSAGES[:, MALES])
+
+
+def test_x_s_dosages_hold_every_sample(tmp_path: Path) -> None:
+    with closing(GenotypeReader.open(write_store(tmp_path))) as reader:
+        calls = reader.dosages(reader.rows_of([f"X:{p}:A:C" for p in X_POSITIONS]))
+        iids = reader.chromosome_iids("X")
+    assert iids == tuple(f"s{i}" for i in range(MIXED.shape[1]))
+    np.testing.assert_array_equal(calls, MIXED)
+
+
+@pytest.mark.parametrize("read", ["adjusted_dosages", "dosages"])
+def test_a_store_before_0_3_0_is_refused_naming_its_format(
+    read: str, genotype_store: Path
+) -> None:
+    with closing(GenotypeReader.open(genotype_store)) as reader:
+        assert reader.provenance["format_version"] == "0.1.0"
+        with pytest.raises(ogquery.ld.InputError, match="format '0.1.0'.*0.3.0"):
+            getattr(reader, read)(np.arange(3, dtype=np.int64))
