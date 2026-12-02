@@ -24,5 +24,6 @@
   key's and an empty region's included), and a matrix over chromosomes of different t_far is an `LDMatrixByChromosome`, whose
   `t_far_by_chromosome` labels each cell's Bound. New: `Reader.t_far_of` and `LDStore.t_far_of`
   (an LD Store's is its own `t_far` for every chromosome); `answer_kinds` takes one t_far per
-  row; `layout.psam_iids`, `header_names`, `samples_sha256` and `selected_iids`, the one owners opengwasdb's
+  row; `layout.psam_iids`, `header_names`, `psam_column`, `known_sexes` (with the SEX codes `MALE`
+  and `FEMALE`), `samples_sha256` and `selected_iids`, the one owners opengwasdb's
   build calls. Every LD Store, and every Genotype Store before 0.3.0, answers as before.

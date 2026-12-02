@@ -13,7 +13,7 @@ import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 import numpy.typing as npt
@@ -24,17 +24,23 @@ from ogquery.ld.store import layout
 
 __all__ = [
     "ARRAYS",
+    "FEMALE",
     "KEY",
+    "MALE",
     "MASKED_SINCE",
     "READABLE",
     "VERSION",
     "ChromosomeSamples",
     "Fileset",
+    "axis_order_problem",
     "check_input",
     "chromosome_samples",
+    "header_names",
+    "known_sexes",
     "mapped_arrays",
     "mask_selection_problem",
     "open_filesets",
+    "psam_column",
     "psam_iids",
     "samples_sha256",
     "selected_iids",
@@ -194,6 +200,46 @@ def psam_iids(psam: Path, *, panel: str | None = None) -> list[str]:
         raise InputError(f"{where}{psam.name} has no IID column in its header")
     column = names.index("IID")
     return [line.split()[column] for line in lines[1:] if line.strip()]
+
+
+#: plink's psam SEX codes, the one owner of them: 1 male, 2 female; anything else (0, NA, a
+#: blank) is unknown. opengwasdb's build, its sex file writer and its validation read them here.
+MALE: Final = "1"
+FEMALE: Final = "2"
+
+
+def psam_column(psam: Path, name: str, *, panel: str | None = None) -> dict[str, str] | None:
+    """A psam column's values by IID (such as `SEX`), or None when its header has no such column:
+    read as `psam_iids` reads the IIDs, with its refusals, and a row of the wrong width refused."""
+    where = f"panel {panel}: " if panel else ""
+    iids = psam_iids(psam, panel=panel)
+    lines = [line for line in psam.read_text(encoding="utf-8").splitlines() if line.strip()]
+    header = header_names(lines[0].split())
+    if name not in header:
+        return None
+    column = header.index(name)
+    rows = [line.split() for line in lines[1:]]
+    for fields in rows:
+        if len(fields) != len(header):
+            raise InputError(f"{where}{psam.name} has a row of {len(fields)} fields")
+    return dict(zip(iids, (fields[column] for fields in rows), strict=True))
+
+
+def known_sexes(psams: Sequence[Path], *, panel: str | None = None) -> dict[str, str]:
+    """Each sample's known SEX (`MALE` or `FEMALE`) from every psam that gives one, by IID. A
+    sample two psams give different known sexes is refused, naming it: one of them is wrong, and
+    no reader can say which. The one owner: opengwasdb's build takes its samples' sexes from it,
+    and its validation holds a Y mask to the same psams' males (#538)."""
+    where = f"panel {panel}: " if panel else ""
+    found: dict[str, str] = {}
+    for psam in psams:
+        for iid, code in (psam_column(psam, "SEX", panel=panel) or {}).items():
+            if code in (MALE, FEMALE) and found.setdefault(iid, code) != code:
+                raise InputError(
+                    f"{where}sample {iid} is SEX {found[iid]} in one psam and {code} in "
+                    f"{psam.name}"
+                )
+    return found
 
 
 def selected_iids(
