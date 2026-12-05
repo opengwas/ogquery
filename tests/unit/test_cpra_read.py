@@ -397,6 +397,7 @@ def test_misses_come_in_the_order_asked(pair):
         planted.swapped,
         planted.absent_snv,
         planted.reversed_indel,
+        "rs999999999",
         planted.swapped,
     ]
     with _query(new) as q:
@@ -405,6 +406,7 @@ def test_misses_come_in_the_order_asked(pair):
             (planted.absent_indel, "indel_absent"),
             (planted.swapped, "swapped_alleles"),
             (planted.reversed_indel, "indel_absent"),
+            ("rs999999999", "rsid_absent"),
             (planted.swapped, "swapped_alleles"),
         ]
         assert set(found.variant_index.tolist()) == {planted.snv_row}

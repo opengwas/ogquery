@@ -33,6 +33,7 @@ axis asks a `LegacyVariantTable` for those reads, and opengwasdb supplies one
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -46,6 +47,7 @@ from ogquery.alid_index import ABSENT, UNINDEXED, AlidIndex, open_alid_index
 from ogquery.alid_sidecar import AlidSidecar
 from ogquery.cpra_query import (
     INDEL_ABSENT,
+    RSID_ABSENT,
     SWAPPED_ALLELES,
     ParsedCpra,
     RsidAlias,
@@ -645,25 +647,30 @@ class VariantAxis:
         self._alias_index.check()
         self._alias_index.check_against(self._rsid_index)
 
-    def _rsid_resolution(self, identifiers: list[str]) -> tuple[list[int], list[RsidAlias]]:
+    def _rsid_resolution(
+        self, identifiers: list[str]
+    ) -> tuple[list[int], list[RsidAlias], list[str]]:
         """The rows the rsids of a 0.4.0 release name, in the order asked, and the translation
         of each that dbSNP has merged (spec §4.0): one binary search of the rsid index, else
         one of the alias index and one of the rsid index for the current number. An rsid
-        neither holds names no row and gives no diagnostic; an alias whose current rsid the
+        neither holds names no row and is returned third, as absent (a `VariantMiss` of reason
+        `rsid_absent`, made by `resolve_cpra_identifiers`); an alias whose current rsid the
         rsid index lacks is a malformed release, not an absent rsid."""
         if not identifiers:
-            return [], []
+            return [], [], []
         self._require_rsid_reads_enabled()
         assert isinstance(self._rsid_index, RsidIntegerIndex) and self._alias_index is not None
         release_id = self.identity.release_id
         rows: list[int] = []
         aliases: list[RsidAlias] = []
+        absent: list[str] = []
         for identifier in identifiers:
             number = rsid_number(identifier)
             found = self._rsid_index.rows_of_number(number)
             if not len(found):
                 current = self._alias_index.current_of(number)
                 if current is None:
+                    absent.append(identifier)
                     continue
                 found = self._rsid_index.rows_of_number(current)
                 if not len(found):
@@ -673,7 +680,7 @@ class VariantAxis:
                     )
                 aliases.append(RsidAlias(identifier, f"rs{current}", release_id))
             rows.extend(int(row) for row in found)
-        return rows, aliases
+        return rows, aliases, absent
 
     def _indices_of_alids(self, parsed_pairs: list[tuple[str, ParsedAlid]]) -> list[int]:
         """The rows the ALIDs name, in the order asked: the ALID index first, the exact
@@ -1100,7 +1107,7 @@ def resolve_cpra_identifiers(
     release_id: str,
     form: CpraNormalForm,
     space: IndexSpace,
-    rsids: Callable[[list[str]], tuple[list[int], list[RsidAlias]]],
+    rsids: Callable[[list[str]], tuple[list[int], list[RsidAlias], list[str]]],
 ) -> IdentifierResolution:
     """`identifiers` asked of a 0.4.0 axis whose CPRA index is `index`, in the rows `index`
     numbers (the one resolver of both `VariantAxis` and `PanelVariantAxis`, so a hit's or a
@@ -1111,7 +1118,8 @@ def resolve_cpra_identifiers(
     else is a CPRA, refused unless
     well-formed (`MalformedIdentity`, `UnsupportedChromosome`) and normal by shape
     (`NotNormalCpra`), all before any row is looked for. An absent SNV or substitution whose
-    swapped spelling names a row, and an absent indel, are `VariantMiss`es, in the order asked.
+    swapped spelling names a row, an absent indel, and an rsID the release's indexes lack
+    (`RSID_ABSENT`) are `VariantMiss`es, in the order asked.
     """
     asked: list[tuple[str, ParsedCpra]] = []
     named: list[str] = []
@@ -1126,27 +1134,51 @@ def resolve_cpra_identifiers(
     snvs = [k for k, row in enumerate(rows.tolist()) if row < 0 and not asked[k][1].is_indel]
     if snvs:
         swapped[snvs] = index.search([asked[k][1].swapped() for k in snvs])
-    misses: list[VariantMiss] = []
+    cpra_misses: dict[int, VariantMiss] = {}
     for k, row in enumerate(rows.tolist()):
         if row >= 0:
             continue
         identifier, parsed = asked[k]
         if parsed.is_indel:
-            misses.append(VariantMiss(identifier, release_id, INDEL_ABSENT, None, None, form))
+            cpra_misses[k] = VariantMiss(identifier, release_id, INDEL_ABSENT, None, None, form)
         elif swapped[k] >= 0:
             [swapped_cpra] = index.alids(np.array([swapped[k]], dtype=np.int64), expect_space=space)
-            misses.append(
+            cpra_misses[k] = (
                 VariantMiss(
                     identifier, release_id, SWAPPED_ALLELES, str(swapped_cpra), int(swapped[k]),
                     form,
                 )
             )
     indices = [int(row) for row in rows.tolist() if row >= 0]
-    rsid_rows, translations = rsids(named)
+    rsid_rows, translations, absent = rsids(named)
     indices.extend(rsid_rows)
+    misses = _misses_in_order(identifiers, cpra_misses, Counter(absent), release_id, form)
     return IdentifierResolution(
         np.array(indices, dtype="int32"), tuple(misses), tuple(translations)
     )
+
+
+def _misses_in_order(
+    identifiers: Sequence[str],
+    cpra_misses: dict[int, VariantMiss],
+    absent: Counter[str],
+    release_id: str,
+    form: CpraNormalForm,
+) -> list[VariantMiss]:
+    """The misses in the order the identifiers were asked: each CPRA's (keyed by its place among
+    the CPRAs asked) and each absent rsID's (`absent` counts the names, which repeat alike)."""
+    misses: list[VariantMiss] = []
+    cpras = 0
+    for identifier in identifiers:
+        if is_rsid(identifier):
+            if absent[identifier] > 0:
+                absent[identifier] -= 1
+                misses.append(VariantMiss(identifier, release_id, RSID_ABSENT, None, None, form))
+        else:
+            if cpras in cpra_misses:
+                misses.append(cpra_misses[cpras])
+            cpras += 1
+    return misses
 
 
 def _require_dbsnp_counts(
@@ -1156,8 +1188,9 @@ def _require_dbsnp_counts(
     aliases: RsidAliasIndex,
 ) -> None:
     """Refuse a release whose `provenance.dbsnp` is malformed (`dbsnp_counts`) or says other than
-    its arrays hold: `named` the rsid index's length, `aliases` the alias index's, and the three
-    variant counts summing to the release's variants (spec §20.0a `manifest.dbsnp`)."""
+    its arrays hold: `named` the rsid index's length, `aliases` the alias index's, and the
+    variant counts accounting for the release's variants as the table version says
+    (`DbsnpCounts.counted`; spec §4.0, §20.0a `manifest.dbsnp`)."""
     counts = dbsnp_counts(manifest, form)
     if counts.named != len(index) or counts.aliases != len(aliases):
         raise MalformedDbsnpProvenance(
@@ -1165,11 +1198,17 @@ def _require_dbsnp_counts(
             f"rsid index holds {len(index)} entries and the alias index {len(aliases)}"
         )
     n_variants = index.n_rows
-    if counts.named + counts.absent + counts.disputed != n_variants:
+    if counts.table_version != 1 and counts.disputed > counts.named:
         raise MalformedDbsnpProvenance(
-            f"provenance.dbsnp.variants named + absent + disputed is "
-            f"{counts.named + counts.absent + counts.disputed}, not the release's "
-            f"{n_variants} variants"
+            f"provenance.dbsnp.variants.disputed is {counts.disputed}, more than named "
+            f"{counts.named}: under table format_version {counts.table_version} it counts named "
+            "variants"
+        )
+    if counts.counted != n_variants:
+        terms = "named + absent + disputed" if counts.table_version == 1 else "named + absent"
+        raise MalformedDbsnpProvenance(
+            f"provenance.dbsnp.variants {terms} is {counts.counted}, not the release's "
+            f"{n_variants} variants (table format_version {counts.table_version})"
         )
 
 
