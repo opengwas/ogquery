@@ -481,8 +481,22 @@ class _Projector:
             analysis_index=ai[order],
             variant_space=self.reference.variant_space,
             analysis_space=self.reference.analysis_space,
+            sample_sizes=self._project_sample_sizes(own.sample_sizes),
         )
         return projected.head(limit), own.head(limit)
+
+    def _project_sample_sizes(self, sizes: np.ndarray | None) -> np.ndarray | None:
+        """The release's per-Analysis sample sizes (its own numbering) in the reference's
+        numbering, so `effective_n` follows the projected `analysis_index`. A reference
+        Analysis the release does not hold is NaN, never a neighbour's value."""
+        if sizes is None:
+            return None
+        width = max(self.reference.analyses.values(), default=-1) + 1
+        out = np.full(max(width, int(self.analyses.max(initial=-1)) + 1), np.nan)
+        for own, at in enumerate(self.analyses[: len(sizes)]):
+            if at >= 0:
+                out[at] = sizes[own]
+        return out
 
     def rho(self, name: str, answer: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         """The answers that list every Analysis, in the release's own order, restricted to

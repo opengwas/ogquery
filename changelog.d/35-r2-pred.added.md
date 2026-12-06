@@ -14,3 +14,7 @@ The two columns are present on every answer from a 0.4.0 completed component (mi
 or empty, NaN on rows with no score) and absent from 0.3.x answers. A 0.4.0 release is refused when
 it is opened (`open_release`) if a completed component carries `imputed` or no `r2_pred`, or an
 Observed-Only component carries either array.
+A digest projection onto a reference's index space (`_Projector`) now projects each Analysis's
+`sample_size` alongside `analysis_index`, so a projected answer's `effective_n` reads the owning
+Analysis's sample size, not the one at the release's own index (an Increment's answer raised
+`IndexError`; a removal's silently read another Analysis's).
