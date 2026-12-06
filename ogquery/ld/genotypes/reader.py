@@ -30,6 +30,7 @@ from ogquery.ld.format.geometry import global_rows, local_rows, position_rows
 from ogquery.ld.genotypes.adjust import Block, r
 from ogquery.ld.genotypes.layout import (
     KEY,
+    MASKED_SINCE,
     READABLE,
     ChromosomeSamples,
     Fileset,
@@ -352,6 +353,71 @@ class GenotypeReader(ComponentWorkers):
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="ogld_pgen") as pool:
             list(pool.map(read, bounds))
         return calls
+
+    def adjusted_dosages(self, rows: npt.NDArray[np.int64]) -> npt.NDArray[np.float64]:
+        """The standardised, PC-adjusted ALT dosages of `rows`, all on one chromosome, read on
+        that chromosome's sample mask: an n x m float64 matrix X, column j the row's dosages with
+        the store's covariates regressed out, signed for ALT as its r is and scaled so XᵀX / n is
+        the r the store computes for those rows, unrounded and with no pair masked (`pair_r` is
+        that r quantised and kept by the store's floors). For a completion panel's
+        eigendecomposition (opengwas/opengwasdb#535). Rows on more than one chromosome are
+        refused, and so is a store before 0.3.0 (`_one_chromosome`)."""
+        rows, held = self._one_chromosome(rows, "adjusted dosages")
+        block = self._data(rows, held.chromosome)
+        lo, hi = held.basis_rows
+        basis = np.asarray(self._arrays["basis"][lo:hi], dtype=np.float64)
+        residual = block.calls - block.projection @ basis.T
+        scale = block.sign * np.sqrt(held.n) / block.norm
+        adjusted: npt.NDArray[np.float64] = (residual * scale[:, None]).T
+        return adjusted
+
+    def dosages(self, rows: npt.NDArray[np.int64]) -> npt.NDArray[np.float64]:
+        """The dosages of `rows`, all on one chromosome, as decoded from their pgens on that
+        chromosome's sample mask: an m x n float64 matrix, unadjusted and unsigned (a count of
+        each pgen's ALT, which the row's sign maps to the store's), its columns the samples
+        `chromosome_iids` names. They are the calls a build counted alleles over, so a minor
+        allele count taken from them is the build's own (opengwas/opengwasdb#535). Refused as
+        `adjusted_dosages` is."""
+        rows, held = self._one_chromosome(rows, "dosages")
+        return self._data(rows, held.chromosome).calls
+
+    def chromosome_iids(self, chrom: str) -> tuple[str, ...]:
+        """The IIDs chromosome `chrom` is read for, in the order `dosages` gives its columns: its
+        sample mask's, as a fileset read for that mask selects them from its psam (each such
+        fileset was held to that selection at open). Refused before 0.3.0."""
+        held = self.chromosome_samples(chrom)
+        self._require_masks("sample IIDs")
+        fileset = next(f for f in self._filesets if f.mask == held.mask)
+        return tuple(selected_iids(fileset.psam, fileset.subset.tolist(), _order(fileset)))
+
+    def _one_chromosome(
+        self, rows: npt.NDArray[np.int64], what: str
+    ) -> tuple[npt.NDArray[np.int64], ChromosomeSamples]:
+        """`rows`, checked, and the samples of the one chromosome they are on: rows on more than
+        one are refused, as is a store before 0.3.0 (`_require_masks`)."""
+        self._require_masks(what)
+        rows = self._variant_table.checked_rows(rows)
+        chrom, _ = self.loci_of(rows)
+        names = np.unique(chrom)
+        if len(names) != 1:
+            raise InputError(
+                f"{self.location}: {what} are read on one chromosome's sample mask, and these "
+                f"rows are on {names.tolist()}"
+            )
+        return rows, self.chromosome_samples(str(names[0]))
+
+    def _require_masks(self, what: str) -> None:
+        """Refuse a store before 0.3.0, naming its format: it has no per-chromosome sample masks,
+        so every chromosome is read from its one sample axis, and what a CPRA-native read asks of
+        it (dosages on a chromosome's own samples) it does not hold. A 0.2.0 store's rows are
+        signed for ALT already (opengwas/opengwasdb ADR 0111); a 0.1.0 store's for A1."""
+        version = self.provenance.get("format_version")
+        if READABLE.index(str(version)) < READABLE.index(MASKED_SINCE):
+            raise InputError(
+                f"{self.location}: is a Genotype Store of format {version!r}; {what} are read "
+                f"from a store of format {MASKED_SINCE} or later, signed for ALT with each "
+                "chromosome on its own sample mask (opengwas/opengwasdb#538)"
+            )
 
     def pair_r(self, rows: npt.NDArray[np.int64]) -> npt.NDArray[np.float64]:
         rows = self._variant_table.checked_rows(rows)
