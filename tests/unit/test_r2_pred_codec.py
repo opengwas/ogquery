@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
+import ogquery.encoding.plan as plan
 from ogquery.encoding.plan import R2_NONE, R2_SCALE, decode_r2
 
 
@@ -19,9 +21,10 @@ def test_codes_0_to_254_decode_to_code_over_254_and_255_is_nan() -> None:
     assert out[254] == 1.0 and out[127] == 0.5 and out[0] == 0.0
 
 
-def test_the_sentinel_is_never_divided() -> None:
-    import warnings
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        assert np.isnan(decode_r2(np.array([255], dtype=np.uint8))[0])
+def test_the_sentinel_is_never_divided(monkeypatch: pytest.MonkeyPatch) -> None:
+    # With a zero divisor any score would raise; the sentinel is masked first, so it does not.
+    monkeypatch.setattr(plan, "R2_SCALE", 0)
+    with np.errstate(divide="raise", invalid="raise"):
+        assert np.isnan(decode_r2(np.array([255, 255], dtype=np.uint8))).all()
+        with pytest.raises(FloatingPointError):
+            decode_r2(np.array([5], dtype=np.uint8))

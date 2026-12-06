@@ -16,11 +16,13 @@ from typing import Any
 import numpy as np
 import pytest
 import zarr
-from format_0_4 import SAMPLE_SIZES, cpras
+from contract_reader import RELEASES, open_query
+from format_0_4 import cpras, source_n
 
 import ogquery.associations.record as record
 import ogquery.encoding.plan as plan
 from ogquery.associations import Associations
+from ogquery.encoding.plan import N_MISSING
 from ogquery.hybrid import dense_to_shared_path
 from ogquery.release import open_release
 
@@ -30,6 +32,15 @@ LAYOUTS = ["dense_completed", "ragged_completed", "hybrid_completed"]
 HIT = {"dense_completed": (50, 1), "hybrid_completed": (50, 1), "ragged_completed": (14, 1)}
 PLANTED_CODE = 200
 TIERS = ("p_5e_04", "p_5e_06", "p_5e_08")
+
+
+def _sizes(release: Path) -> list[float]:
+    """Each Analysis's `sample_size` as the release's own `analyses.tsv` records it, read
+    straight from the file: the bundle's Ragged and Hybrid fixtures record 50,000 and 1,000,
+    and the Dense one's blanks are filled by the 0.4.0 builder."""
+    lines = (release / "analyses.tsv").read_text(encoding="utf-8").split("\n")
+    column = lines[0].lstrip("#").split("\t").index("sample_size")
+    return [float(line.split("\t")[column]) for line in lines[1:] if line]
 
 
 def _data(release: Path, layout: str) -> Path:
@@ -80,18 +91,16 @@ def _plant(release: Path, layout: str) -> tuple[int, int]:
         span = slice(int(offsets[analysis]), int(offsets[analysis + 1]))
         found = int(np.flatnonzero(np.asarray(ragged["variant_index"][span]) == variant)[0])
         ragged["r2_pred"][span.start + found] = PLANTED_CODE
+        ragged["n"][span.start + found] = N_MISSING  # §15.1: an imputed row holds no N
         copy = ragged["by_variant"]
         v_offsets = np.asarray(copy["offsets"][:])
         lo, hi = int(v_offsets[variant]), int(v_offsets[variant + 1])
         where = int(np.flatnonzero(np.asarray(copy["analysis_index"][lo:hi]) == analysis)[0])
         copy["r2_pred"][lo + where] = PLANTED_CODE
+        copy["n"][lo + where] = N_MISSING
     else:
         root["r2_pred"][variant, analysis] = PLANTED_CODE
     return _shared(release, layout, variant), analysis
-
-
-def _open(path: Path) -> Any:
-    return open_release(path).query()
 
 
 def _by_cell(found: Associations) -> dict[tuple[int, int], dict[str, Any]]:
@@ -111,6 +120,22 @@ def _by_cell(found: Associations) -> dict[tuple[int, int], dict[str, Any]]:
                 found["effective_n"],
                 strict=True,
             )
+        )
+    }
+
+
+def _row_of(found: Associations, variant: int, analysis: int) -> int:
+    return int(
+        np.flatnonzero((found.variant_index == variant) & (found.analysis_index == analysis))[0]
+    )
+
+
+def _statuses(found: Associations) -> dict[tuple[int, int], str]:
+    """Each row's Status, never touching the score (so a patched decoder is not asked)."""
+    return {
+        (int(v), int(a)): str(s)
+        for v, a, s in zip(
+            found.variant_index, found.analysis_index, found["association_status"], strict=True
         )
     }
 
@@ -144,7 +169,7 @@ def test_an_analysis_reads_its_imputed_rows_with_score_and_effective_n(
 ) -> None:
     layout, release = completed
     want = _expected(release, layout)
-    with _open(release) as q:
+    with open_query(release) as q:
         got: dict[tuple[int, int], dict[str, Any]] = {}
         for row in q.analyses_table().values():
             found = q.analysis(row["analysis_id"])
@@ -155,7 +180,7 @@ def test_an_analysis_reads_its_imputed_rows_with_score_and_effective_n(
     for (variant, analysis), code in want.items():
         cell = imputed[(variant, analysis)]
         assert cell["r2_pred"] == code / 254
-        assert cell["effective_n"] == SAMPLE_SIZES[analysis] * code / 254
+        assert cell["effective_n"] == _sizes(release)[analysis] * code / 254
     for cell, v in got.items():
         if v["status"] != "imputed":
             assert np.isnan(v["r2_pred"]) and np.isnan(v["effective_n"]), cell
@@ -167,13 +192,13 @@ def test_a_variant_read_gives_the_same_score_as_the_analysis_read(
     layout, release = completed
     want = _expected(release, layout)
     names = cpras(release)
-    with _open(release) as q:
+    with open_query(release) as q:
         for (variant, analysis), code in want.items():
             found = q.phewas(names[variant])
             cell = _by_cell(found)[(variant, analysis)]
             assert cell["status"] == "imputed"
             assert cell["r2_pred"] == code / 254
-            assert cell["effective_n"] == SAMPLE_SIZES[analysis] * code / 254
+            assert cell["effective_n"] == _sizes(release)[analysis] * code / 254
 
 
 def test_a_top_hit_gives_the_same_score_as_the_other_paths(
@@ -182,8 +207,8 @@ def test_a_top_hit_gives_the_same_score_as_the_other_paths(
     layout, release = completed
     variant, analysis = _plant(release, layout)
     names = cpras(release)
-    expected_n = SAMPLE_SIZES[analysis] * PLANTED_CODE / 254
-    with _open(release) as q:
+    expected_n = _sizes(release)[analysis] * PLANTED_CODE / 254
+    with open_query(release) as q:
         analysis_id = q.analyses_table()[analysis]["analysis_id"]
         reads = {
             "analysis": q.analysis(analysis_id),
@@ -199,6 +224,12 @@ def test_a_top_hit_gives_the_same_score_as_the_other_paths(
             "effective_n": expected_n,
             "n": cell["n"],
         }, path
+    # The same SE for the cell on every path (a Ragged tier holds the plane's float16 value).
+    if layout == "ragged_completed":
+        ses = {path: found.se[_row_of(found, variant, analysis)] for path, found in reads.items()}
+        assert len(set(ses.values())) == 1, ses
+        for path, found in reads.items():
+            assert np.isnan(found["n"][_row_of(found, variant, analysis)]), path
     # Every row a top-hit read returns is as the Analysis read has it, NaN where NaN.
     everything = _by_cell(reads["analysis"])
     for cell, row in _by_cell(reads["top hit"]).items():
@@ -212,28 +243,45 @@ def test_an_indexed_subset_reads_the_same_plane(copy_built_0_4: Callable[[str], 
     code = int(subset["r2_pred"][1, 66])
     variant = int(subset["variant_index"][66])
     assert code != 255
-    with _open(release) as q:
+    with open_query(release) as q:
         analysis_id = q.analyses_table()[1]["analysis_id"]
         found = q.analysis(analysis_id, indexed_subset="contract")
         full = q.analysis(analysis_id)
     cell = _by_cell(found)[(variant, 1)]
     assert cell["status"] == "imputed"
     assert cell["r2_pred"] == code / 254
-    assert cell["effective_n"] == SAMPLE_SIZES[1] * code / 254
+    assert cell["effective_n"] == _sizes(release)[1] * code / 254
     assert _by_cell(found)[(variant, 1)] == _by_cell(full)[(variant, 1)] | {"n": cell["n"]}
 
 
 # --- observed rows ------------------------------------------------------------------------
 
 
-def test_observed_rows_keep_n_and_carry_no_score(copy_built_0_4: Callable[[str], Path]) -> None:
+def test_observed_rows_keep_n_exactly_and_carry_no_score(
+    copy_built_0_4: Callable[[str], Path],
+) -> None:
     release = copy_built_0_4("ragged_completed")
-    with _open(release) as q:
-        found = q.analysis(q.analyses_table()[0]["analysis_id"])
-    observed = found["association_status"] == "observed"
-    assert observed.any() and (~observed).any()
-    assert np.isnan(found["r2_pred"][observed]).all()
-    assert np.isnan(found["effective_n"][observed]).all()
+    ragged = zarr.open_group(str(release / "data.zarr"), mode="r")["ragged"]
+    stored = np.asarray(ragged["n"][:])
+    offsets = np.asarray(ragged["offsets"][:])
+    variants = np.asarray(ragged["variant_index"][:])
+    with open_query(release) as q:
+        for analysis in (0, 1):
+            found = q.analysis(q.analyses_table()[analysis]["analysis_id"])
+            status = found["association_status"]
+            observed = status == "observed"
+            assert observed.any() and (status == "imputed").any()
+            span = slice(int(offsets[analysis]), int(offsets[analysis + 1]))
+            raw = dict(zip(variants[span].tolist(), stored[span].tolist(), strict=True))
+            for v, n in zip(found.variant_index[observed], found["n"][observed], strict=True):
+                # The source N, unchanged, from the stored plane and from the contract's own
+                # formula for the fixture (format_0_4.source_n).
+                assert n == raw[int(v)] == source_n(int(v), analysis)
+            assert np.isnan(found["n"][status == "imputed"]).all()
+            assert np.isnan(found["r2_pred"][observed]).all()
+            assert np.isnan(found["effective_n"][observed]).all()
+    # Spot literal: variant 0 of Analysis 0 is observed here, with N = 40_000 + 0*7 + 0.
+    assert source_n(0, 0) == 40_000
 
 
 def test_observed_only_never_decodes_the_score(
@@ -246,26 +294,26 @@ def test_observed_only_never_decodes_the_score(
 
     monkeypatch.setattr(plan, "decode_r2", boom)
     monkeypatch.setattr(record, "decode_r2", boom)
-    with _open(release) as q:
+    with open_query(release) as q:
         for row in q.analyses_table().values():
             found = q.analysis(row["analysis_id"], observed_only=True)
             assert found.count and (found["association_status"] != "imputed").all()
             top = q.top_hits(threshold=5e-4, observed_only=True)
             assert (top["association_status"] != "imputed").all()
-        assert q.phewas(cpras(release)[0], observed_only=True).count >= 0
+        # The by-variant filter returns exactly the unfiltered rows that are not imputed.
+        names = cpras(release)
+        for variant in sorted({v for v, _ in _expected(release, layout)}):
+            everything = _statuses(q.phewas(names[variant]))
+            filtered = _statuses(q.phewas(names[variant], observed_only=True))
+            assert set(filtered) == {c for c, v in everything.items() if v != "imputed"}
+            assert set(filtered) != set(everything)
 
 
 # --- gates --------------------------------------------------------------------------------
 
 
-def _manifests(release: Path) -> list[Path]:
-    return [release / "manifest.json", *(release / "dense").glob("manifest.json")]
-
-
 def test_a_0_3_x_completed_store_still_reads_its_imputed_mask() -> None:
-    from contract_reader import RELEASES
-
-    with _open(RELEASES / "dense_completed") as q:
+    with open_query(RELEASES / "dense_completed") as q:
         found = q.analysis(q.analyses_table()[1]["analysis_id"])
     assert "r2_pred" not in found and "effective_n" not in found
     assert (found["association_status"] == "imputed").sum() == 4
@@ -279,8 +327,9 @@ def test_a_0_4_0_completed_component_carrying_imputed_is_refused(
     holder = group["ragged"] if layout == "ragged_completed" else group
     flags = holder.create_array("imputed", shape=holder["r2_pred"].shape, dtype="uint8")
     flags[...] = 0
+    # Refused on opening, before any query is made.
     with pytest.raises(ValueError, match="imputed"):
-        _open(release).close()
+        open_release(release)
 
 
 def test_a_0_4_0_completed_component_without_r2_pred_is_refused(
@@ -291,7 +340,7 @@ def test_a_0_4_0_completed_component_without_r2_pred_is_refused(
     holder = group["ragged"] if layout == "ragged_completed" else group
     del holder["r2_pred"]
     with pytest.raises(ValueError, match="r2_pred"):
-        _open(release).close()
+        open_release(release)
 
 
 def test_a_completed_analysis_with_no_positive_sample_size_is_refused_by_name(
@@ -306,10 +355,11 @@ def test_a_completed_analysis_with_no_positive_sample_size_is_refused_by_name(
         cells[size] = ""
         lines[i] = "\t".join(cells)
     table.write_text("\n".join(lines), encoding="utf-8")
-    with _open(release) as q:
+    with open_query(release) as q:
         analysis_id = q.analyses_table()[1]["analysis_id"]
-        with pytest.raises(record.MissingSampleSize, match="sample_size"):
+        with pytest.raises(record.MissingSampleSize, match="sample_size") as refused:
             q.analysis(analysis_id)
+    assert f"1 ({analysis_id})" in str(refused.value)
 
 
 def test_the_format_version_stays_0_4_0(completed: tuple[str, Path]) -> None:
@@ -322,7 +372,7 @@ def test_resolved_rows_carry_the_score_columns(copy_built_0_4: Callable[[str], P
     from ogquery.resolve import resolve_rows
 
     release = copy_built_0_4("dense_completed")
-    with _open(release) as q:
+    with open_query(release) as q:
         found = q.analysis(q.analyses_table()[1]["analysis_id"])
         rows = list(resolve_rows(q._analyses, q._variant_axis, found))
     imputed = [r for r in rows if r["association_status"] == "imputed"]
@@ -343,7 +393,7 @@ def test_panel_eaf_is_substituted_on_the_cells_the_score_plane_marks(
     panel = np.asarray(holder["eaf_reference"][:], dtype=np.float32)
     want = _scores(release, layout)
     names = cpras(release)
-    with _open(release) as q:
+    with open_query(release) as q:
         for (variant, analysis), _ in want.items():
             component_variant = (
                 variant
@@ -356,3 +406,205 @@ def test_panel_eaf_is_substituted_on_the_cells_the_score_plane_marks(
             )
             assert found["association_status"][cell[0]] == "imputed"
             assert found["eaf"][cell[0]] == panel[component_variant]
+
+
+# --- opening ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("array", ["imputed", "r2_pred"])
+def test_an_observed_only_0_4_0_component_carrying_either_array_is_refused(
+    array: str, copy_built_0_4: Callable[[str], Path]
+) -> None:
+    release = copy_built_0_4("dense_observed")
+    group = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    made = group.create_array(array, shape=group["z"].shape, dtype="uint8", fill_value=255)
+    made[...] = 255
+    with pytest.raises(ValueError, match=rf"Observed-Only 0.4.0.*{array}"):
+        open_release(release)
+
+
+def test_a_direct_open_of_a_scored_grid_reads_its_scores(
+    built_0_4: Callable[[str], Path],
+) -> None:
+    from ogquery.associations import Cells, DenseGridReader
+
+    release = built_0_4("dense_completed")
+    manifest = open_release(release).manifest
+    grid = DenseGridReader.open(
+        zarr.open_group(str(release / "data.zarr"), mode="r"), manifest.encoding
+    )
+    assert grid.scored
+    found = grid.read(Cells.analysis(1), expect_spaces=grid.spaces)
+    assert (found["association_status"] == "imputed").sum() == 4
+    assert np.isfinite(found["r2_pred"][found["association_status"] == "imputed"]).all()
+
+
+def test_a_direct_open_of_an_imputed_only_0_4_0_completed_grid_is_refused(
+    copy_built_0_4: Callable[[str], Path],
+) -> None:
+    from ogquery.associations import DenseGridReader
+
+    release = copy_built_0_4("dense_completed")
+    manifest = open_release(release).manifest
+    group = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    made = group.create_array("imputed", shape=group["r2_pred"].shape, dtype="uint8")
+    made[...] = 0
+    del group["r2_pred"]
+    with pytest.raises(ValueError, match="imputed"):
+        DenseGridReader.open(group, manifest.encoding)
+
+
+# --- derived after the final selection ----------------------------------------------------
+
+
+def test_a_hybrid_top_hit_limit_judges_only_the_rows_it_returns(
+    copy_built_0_4: Callable[[str], Path],
+) -> None:
+    release = copy_built_0_4("hybrid_completed")
+    variant, analysis = _plant(release, "hybrid_completed")
+    table = release / "analyses.tsv"
+    lines = table.read_text(encoding="utf-8").split("\n")
+    column = lines[0].lstrip("#").split("\t").index("sample_size")
+    cells = lines[1 + analysis].split("\t")
+    cells[column] = ""
+    lines[1 + analysis] = "\t".join(cells)
+    table.write_text("\n".join(lines), encoding="utf-8")
+    with open_query(release) as q:
+        found = q.top_hits(threshold=5e-4, limit=7)
+        # The imputed row of the Analysis with no sample_size is outside these seven.
+        assert found.count == 7 and set(found.analysis_index.tolist()) == {0}
+        # Asked for in full, it is among the rows returned, and refused by name.
+        with pytest.raises(record.MissingSampleSize):
+            q.top_hits(threshold=5e-4)
+
+
+# --- the 0.3 interfaces -------------------------------------------------------------------
+
+
+def test_the_0_3_top_hit_interfaces_keep_their_shape(tmp_path: Path) -> None:
+    from ogquery.top_hits import TierRows, tier_arrays, tier_scores
+
+    assert TierRows._fields == ("variant_index", "analysis_index", "z", "se", "eaf", "imputed")
+    legacy = {
+        "rows", "cols", "z_values", "se_values", "abs_z", "offsets", "imputed_values",
+        "eaf_values",
+    }
+
+    def tier(mask: str | None) -> Any:
+        group = zarr.open_group(str(tmp_path / f"tier-{mask}"), mode="w")
+        for name, dtype in (
+            ("variant_index", "int32"), ("analysis_index", "int32"), ("z", "float32"),
+            ("se", "float32"),
+        ):
+            group.create_array(name, data=np.array([1, 2], dtype=dtype))
+        group.create_array("analysis_offsets", data=np.array([0, 2], dtype="uint64"))
+        if mask is not None:
+            group.create_array(mask, data=np.array([255, 17], dtype="uint8"))
+        return group
+
+    old, new = tier("imputed"), tier("r2_pred")
+    assert set(tier_arrays(old)) == legacy and tier_scores(old) is None
+    assert set(tier_arrays(new)) == legacy and tier_arrays(new)["imputed_values"] is None
+    assert tier_scores(new).tolist() == [255, 17]  # type: ignore[union-attr]
+
+
+# --- empty answers --------------------------------------------------------------------------
+
+
+def test_empty_answers_keep_both_columns_when_joined(completed: tuple[str, Path]) -> None:
+    _, release = completed
+    with open_query(release) as q:
+        empty = q.lookup([], [])
+        twice = Associations.concat([empty, empty])
+        assert empty.count == 0 and twice.count == 0
+        for answer in (empty, twice, Associations.concat([twice, empty])):
+            assert {"r2_pred", "effective_n"} <= set(answer)
+            for name in ("r2_pred", "effective_n"):
+                assert answer[name].dtype == np.float64 and len(answer[name]) == 0
+        # And joined with rows, an empty answer neither hides nor invents a column.
+        rows = q.analysis(q.analyses_table()[1]["analysis_id"])
+        both = Associations.concat([empty, rows, empty])
+        assert both.count == rows.count and "effective_n" in set(both)
+        np.testing.assert_array_equal(both["r2_pred"], rows["r2_pred"])
+
+
+def test_a_column_is_advertised_only_where_it_can_be_returned() -> None:
+    from ogquery.associations.record import Associations as Record
+
+    scored = Record.from_decoded(
+        np.array([0]), 0, np.array([1.0], np.float32), np.array([0.1], np.float32), None,
+        np.array([254], np.uint8), scored=True,
+    )
+    assert "r2_pred" in scored and "effective_n" not in scored  # no sample sizes yet
+    for key in list(scored):
+        scored[key]  # every advertised key is returnable
+
+
+def test_requires_mask_false_never_lets_a_completed_grid_read_as_observed(
+    copy_built_0_4: Callable[[str], Path],
+) -> None:
+    from ogquery.associations import DenseGridReader
+
+    release = copy_built_0_4("dense_completed")
+    manifest = open_release(release).manifest
+    group = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    del group["r2_pred"]
+    for flag in (False, None):
+        with pytest.raises(ValueError, match="r2_pred"):
+            DenseGridReader.open(group, manifest.encoding, requires_mask=flag)
+
+
+# --- tiers and subsets are judged on opening ----------------------------------------------
+
+
+def _add_flags(group: Any) -> None:
+    made = group.create_array("imputed", shape=group["z"].shape, dtype="uint8", fill_value=0)
+    made[...] = 0
+
+
+@pytest.mark.parametrize("layout", LAYOUTS + ["dense_observed", "ragged_observed"])
+def test_a_top_hit_tier_with_the_wrong_mask_is_refused_on_opening(
+    layout: str, copy_built_0_4: Callable[[str], Path]
+) -> None:
+    release = copy_built_0_4(layout)
+    root = zarr.open_group(str(_data(release, layout)), mode="r+")
+    tier = root["top_hits"]["p_5e_04"]
+    if "r2_pred" in tier:
+        del tier["r2_pred"]
+    _add_flags(tier)
+    with pytest.raises(ValueError, match=r"top-hit tier.*(imputed|Observed-Only)"):
+        open_release(release)
+
+
+def test_an_indexed_subset_with_the_wrong_mask_is_refused_on_opening(
+    copy_built_0_4: Callable[[str], Path],
+) -> None:
+    release = copy_built_0_4("dense_completed")
+    subset = zarr.open_group(str(release / "data.zarr/indexed_subsets/contract"), mode="r+")
+    del subset["r2_pred"]
+    _add_flags(subset)
+    with pytest.raises(ValueError, match=r"Indexed Variant Subset.*imputed"):
+        open_release(release)
+
+
+def test_a_tier_of_an_older_index_may_hold_no_mask(
+    copy_built_0_4: Callable[[str], Path],
+) -> None:
+    release = copy_built_0_4("dense_completed")
+    tier = zarr.open_group(str(release / "data.zarr/top_hits/p_5e_04"), mode="r+")
+    del tier["r2_pred"]
+    open_release(release)
+
+
+def test_the_facade_compares_a_tier_mask_with_the_components_by_name() -> None:
+    from ogquery.facade import _require_tier_mask
+
+    class Tier:
+        mask_name = "imputed"
+        scored = False
+
+    with pytest.raises(ValueError, match="'imputed'.*'None'|'imputed'.*None"):
+        _require_tier_mask(Tier(), None, "source")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="r2_pred"):
+        _require_tier_mask(Tier(), "r2_pred", "source")  # type: ignore[arg-type]
+    _require_tier_mask(Tier(), "imputed", "source")  # type: ignore[arg-type]

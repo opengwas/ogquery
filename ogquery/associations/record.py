@@ -14,7 +14,7 @@ straight from the stored codes.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum
 from functools import cached_property
@@ -29,8 +29,11 @@ from ogquery.encoding.plan import (
     SCORE_ARRAY,
     decode_r2,
     effective_n_of,
+    expected_mask_array,
+    imputed_cells,
     mask_array_name,
 )
+from ogquery.format import carries_cpra
 from ogquery.guard import IndexSpace
 from ogquery.stats import AssociationStatistics, association_statistics
 
@@ -125,7 +128,7 @@ def states(
     out = np.where(z_missing, np.int8(State.MISSING), np.int8(State.OBSERVED)).astype(np.int8)
     if flags is not None:
         flags = np.asarray(flags)
-        one = (flags != R2_NONE) if scored else (flags == 1)
+        one = imputed_cells(flags, scored)
         out[one & ~z_missing] = State.IMPUTED
         out[one & z_missing] = State.IMPUTED_MISSING
         out[(flags == 0) if scored else ((flags != 0) & ~one)] = State.FLAG_INVALID
@@ -195,39 +198,55 @@ def scores_expected(required: bool, format_version: str | None) -> bool:
     """Whether a component stores `r2_pred` scores, not an imputed mask: a Reference-Completed
     component of a format that carries CPRAs (0.4.0 on). The format version itself is what
     it was (ruling 6); the gate is the format, the completion state and the arrays' presence."""
-    from ogquery.format import carries_cpra
-
-    return required and format_version is not None and carries_cpra(format_version)
+    return expected_mask_array(required, format_version) == SCORE_ARRAY
 
 
-def resolve_mask(group: Any, *, required: bool, scored: bool, source: str) -> str | None:
-    """The name of the array that says which of a component's cells are imputed, or None
-    where a component that need not carry one carries none.
+def resolve_mask(
+    group: Any, *, required: bool, format_version: str | None, source: str, may_lack: bool = False
+) -> tuple[str | None, bool]:
+    """`(array, scored)`: the name of the array that says which of a component's cells are
+    imputed (None where a component that need not carry one carries none), and whether it is
+    0.4.0's `r2_pred` score plane. The one place the arrays a component may hold are judged,
+    at opening (`open_release`, and each reader).
 
-    A scored component (`scores_expected`) must carry `r2_pred` and must not carry `imputed`;
-    any other must not carry `r2_pred`, and a Reference-Completed one must carry `imputed`
-    (`require_mask`). Each refusal names the array, never reading one for the other.
+    - A 0.4.0 Reference-Completed component (`scores_expected`) holds `r2_pred` and not `imputed`.
+    - An Observed-Only 0.4.0 component holds neither array.
+    - Any other (0.3.x, or a format not known) holds no `r2_pred`, and a Reference-Completed
+      one holds `imputed` (`require_mask`).
+    Each refusal names the array, never reading one for the other. `may_lack`: a Top-Hit tier of
+    an older index holds no mask and is read from the plane it indexes, so a scored component's
+    tier may hold none, but it may not hold the wrong one.
     """
     name = mask_array_name(group, source)
+    scored = scores_expected(required, format_version)
+    if not scored and format_version is not None and carries_cpra(format_version):
+        if name is not None:
+            raise ValueError(
+                f"{source}: an Observed-Only 0.4.0 component holds neither an "
+                f"{IMPUTED_ARRAY!r} nor an {SCORE_ARRAY!r} array, but this one carries {name!r}"
+            )
+        return None, False
     if scored:
         if name == IMPUTED_ARRAY:
             raise ValueError(
                 f"{source}: a 0.4.0 Reference-Completed component carries an {IMPUTED_ARRAY!r} "
                 f"mask; 0.4.0 stores {SCORE_ARRAY!r} in its place, so it is refused"
             )
+        if name is None and may_lack:
+            return None, True
         if name is None:
             raise ValueError(
                 f"{source}: a 0.4.0 Reference-Completed component carries no {SCORE_ARRAY!r} "
                 "score plane, so which associations are imputed cannot be read (spec §15)"
             )
-        return name
+        return name, True
     if name == SCORE_ARRAY:
         raise ValueError(
             f"{source}: carries an {SCORE_ARRAY!r} score plane but is not a 0.4.0 "
             "Reference-Completed component, so its scores would be read as nothing"
         )
     require_mask(required, name is not None, source)
-    return name
+    return name, False
 
 
 @dataclass(frozen=True)
@@ -248,7 +267,8 @@ class Tally:
     imputed_z_missing: int = 0
     #: Flagged imputed where SE is missing.
     imputed_se_missing: int = 0
-    #: Flags other than 0 and 1, whatever the cell's markers.
+    #: Flags other than 0 and 1, whatever the cell's markers; on a scored component (`r2_pred`
+    #: codes, whose every value but 0 is a score) the cells holding code 0, which §15 forbids.
     flags_not_binary: int = 0
 
     @classmethod
@@ -309,7 +329,7 @@ class Tally:
         imputed: np.ndarray | None = None
         not_binary = 0
         if flags is not None:
-            imputed = (flags != R2_NONE) if scored else (flags == 1)
+            imputed = imputed_cells(flags, scored)
             not_binary = int(
                 np.count_nonzero(flags == 0 if scored else ~imputed & (flags != 0))
             )
@@ -520,7 +540,9 @@ class Associations(Mapping[str, np.ndarray]):
     def _keys(self) -> tuple[str, ...]:
         n = ("n",) if self.n is not None else ()
         score = ("r2_pred",) if self.r2_code is not None else ()
-        effective = ("effective_n",) if self.sample_sizes is not None else ()
+        effective = (
+            ("effective_n",) if self.r2_code is not None and self.sample_sizes is not None else ()
+        )
         return (
             "variant_index",
             "analysis_index",
@@ -580,7 +602,9 @@ class Associations(Mapping[str, np.ndarray]):
             raise ValueError("an imputed row has no r2_pred score to carry (spec §15)")
         return replace(self, r2_code=np.full(self.count, R2_NONE, dtype=np.uint8))
 
-    def with_sample_sizes(self, sample_sizes: np.ndarray) -> Associations:
+    def with_sample_sizes(
+        self, sample_sizes: np.ndarray, analysis_id: Callable[[int], str] | None = None
+    ) -> Associations:
         """The same rows with each Analysis's recorded `sample_size` (indexed by
         `analysis_index`, NaN where it records none positive), so `effective_n` can be read.
 
@@ -595,10 +619,15 @@ class Associations(Mapping[str, np.ndarray]):
         bad = ~(usable > 0)
         if np.any(bad):
             which = sorted({int(a) for a in self.analysis_index[imputed][bad]})
+            named = ", ".join(
+                f"{a} ({analysis_id(a)})" if analysis_id is not None else str(a)
+                for a in which[:5]
+            )
             raise MissingSampleSize(
                 f"{len(which)} Analysis(es) with imputed associations record no positive "
                 f"sample_size, so their effective_n cannot be stated (analysis_index "
-                f"{which[:5]}); a Reference-Completed Store never completes such an Analysis"
+                f"(analysis_id): {named}); a Reference-Completed Store never completes such "
+                "an Analysis"
             )
         return replace(self, sample_sizes=sizes)
 
@@ -699,9 +728,11 @@ class Associations(Mapping[str, np.ndarray]):
         releases cannot be joined; the result carries the release the stamped ones share."""
         if with_n and any(p.n is None for p in parts):
             raise ValueError("a record without n cannot join a result carrying n")
-        # An empty part holds no row, so it joins a scored result as well as an unscored one.
-        scored = {p.r2_code is not None for p in parts if p.count}
-        if len(scored) > 1:
+        # Whether an answer is scored is its own property (`r2_code`, an empty array on an empty
+        # answer), so a join is scored when any part is. An empty part with no score holds no row
+        # that could lack one and joins either; a part with rows cannot.
+        scored = any(p.r2_code is not None for p in parts)
+        if scored and any(p.r2_code is None and p.count for p in parts):
             raise ValueError("a record without an r2_pred score cannot join one carrying it")
         sizes = [p.sample_sizes for p in parts if p.sample_sizes is not None]
         if any(not np.array_equal(sizes[0], other, equal_nan=True) for other in sizes[1:]):
@@ -741,7 +772,7 @@ class Associations(Mapping[str, np.ndarray]):
                 np.concatenate(
                     [np.empty(0, np.uint8) if p.r2_code is None else p.r2_code for p in parts]
                 )
-                if scored == {True}
+                if scored
                 else None
             ),
             sample_sizes=sizes[0] if sizes else None,

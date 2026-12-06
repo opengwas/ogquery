@@ -89,7 +89,6 @@ from ogquery.associations import (
     DenseGridReader,
     SubsetReader,
 )
-from ogquery.associations.record import scores_expected
 from ogquery.cpra_query import RsidAliasWarning, VariantMissWarning
 from ogquery.csr import RaggedCSRReader
 from ogquery.enums import CompletionState, PrimaryStorageLayout
@@ -110,13 +109,13 @@ from ogquery.variant_axis import IdentifierResolution
 
 log = logging.getLogger(__name__)
 
-def _require_tier_mask(rows: TierRows, scored: bool, source: str) -> None:
+def _require_tier_mask(tier: TopHitTier, mask_name: str | None, source: str) -> None:
     """A top-hit tier's mask array is the component's kind: its `imputed` flags and its
     `r2_pred` codes are not read for each other."""
-    if rows.imputed is not None and rows.scored != scored:
+    if tier.mask_name is not None and tier.mask_name != mask_name:
         raise ValueError(
-            f"{source}: the tier carries {'r2_pred' if rows.scored else 'imputed'} but the "
-            f"component it indexes carries {'r2_pred' if scored else 'imputed'}"
+            f"{source}: the tier carries {tier.mask_name!r} but the component it indexes "
+            f"carries {mask_name!r}"
         )
 
 
@@ -141,7 +140,7 @@ def _ragged_tier_record(
     assert rows.se is not None
     vi, ai = rows.variant_index, rows.analysis_index
     eaf = rows.eaf if rows.eaf is not None else csr.eaf_pairs(vi, ai, expect_spaces=csr.spaces)
-    _require_tier_mask(rows, csr.scored, source)
+    _require_tier_mask(tier, csr.mask_name, source)
     imputed = rows.imputed
     if imputed is None and csr.has_imputed:
         imputed = csr.imputed_at(_tier_positions(csr, vi, ai, source))
@@ -365,12 +364,18 @@ def _stamped[F: Callable[..., Any]](read: F) -> F:
     """A query method whose `Associations` answer is in the facade's index spaces
     (`ogquery.guard`). The readers stamp what they read, and this verifies their stamp,
     never overwrites it: an answer stamped with another space is refused. Only an empty
-    answer, which holds no index, may carry none, and is given the facade's."""
+    answer, which holds no index, may carry none, and is given the facade's.
+
+    The answer also gets its `effective_n` (`_with_scores`), from the rows it returns. A caller
+    that will still select rows from it -- a Hybrid merging its components and applying a limit
+    -- reads `method.unscored` instead and derives once, from the rows it finally returns."""
 
     @wraps(read)
     def stamped(self: Any, *args: Any, **kwargs: Any) -> Associations:
+        return cast(Associations, self._with_scores(verified(self, *args, **kwargs)))
+
+    def verified(self: Any, *args: Any, **kwargs: Any) -> Associations:
         found: Associations = read(self, *args, **kwargs)
-        found = self._with_scores(found)
         where = f"{type(self).__name__}.{read.__name__}'s answer"
         form = self._variant_axis.cpra_normal_form
         if len(found.variant_index) == 0:
@@ -384,6 +389,7 @@ def _stamped[F: Callable[..., Any]](read: F) -> F:
         require_space(self.analysis_space, found.analysis_space, f"{where}'s analysis_index")
         return replace(found, cpra_normal_form=form)
 
+    stamped.unscored = verified  # type: ignore[attr-defined]
     return cast(F, stamped)
 
 
@@ -420,7 +426,9 @@ class _StoreQueryBase:
             return found
         if found.r2_code is None:
             found = found.unscored_as_observed()
-        return found.with_sample_sizes(self._analyses.sample_sizes())
+        return found.with_sample_sizes(
+            self._analyses.sample_sizes(), lambda i: dict(self._analyses.items())[i]["analysis_id"]
+        )
 
     @property
     def variant_space(self) -> IndexSpace:
@@ -568,7 +576,6 @@ class StoreQuery(_StoreQueryBase):
             source=f"Dense Store Release {store.path}",
             requires_mask=_is_completed(store),
             _scope=scope,
-            scored=scores_expected(_is_completed(store), store.manifest.format_version),
         )
         _require_reader_spaces(self, self._grid.spaces, f"Dense Store Release {store.path}")
         self._rho_reader: DenseRhoReader | None = (
@@ -730,10 +737,12 @@ class StoreQuery(_StoreQueryBase):
         """
         analysis_index = self._optional_analysis_index(analysis_id)
         tier = self._top_hits.require(threshold)
-        record = self._top_hit_record(tier.read(analysis_index, expect_space=tier.index_space))
+        record = self._top_hit_record(
+            tier, tier.read(analysis_index, expect_space=tier.index_space)
+        )
         return record.observed_only(observed_only).head(limit)
 
-    def _top_hit_record(self, rows: TierRows) -> Associations:
+    def _top_hit_record(self, tier: TopHitTier, rows: TierRows) -> Associations:
         """A tier's rows as a record, each field read once.
 
         A current index carries `se`, `eaf` and, on a release with an imputed
@@ -742,7 +751,7 @@ class StoreQuery(_StoreQueryBase):
         between SE decoding and the `eaf` column (#253).
         """
         se, eaf, imputed = rows.se, rows.eaf, rows.imputed
-        _require_tier_mask(rows, self._grid.scored, f"Top-Hit Index of {self.store.path}")
+        _require_tier_mask(tier, self._grid.mask_name, f"Top-Hit Index of {self.store.path}")
         if se is None or eaf is None or (imputed is None and self._grid.has_imputed):
             cells = self._grid.inspect(
                 Cells.pairs(rows.variant_index, rows.analysis_index),
@@ -1223,7 +1232,10 @@ class HybridStoreQuery(_StoreQueryBase):
         contain the merged first `limit`.
         """
         analysis_index = self._optional_analysis_index(analysis_id)
-        dense = self._dense.top_hits(
+        # Unscored: the limit below drops rows after the merge, and an Analysis's sample_size is
+        # judged only for the rows returned (`_with_scores`, by the stamp on this method).
+        dense = self._dense.top_hits.unscored(  # type: ignore[attr-defined]
+            self._dense,
             analysis_id=analysis_id,
             threshold=threshold,
             limit=limit,

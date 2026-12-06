@@ -52,6 +52,7 @@ from format_0_2 import _alids, _restamp
 from ogquery.alid_sidecar import AlidSidecar, write_alid_sidecar
 from ogquery.cpra import trim_alleles
 from ogquery.cpra_sidecar import CPRA_SIDECAR_FILENAMES, SOURCE_CPRA_SIDECAR_FILENAMES
+from ogquery.encoding.codec import se_float16
 from ogquery.npy_sidecar import release_maps
 from ogquery.source_alid_sidecar import SourceAlidSidecar, write_source_alid_sidecar
 
@@ -181,6 +182,10 @@ def as_0_4(
     rows whose stored z and EAF are re-signed for ALT."""
     manifest = json.loads((release / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["format_version"] == "0.3.0", f"{release} is not a 0.3.0 release"
+    if manifest["primary_layout"] == "ragged" and (
+        manifest["completion_state"] == "reference_completed"
+    ):
+        _se_as_float16(release)
     alids = _alids(release)
     sources = _sources(release, alids)
     numbers = _rsid_numbers_of_table(release)
@@ -202,6 +207,8 @@ def as_0_4(
     if resign:
         _resign(release, resign)
     scores = _completed_with_scores(release)
+    if scores and manifest.get("primary_layout") == "ragged":
+        _add_n_plane(release)
     named = int(len(np.load(release / RSID_INDEX_FILENAMES[0])))
     aliases = int(len(np.load(release / RSID_ALIAS_FILENAMES[0])))
     _restamp_manifest(release / "manifest.json", dbsnp_entry(named, aliases, len(cpras)))
@@ -290,8 +297,110 @@ def _convert_group(group: Any) -> bool:
     return found
 
 
+def _se_as_float16(release: Path) -> None:
+    """Re-encode the 0.3.0 completed Ragged release at `release` with `float16` SE.
+
+    An N plane beside `int8_residual` SE is refused by the encoding plan (ADR 0067 §4), so a
+    completed Ragged fixture that carries N must hold its SE as `float16`. Every SE is
+    decoded by the 0.3.0 reader first, then stored as `float16` in the sequence and its
+    by-variant copy; the residual model's side arrays go, and the manifest declares it."""
+    from ogquery.release import open_release
+
+    with open_release(release).query() as q:
+        found = [q.analysis(row["analysis_id"]) for row in q.analyses_table().values()]
+    root = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    ragged = root["ragged"]
+    # The one rounding rule for a float16 SE (`codec.se_float16`), shared by every copy of a cell.
+    se = se_float16(np.concatenate([f.se for f in found]))
+    by_cell = {
+        (int(v), int(a)): value
+        for f in found
+        for v, a, value in zip(
+            f.variant_index, f.analysis_index, se_float16(f.se), strict=True
+        )
+    }
+    # A Top-Hit tier holds each hit's decoded SE, which is the plane's float16 value.
+    for name in sorted(root["top_hits"].group_keys()):
+        tier = root["top_hits"][name]
+        held = [
+            by_cell[(int(v), int(a))]
+            for v, a in zip(tier["variant_index"][:], tier["analysis_index"][:], strict=True)
+        ]
+        tier["se"][...] = np.array(held, dtype=np.float16).astype(np.float32)
+    copy = ragged["by_variant"]
+    variants, analyses = _cells_of(copy, copy["imputed"])
+    copied = np.array(
+        [by_cell[(int(v), int(a))] for v, a in zip(variants, analyses, strict=True)],
+        dtype=np.float16,
+    )
+    for group, values in ((ragged, se), (copy, copied)):
+        like = group["se"]
+        shape, chunks, shards = like.shape, like.chunks, like.shards
+        for name in ("se", "se_exception_index", "se_exception_value", "se_coefficients"):
+            if name in group:
+                del group[name]
+        made = group.create_array(
+            "se", shape=shape, chunks=chunks, shards=shards, dtype="float16", fill_value=np.nan
+        )
+        made[...] = values
+    path = release / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["encoding"]["se"] = {"kind": "float16"}
+    path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def source_n(variant_index: int, analysis_index: int) -> int:
+    """The source sample size a completed Ragged fixture's N plane holds on its observed cell
+    (variant, Analysis): the fixture's `sample_size` is 50,000, and N varies per cell."""
+    return 40_000 + variant_index * 7 + analysis_index
+
+
+def _add_n_plane(release: Path) -> None:
+    """Give the completed Ragged fixture at `release` a per-association N plane (ADR 0067), as
+    0.4.0 completion carries it: observed rows hold `source_n`, imputed rows `N_MISSING`.
+    Written to the sequence and to the by-variant copy, and declared in the manifest."""
+    from ogquery.encoding.plan import N_MISSING
+
+    path = release / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["encoding"]["n"] = {"kind": "uint32"}
+    path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _set_analysis_column(release, "sample_size_scope", "variant_level")
+    ragged = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]
+    for group in (ragged, ragged["by_variant"]):
+        variants, analyses = _cells_of(group, group["r2_pred"])
+        scored = np.asarray(group["r2_pred"][:]) != 255
+        values = np.array(
+            [
+                N_MISSING if imputed else source_n(int(v), int(a))
+                for imputed, v, a in zip(scored, variants, analyses, strict=True)
+            ],
+            dtype=np.uint32,
+        )
+        like = group["r2_pred"]
+        made = group.create_array(
+            "n", shape=like.shape, chunks=like.chunks, shards=like.shards,
+            dtype="uint32", fill_value=N_MISSING,
+        )
+        made[...] = values
+
+
+def _set_analysis_column(release: Path, column: str, value: str) -> None:
+    """Set `column` of every Analysis row of `release`'s `analyses.tsv` to `value`."""
+    path = release / "analyses.tsv"
+    lines = path.read_text(encoding="utf-8").split("\n")
+    at = lines[0].lstrip("#").split("\t").index(column)
+    for i, line in enumerate(lines[1:], start=1):
+        if line and not line.startswith("#"):
+            cells = line.split("\t")
+            cells[at] = value
+            lines[i] = "\t".join(cells)
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def _record_sample_sizes(release: Path) -> None:
-    """Give each Analysis of the completed fixture at `release` its `SAMPLE_SIZES`."""
+    """Give each Analysis of the completed fixture at `release` its `SAMPLE_SIZES` where the
+    bundle records none; a fixture's own `sample_size` (Ragged 50,000, Hybrid 1,000) stays."""
     path = release / "analyses.tsv"
     lines = path.read_text(encoding="utf-8").split("\n")
     columns = lines[0].lstrip("#").split("\t")
@@ -299,7 +408,8 @@ def _record_sample_sizes(release: Path) -> None:
     for i, line in enumerate(lines[1:], start=1):
         if line and not line.startswith("#"):
             cells = line.split("\t")
-            cells[size] = str(SAMPLE_SIZES[int(cells[0])])
+            if not cells[size]:
+                cells[size] = str(SAMPLE_SIZES[int(cells[0])])
             lines[i] = "\t".join(cells)
     path.write_text("\n".join(lines), encoding="utf-8")
 

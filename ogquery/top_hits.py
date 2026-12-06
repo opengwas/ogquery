@@ -16,7 +16,7 @@ from typing import Any, NamedTuple
 import numpy as np
 import zarr
 
-from ogquery.encoding.plan import IMPUTED_ARRAY, SCORE_ARRAY
+from ogquery.encoding.plan import SCORE_ARRAY, mask_array_name
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, require_space
 from ogquery.manifest import ReleaseScope, group_identity
 
@@ -125,13 +125,7 @@ def tier_arrays(group: Any) -> dict[str, Any]:
         "abs_z": np.asarray(group["abs_z"][:], dtype=np.float32) if "abs_z" in group else None,
         "offsets": np.asarray(group["analysis_offsets"][:], dtype=np.uint64),
         "imputed_values": (
-            np.asarray(group[IMPUTED_ARRAY][:], dtype=np.uint8)
-            if IMPUTED_ARRAY in group
-            else None
-        ),
-        # A 0.4.0 completed tier's score plane, where 0.3.x's holds `imputed`.
-        "r2_pred_values": (
-            np.asarray(group[SCORE_ARRAY][:], dtype=np.uint8) if SCORE_ARRAY in group else None
+            np.asarray(group["imputed"][:], dtype=np.uint8) if "imputed" in group else None
         ),
         "eaf_values": (
             np.asarray(group["eaf"][:], dtype=np.float32) if "eaf" in group else None
@@ -139,12 +133,18 @@ def tier_arrays(group: Any) -> dict[str, Any]:
     }
 
 
+def tier_scores(group: Any) -> np.ndarray | None:
+    """One tier's `r2_pred` codes as stored (uint8), None on a tier that holds none: a
+    0.4.0 Reference-Completed tier's, where 0.3.x's holds `imputed` (`tier_arrays`)."""
+    return np.asarray(group[SCORE_ARRAY][:], dtype=np.uint8) if SCORE_ARRAY in group else None
+
+
 class TierRows(NamedTuple):
     """The rows of one tier (or one Analysis's slice of it), in index order.
 
     `se`, `eaf` and `imputed` are None when the index predates the array; the
     caller decides what an older index derives them from. `imputed` is the tier's
-    mask as stored: 0.3.x's flags, or, when `scored`, the `r2_pred` codes of a
+    mask as stored: 0.3.x's flags, or, when the tier is `scored`, the `r2_pred` codes of a
     0.4.0 completed tier.
     """
 
@@ -154,7 +154,6 @@ class TierRows(NamedTuple):
     se: np.ndarray | None
     eaf: np.ndarray | None
     imputed: np.ndarray | None
-    scored: bool = False
 
 
 #: The Clumps of the 5e-8 tier (spec §18.1, ADR 0106): a `clumps/` group inside the tier,
@@ -260,6 +259,20 @@ class TopHitTier:
     def has(self, name: str) -> bool:
         """Whether this tier's index carries the array `name`."""
         return self._array(name) is not None
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and self.has(name)
+
+    @property
+    def mask_name(self) -> str | None:
+        """The array that says which of the tier's rows are imputed (`imputed` or `r2_pred`),
+        None for neither; a tier holding both is refused (`mask_array_name`)."""
+        return mask_array_name(self, f"top-hit tier {self.group.path!r}")
+
+    @property
+    def scored(self) -> bool:
+        """Whether the tier's mask is `r2_pred` codes, not 0.3.x's flags."""
+        return self.mask_name == SCORE_ARRAY
 
     @property
     def has_offsets(self) -> bool:
@@ -379,15 +392,9 @@ class TopHitTier:
                 se=None if whole.se is None else whole.se[keep],
                 eaf=None if whole.eaf is None else whole.eaf[keep],
                 imputed=None if whole.imputed is None else whole.imputed[keep],
-                scored=whole.scored,
             )
         bounds = self._bounds(analysis_index)
-        mask = next((m for m in (IMPUTED_ARRAY, SCORE_ARRAY) if self.has(m)), None)
-        if self.has(IMPUTED_ARRAY) and self.has(SCORE_ARRAY):
-            raise ValueError(
-                f"top-hit tier {self.group.path!r}: carries both {IMPUTED_ARRAY!r} "
-                f"and {SCORE_ARRAY!r}"
-            )
+        mask = self.mask_name
         return TierRows(
             variant_index=self._read("variant_index", bounds, "int32"),
             analysis_index=self._read("analysis_index", bounds, "int32"),
@@ -395,7 +402,6 @@ class TopHitTier:
             se=self._read_if_present("se", bounds, "float32"),
             eaf=self._read_if_present("eaf", bounds, "float32"),
             imputed=None if mask is None else self._read(mask, bounds, "uint8"),
-            scored=mask == SCORE_ARRAY,
         )
 
 

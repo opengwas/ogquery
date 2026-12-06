@@ -21,8 +21,9 @@ from ogquery.associations.record import (
 )
 from ogquery.encoding.plan import StoreEncoding
 from ogquery.encoding.planes import DenseEafPlane, DenseSePlane, DenseZPlane
+from ogquery.enums import CompletionState
 from ogquery.guard import CellSpaces, ReleaseIdentity, require_cells
-from ogquery.manifest import ReleaseScope, group_spaces
+from ogquery.manifest import ReleaseScope, group_release
 
 
 class _Grid(NamedTuple):
@@ -71,24 +72,35 @@ class DenseGridReader:
         requires_mask: bool | None = None,
         identity: ReleaseIdentity | None = None,
         _scope: ReleaseScope | None = None,
-        scored: bool = False,
     ) -> None:
         #: What the cells are numbered in, learned from the release whose manifest describes
         #: this group (`manifest.group_spaces`), never from a caller: the release's Analyses,
         #: and its own variant axis or, on a Hybrid's Dense Component, the Hybrid's panel rows.
         #: `identity=` only where no manifest is reachable.
-        self.spaces = group_spaces(group, explicit=identity, _scope=_scope)
+        self.spaces, manifest = group_release(group, explicit=identity, _scope=_scope)
         self._group = group
         self._encoding = encoding
         self._source = source
         # Checked before any plane opens, so the refusal names the mask.
         required = mask_required(requires_mask, group.attrs.get("completion_state"), source)
-        #: Whether the mask is a 0.4.0 completed component's `r2_pred` codes (`scored=`, which
-        #: the caller derives from the release's format), not 0.3.x's 0/1 `imputed` flags.
-        self.scored = scored
-        self.has_imputed = resolve_mask(
-            group, required=required, scored=scored, source=source
-        ) is not None
+        # What the release's manifest records settles it too: a caller's `requires_mask=False`
+        # never lets a grid the manifest marks Reference-Completed read as observed.
+        required = required or (
+            manifest is not None
+            and manifest.completion_state is CompletionState.REFERENCE_COMPLETED
+        )
+        #: Whether the mask is a 0.4.0 completed component's `r2_pred` codes, not 0.3.x's 0/1
+        #: `imputed` flags: the release's format and completion state say, and the arrays
+        #: must agree (`resolve_mask`); a caller cannot say.
+        mask, self.scored = resolve_mask(
+            group,
+            required=required,
+            format_version=None if manifest is None else manifest.format_version,
+            source=source,
+        )
+        #: The array holding the mask (`imputed` or `r2_pred`), None for neither.
+        self.mask_name = mask
+        self.has_imputed = mask is not None
         self._z = DenseZPlane.open(group, encoding)
         self._se = DenseSePlane.open(group, encoding)
         # Opened on first use: a top-hit index carrying its decoded EAF must not
@@ -105,7 +117,6 @@ class DenseGridReader:
         requires_mask: bool | None = None,
         identity: ReleaseIdentity | None = None,
         _scope: ReleaseScope | None = None,
-        scored: bool = False,
     ) -> DenseGridReader:
         """A Reference-Completed grid without its imputed mask is refused rather than
         read as all-observed (spec §15). Whether the grid is completed is the
@@ -118,7 +129,6 @@ class DenseGridReader:
             requires_mask=requires_mask,
             identity=identity,
             _scope=_scope,
-            scored=scored,
         )
 
     @property

@@ -44,13 +44,13 @@ from ogquery.encoding.plan import (
     EAF_ABSENT,
     EAF_EXCEPTION,
     N_MISSING,
-    R2_NONE,
     SE_EXCEPTION,
     SE_MISSING,
     Z_MISSING,
     Z_OVERFLOW,
     EafBaselineError,
     StoreEncoding,
+    imputed_cells,
 )
 
 #: The key of a residual SE plane's per-Analysis model, beside the plane.
@@ -843,7 +843,7 @@ class StoreDecoder:
                 "every imputed cell would read as NaN in a store that holds the value "
                 "(ADR 0037 §4)"
             )
-        mask = np.asarray(imputed) != R2_NONE if scored else np.asarray(imputed).astype(bool)
+        mask = imputed_cells(np.asarray(imputed), scored)
         panel = np.asarray(reference, dtype=np.float32)
         if mask.shape != decoded.shape or panel.shape != decoded.shape:
             raise EafBaselineError(

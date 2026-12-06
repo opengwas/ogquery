@@ -231,6 +231,18 @@ R2_NONE = 255
 R2_SCALE = 254
 
 
+def imputed_cells(mask: np.ndarray, scored: bool) -> np.ndarray:
+    """Which cells a component's stored mask marks imputed: the one predicate.
+
+    `mask` is 0.3.x's `imputed` flags (imputed is 1), or, with `scored`, a 0.4.0 completed
+    component's `r2_pred` codes (imputed is any code but `R2_NONE`; compared as stored, never
+    decoded). Status, the Observed-Only filter and the panel EAF substitution all ask this.
+    """
+    raw = np.asarray(mask)
+    found: np.ndarray = (raw != R2_NONE) if scored else (raw == 1)
+    return found
+
+
 def effective_n_of(sample_size: np.ndarray, codes: np.ndarray) -> np.ndarray:
     """`sample_size x decode_r2(code)` as `sample_size x code / R2_SCALE`: float64, NaN for
     `R2_NONE`. The product is taken before the one division, so a whole sample size and a code
@@ -263,6 +275,20 @@ def mask_array_name(group: Any, source: str = "component") -> str | None:
             "plane, so which says what is imputed cannot be told"
         )
     return IMPUTED_ARRAY if has_flags else SCORE_ARRAY if has_scores else None
+
+
+def expected_mask_array(required: bool, format_version: str | None) -> str | None:
+    """The array a component's release says holds its imputed cells: `SCORE_ARRAY` for a
+    Reference-Completed component of a format that carries CPRAs (0.4.0 on; the format version
+    itself is unchanged, ruling 6), `IMPUTED_ARRAY` for an earlier one, None where the
+    component is not completed (`required` False)."""
+    from ogquery.format import carries_cpra
+
+    if not required:
+        return None
+    return SCORE_ARRAY if format_version is not None and carries_cpra(format_version) else (
+        IMPUTED_ARRAY
+    )
 
 
 def decode_r2(codes: np.ndarray) -> np.ndarray:

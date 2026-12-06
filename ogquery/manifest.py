@@ -324,7 +324,15 @@ def group_identity(
 def group_spaces(
     group: Any, *, explicit: ReleaseIdentity | None = None, _scope: ReleaseScope | None = None
 ) -> CellSpaces:
-    """The spaces of the release whose `data.zarr` holds the Zarr `group`.
+    """The spaces of the release whose `data.zarr` holds the Zarr `group` (`group_release`)."""
+    return group_release(group, explicit=explicit, _scope=_scope)[0]
+
+
+def group_release(
+    group: Any, *, explicit: ReleaseIdentity | None = None, _scope: ReleaseScope | None = None
+) -> tuple[CellSpaces, StoreManifest | None]:
+    """The spaces of the release whose `data.zarr` holds the Zarr `group`, and its manifest
+    (None where the store names no release and `explicit` stands in).
 
     The store's real path (symlinks followed) must be a directory named ``data.zarr`` whose
     parent holds a `manifest.json`, and that manifest must describe this store
@@ -336,8 +344,8 @@ def group_spaces(
             explicit,
             f"cannot learn which release the Zarr store {group.store!r} belongs to: it has no "
             "local directory",
-        )
-    return _bound(Path(root), explicit, scope=_scope)[0]
+        ), None
+    return _bound(Path(root), explicit, scope=_scope)
 
 
 def store_spaces(store: str | Path, *, explicit: ReleaseIdentity | None = None) -> CellSpaces:

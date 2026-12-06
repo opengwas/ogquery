@@ -10,3 +10,7 @@ Observed-Only filtering are unchanged, and the filter reads the sentinel without
 `r2_pred`, is refused on opening, and an imputed row of an Analysis with no positive `sample_size` is
 refused by name (`MissingSampleSize`); the format version stays 0.4.0, and no 0.4.0 completed Store
 has been published.
+The two columns are present on every answer from a 0.4.0 completed component (mixed, observed-only
+or empty, NaN on rows with no score) and absent from 0.3.x answers. A 0.4.0 release is refused when
+it is opened (`open_release`) if a completed component carries `imputed` or no `r2_pred`, or an
+Observed-Only component carries either array.

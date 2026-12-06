@@ -79,7 +79,6 @@ class CsrReader:
         requires_mask: bool | None = None,
         identity: ReleaseIdentity | None = None,
         _scope: ReleaseScope | None = None,
-        scored: bool | None = None,
     ) -> None:
         self._path = Path(store_path)
         # Which release this reads is settled first, before the mask or a plane is asked
@@ -100,12 +99,12 @@ class CsrReader:
             else group.attrs.get("completion_state")
         )
         required = record.mask_required(requires_mask, state, source)
-        if scored is None:
-            scored = record.scores_expected(
-                required, None if manifest is None else manifest.format_version
-            )
-        record.resolve_mask(group, required=required, scored=scored, source=source)
-        self.scored = scored
+        self.mask_name, self.scored = record.resolve_mask(
+            group,
+            required=required,
+            format_version=None if manifest is None else manifest.format_version,
+            source=source,
+        )
         self.structure = RaggedCSRReader._discovered(store_path, encoding, self._spaces)
         self._by_variant: ByVariantReader | None = None
         #: The variant axis `open_variant_index` was given; a CSR records none itself.
@@ -122,7 +121,6 @@ class CsrReader:
         requires_mask: bool | None = None,
         identity: ReleaseIdentity | None = None,
         _scope: ReleaseScope | None = None,
-        scored: bool | None = None,
     ) -> CsrReader:
         """A Reference-Completed component's imputed mask says which rows are
         imputed, so one without it is refused rather than read as all-observed
@@ -137,7 +135,6 @@ class CsrReader:
             requires_mask=requires_mask,
             identity=identity,
             _scope=_scope,
-            scored=scored,
         )
 
     @property

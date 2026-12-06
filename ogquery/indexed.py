@@ -45,10 +45,11 @@ from ogquery.encoding.plan import (
     SCORE_ARRAY,
     StoreEncoding,
     UnsupportedEncoding,
+    expected_mask_array,
     mask_array_name,
 )
 from ogquery.enums import CompletionState, PrimaryStorageLayout
-from ogquery.format import carries_cpra, zarr_format_for_version
+from ogquery.format import zarr_format_for_version
 from ogquery.guard import CellSpaces, IndexSpace, ReleaseIdentity, require_space
 from ogquery.hybrid import dense_component_path
 from ogquery.layout import (
@@ -866,11 +867,7 @@ def _require_release_bound_axis(
     completed = release.manifest.completion_state is CompletionState.REFERENCE_COMPLETED
     # What says which cells are imputed: 0.3.x's `imputed` flags, or, in a 0.4.0 completed
     # release, the `r2_pred` codes; the group must carry that one, and not the other.
-    mask = (
-        (SCORE_ARRAY if carries_cpra(release.manifest.format_version) else IMPUTED_ARRAY)
-        if completed
-        else None
-    )
+    mask = expected_mask_array(completed, release.manifest.format_version)
     return _require_decodable_subset(
         name,
         group,
@@ -924,7 +921,7 @@ def _open_indexed_subset(store_path: Path, subset_name: str) -> IndexedSubset:
         created_at=str(attrs[ATTR_CREATED_AT]),
         has_eaf="eaf" in group,
         has_imputed=mask_array_name(group) is not None,
-        scored=SCORE_ARRAY in group,
+        scored=mask_array_name(group) == SCORE_ARRAY,
         n_z_overflow=_side_table_length(group, Z_OVERFLOW_INDEX),
         n_eaf_exceptions=_side_table_length(group, EAF_EXCEPTION_INDEX),
         n_se_exceptions=_side_table_length(group, _SE_EXCEPTION_INDEX),
@@ -969,7 +966,7 @@ def _decode_analysis_column(
     start = analysis_index * n_subset
     positions = positions_flat(start)
     imputed = _read_imputed_mask_column(store_path, name, group, analysis_index)
-    scored = SCORE_ARRAY in group
+    scored = mask_array_name(group) == SCORE_ARRAY
     z = codec.decode_z(np.asarray(group["z"][analysis_index, :]), positions=positions)
     eaf = _decode_eaf_column(codec, group, n_subset, analysis_index, positions, imputed, scored)
     se_raw = np.asarray(group["se"][analysis_index, :])

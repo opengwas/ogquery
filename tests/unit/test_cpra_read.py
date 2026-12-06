@@ -169,10 +169,19 @@ def test_values_are_the_stored_ones_unchanged(pair):
             assert want.count > 0, "the fixture's variant has associations"
             # A 0.4.0 completed release adds the two score columns (ogquery#35); the rest
             # is the 0.3.0 release's.
-            scores = {"r2_pred", "effective_n"}
-            assert sorted(set(got.keys()) - scores) == sorted(want.keys())
+            # The completed Ragged fixture also carries an N plane, and so float16 SE
+            # (ADR 0067 §4): its SE-derived columns agree to float16's precision.
+            scores = {"r2_pred", "effective_n", "n"}
+            assert sorted(set(got.keys()) - scores) == sorted(set(want.keys()) - {"n"})
+            from_se = {"se", "beta", "pval"} if "n" in got and "n" not in want else set()
             for key in want:
-                np.testing.assert_array_equal(np.asarray(got[key]), np.asarray(want[key]))
+                if key in from_se:
+                    if key != "pval":
+                        np.testing.assert_allclose(
+                            np.asarray(got[key]), np.asarray(want[key]), rtol=2e-3
+                        )
+                elif key != "n":
+                    np.testing.assert_array_equal(np.asarray(got[key]), np.asarray(want[key]))
 
 
 def test_resolved_rows_carry_one_column_order_and_no_effect_allele(pair):

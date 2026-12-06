@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from ogquery.arrays import open_group
-from ogquery.enums import PrimaryStorageLayout
+from ogquery.enums import CompletionState, PrimaryStorageLayout
 from ogquery.format import (
     LAST_0_2_FORMAT_VERSION,
     CpraNormalForm,
@@ -409,8 +409,72 @@ def open_release(
         if refuse_declarations:
             raise
         return release
+    if carries_cpra(manifest.format_version):
+        _require_mask_arrays(release, partner)
     record_opened(form, manifest.release_id)
     return release
+
+
+def _require_mask_arrays(release: StoreRelease, partner: StoreManifest | None) -> None:
+    """Refuse a 0.4.0 release whose components hold the wrong mask arrays, before any query:
+    a Reference-Completed component carrying `imputed`, or no `r2_pred`, and an Observed-Only
+    one carrying either, judged by `record.resolve_mask` (spec §15) for the primary planes and
+    for every Top-Hit tier and Indexed Variant Subset beside them (a tier of an older index may
+    hold no mask; one that holds a mask holds the right one). A Hybrid's Ragged Overflow is
+    observed by construction; its Dense Component is judged by its own manifest. A release
+    without a `data.zarr` has no arrays to judge."""
+    # Imported here: the association readers import this module's neighbours.
+    from ogquery.associations.record import resolve_mask
+    from ogquery.indexed import INDEXED_SUBSETS_GROUP
+    from ogquery.stored import sequence_arrays
+    from ogquery.top_hits import TOP_HIT_GROUP
+
+    path, manifest = release.path, release.manifest
+    layout = manifest.primary_layout
+
+    def completed(owner: StoreManifest) -> bool:
+        return owner.completion_state is CompletionState.REFERENCE_COMPLETED
+
+    #: (directory, owner manifest, mask required, what, the component is a sequence)
+    parts: list[tuple[Path, StoreManifest, bool, str, bool]] = []
+    if layout is PrimaryStorageLayout.HYBRID:
+        if partner is not None:
+            parts.append((path, manifest, False, "Ragged Overflow", True))
+            parts.append(
+                (path / DENSE_SUBDIR, partner, completed(partner), "Dense Component", False)
+            )
+    elif layout is PrimaryStorageLayout.RAGGED:
+        parts.append((path, manifest, completed(manifest), "Ragged component", True))
+    else:
+        parts.append((path, manifest, completed(manifest), "Dense grid", False))
+    for directory, owner, required, what, sequence in parts:
+        if not (directory / "data.zarr").is_dir():
+            continue
+        source = f"{what} of the release at {path}"
+        root = release_arrays(directory)
+        resolve_mask(
+            sequence_arrays(directory) if sequence else root,
+            required=required,
+            format_version=owner.format_version,
+            source=source,
+        )
+        groups = [
+            (f"{source}: top-hit tier {name!r}", root[TOP_HIT_GROUP][name])
+            for name in (sorted(root[TOP_HIT_GROUP].group_keys()) if TOP_HIT_GROUP in root else ())
+        ]
+        if INDEXED_SUBSETS_GROUP in root:
+            groups += [
+                (f"{source}: Indexed Variant Subset {name!r}", root[INDEXED_SUBSETS_GROUP][name])
+                for name in sorted(root[INDEXED_SUBSETS_GROUP].group_keys())
+            ]
+        for where, group in groups:
+            resolve_mask(
+                group,
+                required=required,
+                format_version=owner.format_version,
+                source=where,
+                may_lack=True,
+            )
 
 
 def _require_no_rsid_support_on_component(component: StoreManifest, path: Path) -> None:

@@ -99,6 +99,7 @@ class RaggedCSRReader:
         self._imputed_array: zarr.Array | None = None if mask is None else self._root[mask]
         #: The mask array holds `r2_pred` codes (a 0.4.0 completed component), not 0/1 flags.
         self.scored = mask == SCORE_ARRAY
+        self.mask_name = mask
         self._eaf_plane = RaggedEafPlane.open(
             self._root, encoding, imputed=self._imputed_array, scored=self.scored
         )
