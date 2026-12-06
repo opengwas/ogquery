@@ -27,6 +27,8 @@ import math
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import numpy as np
+
 #: `z` is missing. Decodes to NaN, and the paired `se` must be NaN too
 #: (spec §15). An integer plane cannot hold NaN, which is why the contract is
 #: stated per codec rather than per dtype (ADR 0038 §6).
@@ -219,6 +221,27 @@ SE_CODE_MAX = 127
 #: (ADR 0067). Every code from 1 to `N_MAX` is that many participants.
 N_MISSING = 2**32 - 1
 N_MAX = N_MISSING - 1
+
+#: The `r2_pred` plane's "no score": the cell is observed (or absent), not imputed. The
+#: fill value of the `uint8` array a 0.4.0 Reference-Completed component carries where
+#: 0.3.x carried the `imputed` mask. Every other code is a score.
+R2_NONE = 255
+#: `decode(code) = code / R2_SCALE`: code 254 is a score of 1, code 0 a score of 0 (an
+#: invalid cell: a fill with no score is dropped, never stored).
+R2_SCALE = 254
+
+
+def decode_r2(codes: np.ndarray) -> np.ndarray:
+    """Decoded `r2_pred` scores: `float64`, `code / R2_SCALE`, NaN for `R2_NONE`.
+
+    The one decoder. The sentinel is masked before any division, so no code is ever
+    divided as if it were a score (opengwasdb#557).
+    """
+    raw = np.asarray(codes)
+    out = np.full(raw.shape, np.nan, dtype=np.float64)
+    scored = raw != R2_NONE
+    out[scored] = raw[scored].astype(np.float64) / R2_SCALE
+    return out
 
 
 @dataclass(frozen=True)
