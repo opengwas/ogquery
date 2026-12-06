@@ -17,7 +17,7 @@ from ogquery.associations.record import (
     classify,
     mask_required,
     non_canonical,
-    require_mask,
+    resolve_mask,
 )
 from ogquery.encoding.plan import StoreEncoding
 from ogquery.encoding.planes import DenseEafPlane, DenseSePlane, DenseZPlane
@@ -71,6 +71,7 @@ class DenseGridReader:
         requires_mask: bool | None = None,
         identity: ReleaseIdentity | None = None,
         _scope: ReleaseScope | None = None,
+        scored: bool = False,
     ) -> None:
         #: What the cells are numbered in, learned from the release whose manifest describes
         #: this group (`manifest.group_spaces`), never from a caller: the release's Analyses,
@@ -81,9 +82,13 @@ class DenseGridReader:
         self._encoding = encoding
         self._source = source
         # Checked before any plane opens, so the refusal names the mask.
-        self.has_imputed = "imputed" in group
         required = mask_required(requires_mask, group.attrs.get("completion_state"), source)
-        require_mask(required, self.has_imputed, source)
+        #: Whether the mask is a 0.4.0 completed component's `r2_pred` codes (`scored=`, which
+        #: the caller derives from the release's format), not 0.3.x's 0/1 `imputed` flags.
+        self.scored = scored
+        self.has_imputed = resolve_mask(
+            group, required=required, scored=scored, source=source
+        ) is not None
         self._z = DenseZPlane.open(group, encoding)
         self._se = DenseSePlane.open(group, encoding)
         # Opened on first use: a top-hit index carrying its decoded EAF must not
@@ -100,6 +105,7 @@ class DenseGridReader:
         requires_mask: bool | None = None,
         identity: ReleaseIdentity | None = None,
         _scope: ReleaseScope | None = None,
+        scored: bool = False,
     ) -> DenseGridReader:
         """A Reference-Completed grid without its imputed mask is refused rather than
         read as all-observed (spec §15). Whether the grid is completed is the
@@ -112,6 +118,7 @@ class DenseGridReader:
             requires_mask=requires_mask,
             identity=identity,
             _scope=_scope,
+            scored=scored,
         )
 
     @property
@@ -209,7 +216,7 @@ class DenseGridReader:
         """The region's associations; raises `InvalidAssociations` on a §15-invalid cell."""
         require_cells(self.spaces, expect_spaces, "the cells")
         grid = self._decode(cells)
-        state = classify(grid.z, grid.se, grid.flags)
+        state = classify(grid.z, grid.se, grid.flags, scored=self.scored)
         if np.any(state > State.IMPUTED):
             bad = state > State.IMPUTED
             rows, cols = self._coordinates(grid, bad)
@@ -227,6 +234,11 @@ class DenseGridReader:
             self._values(grid, state, keep),
             variant_space=self.spaces.variant,
             analysis_space=self.spaces.analysis,
+            r2_code=(
+                self._values(grid, grid.flags, keep)
+                if self.scored and grid.flags is not None
+                else None
+            ),
         )
 
     def inspect(self, cells: Cells, *, expect_spaces: CellSpaces) -> Inspection:
@@ -242,6 +254,7 @@ class DenseGridReader:
             self._values(grid, grid.se, every),
             self._values(grid, grid.eaf, every),
             None if grid.flags is None else self._values(grid, grid.flags, every),
+            scored=self.scored,
         )
 
     # ── decoding ────────────────────────────────────────────────────────────

@@ -40,9 +40,15 @@ from ogquery.encoding.codec import (
     ZOverflowTable,
     positions_flat,
 )
-from ogquery.encoding.plan import StoreEncoding, UnsupportedEncoding
+from ogquery.encoding.plan import (
+    IMPUTED_ARRAY,
+    SCORE_ARRAY,
+    StoreEncoding,
+    UnsupportedEncoding,
+    mask_array_name,
+)
 from ogquery.enums import CompletionState, PrimaryStorageLayout
-from ogquery.format import zarr_format_for_version
+from ogquery.format import carries_cpra, zarr_format_for_version
 from ogquery.guard import CellSpaces, IndexSpace, ReleaseIdentity, require_space
 from ogquery.hybrid import dense_component_path
 from ogquery.layout import (
@@ -145,7 +151,7 @@ _SUBSET_ORDER = "analysis,variant"
 
 #: The Association Status mask's array name.  It matches the primary Dense
 #: grid's `imputed` array so the two decoders read the same vocabulary.
-_IMPUTED_MASK = "imputed"
+_IMPUTED_MASK = IMPUTED_ARRAY
 
 #: The SE exception table's array names.  Naming them once keeps the writer, the
 #: reader and the validator from spelling one of them differently.
@@ -202,6 +208,8 @@ class IndexedSubsetAnalysis:
     se: np.ndarray
     eaf: np.ndarray | None
     imputed: np.ndarray | None
+    #: `imputed` holds `r2_pred` codes (a cell is imputed unless its code is 255).
+    scored: bool = False
 
 
 @dataclass(frozen=True)
@@ -233,6 +241,8 @@ class IndexedSubset:
     created_at: str
     has_eaf: bool
     has_imputed: bool
+    #: The mask array is the `r2_pred` score plane of a 0.4.0 completed release, not 0.3.x's flags.
+    scored: bool
     n_z_overflow: int
     n_eaf_exceptions: int
     n_se_exceptions: int
@@ -510,10 +520,10 @@ def _side_table_length(group: Any, name: str) -> int:
 
 
 def _require_expected_arrays(
-    name: str, group: Any, encoding: StoreEncoding, *, completed: bool
+    name: str, group: Any, encoding: StoreEncoding, *, mask: str | None
 ) -> None:
     """The group carries exactly the arrays its encoding and completion state define."""
-    expected = _expected_arrays(encoding, completed=completed)
+    expected = _expected_arrays(encoding, mask=mask)
     missing = sorted(key for key in expected if key not in group)
     if missing:
         raise IndexedSubsetError(
@@ -637,7 +647,7 @@ def _require_plane_shapes(
     attrs: dict[str, Any],
     n_subset: int,
     *,
-    completed: bool,
+    mask: str | None,
 ) -> None:
     """Each statistic plane spans ``(n_analyses, n_subset_variants)`` in its declared dtype."""
     expected_shape = (_require_attr_int(name, attrs, ATTR_N_ANALYSES), n_subset)
@@ -645,7 +655,7 @@ def _require_plane_shapes(
     for plane, declared in encodings.items():
         _require_one_plane_shape(name, group, plane, declared, expected_shape)
     _require_status_dependency_shapes(
-        name, group, encoding, expected_shape, n_subset, completed=completed
+        name, group, encoding, expected_shape, n_subset, mask=mask
     )
 
 
@@ -685,7 +695,7 @@ def _require_status_dependency_shapes(
     expected_shape: tuple[int, int],
     n_subset: int,
     *,
-    completed: bool,
+    mask: str | None,
 ) -> None:
     """The status mask and reference EAF the release's Completion State implies.
 
@@ -695,17 +705,17 @@ def _require_status_dependency_shapes(
     is checked per decoded column in `_read_imputed_mask_column`, and its
     content against the primary release by validation.
     """
-    if completed:
-        actual = tuple(int(size) for size in group[_IMPUTED_MASK].shape)
+    if mask is not None:
+        actual = tuple(int(size) for size in group[mask].shape)
         if actual != expected_shape:
             raise IndexedSubsetError(
-                f"Indexed Variant Subset {name!r} imputed shape {actual} does not match "
+                f"Indexed Variant Subset {name!r} {mask} shape {actual} does not match "
                 f"{expected_shape}"
             )
-        dtype = str(group[_IMPUTED_MASK].dtype)
+        dtype = str(group[mask].dtype)
         if dtype != "uint8":
             raise IndexedSubsetError(
-                f"Indexed Variant Subset {name!r} imputed has dtype {dtype}, not uint8"
+                f"Indexed Variant Subset {name!r} {mask} has dtype {dtype}, not uint8"
             )
     if encoding.eaf.reference and array_length(group[EAF_REFERENCE]) != n_subset:
         raise IndexedSubsetError(
@@ -724,7 +734,7 @@ def _require_decodable_subset(
     n_analyses: int,
     zarr_format: int,
     *,
-    completed: bool,
+    mask: str | None,
 ) -> np.ndarray:
     """Reject a published group that cannot be decoded safely, and return its axis.
 
@@ -746,10 +756,10 @@ def _require_decodable_subset(
     """
     _require_declared_metadata(name, attrs)
     _require_declared_counts(name, attrs, n_analyses)
-    _require_expected_arrays(name, group, encoding, completed=completed)
+    _require_expected_arrays(name, group, encoding, mask=mask)
     variant_index = _require_variant_axis(name, group, attrs, n_variants)
     _require_plane_shapes(
-        name, group, encoding, attrs, len(variant_index), completed=completed
+        name, group, encoding, attrs, len(variant_index), mask=mask
     )
     _require_array_layouts(name, group, zarr_format)
     return variant_index
@@ -854,6 +864,13 @@ def _require_release_bound_axis(
     # read from the same primary plane so a wrong-width index is refused too.
     primary_z = release.arrays()["z"]
     completed = release.manifest.completion_state is CompletionState.REFERENCE_COMPLETED
+    # What says which cells are imputed: 0.3.x's `imputed` flags, or, in a 0.4.0 completed
+    # release, the `r2_pred` codes; the group must carry that one, and not the other.
+    mask = (
+        (SCORE_ARRAY if carries_cpra(release.manifest.format_version) else IMPUTED_ARRAY)
+        if completed
+        else None
+    )
     return _require_decodable_subset(
         name,
         group,
@@ -864,7 +881,7 @@ def _require_release_bound_axis(
         zarr_format_for_version(
             release.manifest.format_version, source=f"release at {store_path}"
         ),
-        completed=completed,
+        mask=mask,
     )
 
 
@@ -906,7 +923,8 @@ def _open_indexed_subset(store_path: Path, subset_name: str) -> IndexedSubset:
         builder_version=str(attrs[ATTR_BUILDER_VERSION]),
         created_at=str(attrs[ATTR_CREATED_AT]),
         has_eaf="eaf" in group,
-        has_imputed=_IMPUTED_MASK in group,
+        has_imputed=mask_array_name(group) is not None,
+        scored=SCORE_ARRAY in group,
         n_z_overflow=_side_table_length(group, Z_OVERFLOW_INDEX),
         n_eaf_exceptions=_side_table_length(group, EAF_EXCEPTION_INDEX),
         n_se_exceptions=_side_table_length(group, _SE_EXCEPTION_INDEX),
@@ -951,8 +969,9 @@ def _decode_analysis_column(
     start = analysis_index * n_subset
     positions = positions_flat(start)
     imputed = _read_imputed_mask_column(store_path, name, group, analysis_index)
+    scored = SCORE_ARRAY in group
     z = codec.decode_z(np.asarray(group["z"][analysis_index, :]), positions=positions)
-    eaf = _decode_eaf_column(codec, group, n_subset, analysis_index, positions, imputed)
+    eaf = _decode_eaf_column(codec, group, n_subset, analysis_index, positions, imputed, scored)
     se_raw = np.asarray(group["se"][analysis_index, :])
     se = _decode_se_column(codec, encoding, se_raw, eaf, group, n_subset, analysis_index, positions)
     return IndexedSubsetAnalysis(
@@ -961,6 +980,7 @@ def _decode_analysis_column(
         se=se,
         eaf=eaf,
         imputed=imputed,
+        scored=scored,
     )
 
 
@@ -976,15 +996,19 @@ def _read_imputed_mask_column(
     decoded; `validate` compares the whole mask's content against the primary
     release.
     """
-    if _IMPUTED_MASK not in group:
+    name_of_mask = mask_array_name(group, f"Indexed Variant Subset {name!r}")
+    if name_of_mask is None:
         return None
-    raw = np.asarray(group[_IMPUTED_MASK][analysis_index, :])
+    raw = np.asarray(group[name_of_mask][analysis_index, :])
     if str(raw.dtype) != "uint8":
         raise IndexedSubsetError(
             f"store {store_path}: Indexed Variant Subset {name!r} imputed mask has "
             f"dtype {raw.dtype}, not uint8"
         )
-    invalid = (raw != 0) & (raw != 1)
+    # A score plane's codes are scores; code 0 is classified invalid with the cell (`states`).
+    invalid = np.zeros(raw.shape, dtype=bool) if name_of_mask == SCORE_ARRAY else (
+        (raw != 0) & (raw != 1)
+    )
     if np.any(invalid):
         examples = np.unique(raw[invalid]).tolist()[:3]
         raise IndexedSubsetError(
@@ -1009,6 +1033,7 @@ def _decode_eaf_column(
     analysis_index: int,
     positions: Any,
     imputed: np.ndarray | None,
+    scored: bool,
 ) -> np.ndarray | None:
     """One Analysis's decoded frequencies, with the panel substitution applied.
 
@@ -1025,11 +1050,12 @@ def _decode_eaf_column(
             positions=positions,
             imputed=imputed,
             reference=reference,
+            scored=scored,
         )
     if reference is None:
         return None
     blank = np.full(n_subset, np.nan, dtype=np.float32)
-    return codec.decode_eaf(blank, imputed=imputed, reference=reference)
+    return codec.decode_eaf(blank, imputed=imputed, reference=reference, scored=scored)
 
 
 def _decode_se_column(
@@ -1067,13 +1093,13 @@ def _required_coefficients(group: Any) -> np.ndarray:
     return coefficients
 
 
-def _expected_arrays(encoding: StoreEncoding, *, completed: bool) -> frozenset[str]:
+def _expected_arrays(encoding: StoreEncoding, *, mask: str | None) -> frozenset[str]:
     """Every Zarr array a subset under `encoding` must carry, and no others."""
     names = {"variant_index", "z", "se"}
     if not encoding.eaf.is_absent:
         names.add("eaf")
-    if completed:
-        names.add(_IMPUTED_MASK)
+    if mask is not None:
+        names.add(mask)
     if encoding.eaf.reference:
         names.add(EAF_REFERENCE)
     if encoding.z.is_fixed_point:
@@ -1100,6 +1126,7 @@ _INDEXED_SUBSET_ARRAY_LAYOUTS: Mapping[str, tuple[ArrayRole, int | None]] = (
             "se": (ArrayRole.INDEXED_SUBSET_PLANE, None),
             "eaf": (ArrayRole.INDEXED_SUBSET_PLANE, None),
             _IMPUTED_MASK: (ArrayRole.INDEXED_SUBSET_PLANE, None),
+            SCORE_ARRAY: (ArrayRole.INDEXED_SUBSET_PLANE, None),
             EAF_REFERENCE: (ArrayRole.PER_VARIANT, INDEXED_SUBSET_CHUNK),
             EAF_BASELINE: (ArrayRole.PER_VARIANT, INDEXED_SUBSET_CHUNK),
             Z_OVERFLOW_INDEX: (ArrayRole.EXCEPTION_TABLE, None),

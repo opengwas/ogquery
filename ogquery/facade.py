@@ -89,6 +89,7 @@ from ogquery.associations import (
     DenseGridReader,
     SubsetReader,
 )
+from ogquery.associations.record import scores_expected
 from ogquery.cpra_query import RsidAliasWarning, VariantMissWarning
 from ogquery.csr import RaggedCSRReader
 from ogquery.enums import CompletionState, PrimaryStorageLayout
@@ -108,6 +109,16 @@ from ogquery.top_hits import TierRows, TopHitTier, TopHitTiers
 from ogquery.variant_axis import IdentifierResolution
 
 log = logging.getLogger(__name__)
+
+def _require_tier_mask(rows: TierRows, scored: bool, source: str) -> None:
+    """A top-hit tier's mask array is the component's kind: its `imputed` flags and its
+    `r2_pred` codes are not read for each other."""
+    if rows.imputed is not None and rows.scored != scored:
+        raise ValueError(
+            f"{source}: the tier carries {'r2_pred' if rows.scored else 'imputed'} but the "
+            f"component it indexes carries {'r2_pred' if scored else 'imputed'}"
+        )
+
 
 def _ragged_tier_record(
     tier: TopHitTier,
@@ -130,6 +141,7 @@ def _ragged_tier_record(
     assert rows.se is not None
     vi, ai = rows.variant_index, rows.analysis_index
     eaf = rows.eaf if rows.eaf is not None else csr.eaf_pairs(vi, ai, expect_spaces=csr.spaces)
+    _require_tier_mask(rows, csr.scored, source)
     imputed = rows.imputed
     if imputed is None and csr.has_imputed:
         imputed = csr.imputed_at(_tier_positions(csr, vi, ai, source))
@@ -142,6 +154,7 @@ def _ragged_tier_record(
         imputed,
         csr.n_pairs(vi, ai, expect_spaces=csr.spaces) if with_n else None,
         source=source,
+        scored=csr.scored,
     )
     return replace(
         found, variant_space=csr.spaces.variant, analysis_space=csr.spaces.analysis
@@ -357,6 +370,7 @@ def _stamped[F: Callable[..., Any]](read: F) -> F:
     @wraps(read)
     def stamped(self: Any, *args: Any, **kwargs: Any) -> Associations:
         found: Associations = read(self, *args, **kwargs)
+        found = self._with_scores(found)
         where = f"{type(self).__name__}.{read.__name__}'s answer"
         form = self._variant_axis.cpra_normal_form
         if len(found.variant_index) == 0:
@@ -389,6 +403,24 @@ class _StoreQueryBase:
 
     _analyses: AnalysesIndex
     _variant_axis: AnyVariantAxis
+
+    @property
+    def _scored(self) -> bool:
+        """Whether the release's answers carry `r2_pred` and `effective_n`: its Dense grid or
+        Ragged sequence is a 0.4.0 Reference-Completed component's (a Hybrid's: its Dense
+        Component's, whose Overflow is observed by construction)."""
+        raise NotImplementedError
+
+    def _with_scores(self, found: Associations) -> Associations:
+        """An answer with `effective_n` made from each Analysis's recorded `sample_size`,
+        derived once, after the rows are chosen. An empty answer of a scored release still
+        carries the columns; an imputed row of an Analysis with no positive `sample_size`
+        is refused by name."""
+        if not self._scored:
+            return found
+        if found.r2_code is None:
+            found = found.unscored_as_observed()
+        return found.with_sample_sizes(self._analyses.sample_sizes())
 
     @property
     def variant_space(self) -> IndexSpace:
@@ -536,6 +568,7 @@ class StoreQuery(_StoreQueryBase):
             source=f"Dense Store Release {store.path}",
             requires_mask=_is_completed(store),
             _scope=scope,
+            scored=scores_expected(_is_completed(store), store.manifest.format_version),
         )
         _require_reader_spaces(self, self._grid.spaces, f"Dense Store Release {store.path}")
         self._rho_reader: DenseRhoReader | None = (
@@ -544,6 +577,10 @@ class StoreQuery(_StoreQueryBase):
             else None
         )
         self._top_hits = store.top_hit_tiers(self._root)
+
+    @property
+    def _scored(self) -> bool:
+        return self._grid.scored
 
     def close(self) -> None:
         if self._owns_axis:
@@ -593,6 +630,12 @@ class StoreQuery(_StoreQueryBase):
         """
         subset = SubsetReader.open(self.store.path, subset_name)
         _require_reader_spaces(self, subset.spaces, f"Indexed Variant Subset {subset_name!r}")
+        if subset.scored != self._grid.scored and self._grid.has_imputed:
+            raise ValueError(
+                f"Indexed Variant Subset {subset_name!r} carries "
+                f"{'r2_pred' if subset.scored else 'imputed'} but the grid it indexes carries "
+                f"{'r2_pred' if self._grid.scored else 'imputed'}"
+            )
         col = self._analysis_index(analysis_id)
         return subset.read(
             Cells.analysis(col), observed_only=observed_only, expect_spaces=subset.spaces
@@ -699,6 +742,7 @@ class StoreQuery(_StoreQueryBase):
         between SE decoding and the `eaf` column (#253).
         """
         se, eaf, imputed = rows.se, rows.eaf, rows.imputed
+        _require_tier_mask(rows, self._grid.scored, f"Top-Hit Index of {self.store.path}")
         if se is None or eaf is None or (imputed is None and self._grid.has_imputed):
             cells = self._grid.inspect(
                 Cells.pairs(rows.variant_index, rows.analysis_index),
@@ -715,6 +759,7 @@ class StoreQuery(_StoreQueryBase):
             eaf,
             imputed,
             source=f"Top-Hit Index of {self.store.path}",
+            scored=self._grid.scored,
         )
         return replace(
             found,
@@ -790,6 +835,10 @@ class RaggedStoreQuery(_StoreQueryBase):
         # Every result carries `n` exactly when the release has the plane, so a
         # caller can tell "no sample sizes here" from "no rows" (ADR 0067).
         self._has_n = self._reader.carries_n
+
+    @property
+    def _scored(self) -> bool:
+        return self._reader.scored
 
     def _empty(self) -> Associations:
         return Associations.empty(with_n=self._has_n)
@@ -989,6 +1038,10 @@ class HybridStoreQuery(_StoreQueryBase):
         # The Dense Component's Rho Matrix, as its query opened it: read once (#496).
         self._rho_reader = self._dense.rho_reader()
 
+    @property
+    def _scored(self) -> bool:
+        return self._dense._scored
+
     def close(self) -> None:
         self._dense.close()
         self._variant_axis.close()
@@ -1042,9 +1095,10 @@ class HybridStoreQuery(_StoreQueryBase):
 
     def _overflow_read(self, cells: Cells, *, observed_only: bool) -> Associations:
         """The Overflow's rows for a region, without the `n` a Hybrid never reports."""
-        return self._overflow.read(
+        found = self._overflow.read(
             cells, observed_only=observed_only, expect_spaces=self._overflow.spaces
         )
+        return found.unscored_as_observed() if self._scored else found
 
     # ── public query surface ─────────────────────────────────────────────────
     @_stamped
@@ -1185,6 +1239,8 @@ class HybridStoreQuery(_StoreQueryBase):
             with_n=False,
             source=f"Ragged Overflow Top-Hit Index of {self.store.path}",
         )
+        if self._scored:
+            overflow = overflow.unscored_as_observed()
         merged = Associations.concat(
             [self._remap_dense(dense), overflow.observed_only(observed_only).head(limit)]
         )

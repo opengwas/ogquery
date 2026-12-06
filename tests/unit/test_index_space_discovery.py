@@ -158,6 +158,7 @@ def test_a_facade_verifies_a_readers_stamp_and_never_overwrites_it() -> None:
 
         class Misstamping:
             spaces = grid.spaces
+            scored = False
 
             def read(self, *args: Any, **kwargs: Any) -> Any:
                 return replace(found, variant_space=foreign)

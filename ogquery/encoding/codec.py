@@ -44,6 +44,7 @@ from ogquery.encoding.plan import (
     EAF_ABSENT,
     EAF_EXCEPTION,
     N_MISSING,
+    R2_NONE,
     SE_EXCEPTION,
     SE_MISSING,
     Z_MISSING,
@@ -767,6 +768,7 @@ class StoreDecoder:
         positions: PositionSource = None,
         imputed: np.ndarray | None = None,
         reference: np.ndarray | None = None,
+        scored: bool = False,
     ) -> np.ndarray:
         """Stored bytes -> `float32` frequencies, with NaN where there is none.
 
@@ -785,7 +787,9 @@ class StoreDecoder:
                     f"{self.encoding.eaf.kind}; the store and its manifest disagree"
                 )
             out = np.asarray(codes, dtype=np.float32)
-            return self._apply_eaf_reference(out, imputed=imputed, reference=reference)
+            return self._apply_eaf_reference(
+            out, imputed=imputed, reference=reference, scored=scored
+        )
 
         if codes.dtype != np.int8:
             raise ValueError(
@@ -816,7 +820,9 @@ class StoreDecoder:
             out[exceptional] = self.eaf_exceptions.lookup(
                 positions_for(exceptional, positions, what="decode_eaf")
             )
-        return self._apply_eaf_reference(out, imputed=imputed, reference=reference)
+        return self._apply_eaf_reference(
+            out, imputed=imputed, reference=reference, scored=scored
+        )
 
     def _apply_eaf_reference(
         self,
@@ -824,8 +830,10 @@ class StoreDecoder:
         *,
         imputed: np.ndarray | None,
         reference: np.ndarray | None,
+        scored: bool = False,
     ) -> np.ndarray:
-        """Substitute panel frequencies on this component's imputed cells."""
+        """Substitute panel frequencies on this component's imputed cells: the cells the
+        0.3.x mask flags, or, with `scored`, those whose `r2_pred` code is not `R2_NONE`."""
         if not self.encoding.eaf.reference:
             return decoded
         if imputed is None or reference is None:
@@ -835,7 +843,7 @@ class StoreDecoder:
                 "every imputed cell would read as NaN in a store that holds the value "
                 "(ADR 0037 §4)"
             )
-        mask = np.asarray(imputed).astype(bool)
+        mask = np.asarray(imputed) != R2_NONE if scored else np.asarray(imputed).astype(bool)
         panel = np.asarray(reference, dtype=np.float32)
         if mask.shape != decoded.shape or panel.shape != decoded.shape:
             raise EafBaselineError(

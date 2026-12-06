@@ -231,6 +231,40 @@ R2_NONE = 255
 R2_SCALE = 254
 
 
+def effective_n_of(sample_size: np.ndarray, codes: np.ndarray) -> np.ndarray:
+    """`sample_size x decode_r2(code)` as `sample_size x code / R2_SCALE`: float64, NaN for
+    `R2_NONE`. The product is taken before the one division, so a whole sample size and a code
+    give the correctly rounded quotient, the value the Store's writers state."""
+    raw = np.asarray(codes)
+    out = np.full(raw.shape, np.nan, dtype=np.float64)
+    scored = raw != R2_NONE
+    out[scored] = (
+        np.broadcast_to(np.asarray(sample_size, dtype=np.float64), raw.shape)[scored]
+        * raw[scored].astype(np.float64)
+        / R2_SCALE
+    )
+    return out
+
+
+#: The stored mask of a component's imputed cells: 0.3.x's boolean `imputed`, and 0.4.0's
+#: `uint8` `r2_pred` in its place. A 0.4.0 Reference-Completed component carries the second
+#: and never the first (opengwasdb#556, ruling 6).
+IMPUTED_ARRAY = "imputed"
+SCORE_ARRAY = "r2_pred"
+
+
+def mask_array_name(group: Any, source: str = "component") -> str | None:
+    """Which of the two mask arrays `group` holds (`SCORE_ARRAY` or `IMPUTED_ARRAY`), None
+    for neither. Holding both is refused: which one says what is imputed cannot be told."""
+    has_flags, has_scores = IMPUTED_ARRAY in group, SCORE_ARRAY in group
+    if has_flags and has_scores:
+        raise ValueError(
+            f"{source}: carries both an {IMPUTED_ARRAY!r} mask and an {SCORE_ARRAY!r} score "
+            "plane, so which says what is imputed cannot be told"
+        )
+    return IMPUTED_ARRAY if has_flags else SCORE_ARRAY if has_scores else None
+
+
 def decode_r2(codes: np.ndarray) -> np.ndarray:
     """Decoded `r2_pred` scores: `float64`, `code / R2_SCALE`, NaN for `R2_NONE`.
 

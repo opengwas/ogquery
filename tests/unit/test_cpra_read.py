@@ -167,7 +167,10 @@ def test_values_are_the_stored_ones_unchanged(pair):
             want = before.lookup([alid], ids)
             got = after.lookup([cpra], ids)
             assert want.count > 0, "the fixture's variant has associations"
-            assert sorted(got.keys()) == sorted(want.keys())
+            # A 0.4.0 completed release adds the two score columns (ogquery#35); the rest
+            # is the 0.3.0 release's.
+            scores = {"r2_pred", "effective_n"}
+            assert sorted(set(got.keys()) - scores) == sorted(want.keys())
             for key in want:
                 np.testing.assert_array_equal(np.asarray(got[key]), np.asarray(want[key]))
 

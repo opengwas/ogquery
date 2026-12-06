@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 import numpy as np
 import zarr
 
+from ogquery.encoding.plan import IMPUTED_ARRAY, SCORE_ARRAY
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, require_space
 from ogquery.manifest import ReleaseScope, group_identity
 
@@ -124,7 +125,13 @@ def tier_arrays(group: Any) -> dict[str, Any]:
         "abs_z": np.asarray(group["abs_z"][:], dtype=np.float32) if "abs_z" in group else None,
         "offsets": np.asarray(group["analysis_offsets"][:], dtype=np.uint64),
         "imputed_values": (
-            np.asarray(group["imputed"][:], dtype=np.uint8) if "imputed" in group else None
+            np.asarray(group[IMPUTED_ARRAY][:], dtype=np.uint8)
+            if IMPUTED_ARRAY in group
+            else None
+        ),
+        # A 0.4.0 completed tier's score plane, where 0.3.x's holds `imputed`.
+        "r2_pred_values": (
+            np.asarray(group[SCORE_ARRAY][:], dtype=np.uint8) if SCORE_ARRAY in group else None
         ),
         "eaf_values": (
             np.asarray(group["eaf"][:], dtype=np.float32) if "eaf" in group else None
@@ -136,7 +143,9 @@ class TierRows(NamedTuple):
     """The rows of one tier (or one Analysis's slice of it), in index order.
 
     `se`, `eaf` and `imputed` are None when the index predates the array; the
-    caller decides what an older index derives them from.
+    caller decides what an older index derives them from. `imputed` is the tier's
+    mask as stored: 0.3.x's flags, or, when `scored`, the `r2_pred` codes of a
+    0.4.0 completed tier.
     """
 
     variant_index: np.ndarray
@@ -145,6 +154,7 @@ class TierRows(NamedTuple):
     se: np.ndarray | None
     eaf: np.ndarray | None
     imputed: np.ndarray | None
+    scored: bool = False
 
 
 #: The Clumps of the 5e-8 tier (spec §18.1, ADR 0106): a `clumps/` group inside the tier,
@@ -369,15 +379,23 @@ class TopHitTier:
                 se=None if whole.se is None else whole.se[keep],
                 eaf=None if whole.eaf is None else whole.eaf[keep],
                 imputed=None if whole.imputed is None else whole.imputed[keep],
+                scored=whole.scored,
             )
         bounds = self._bounds(analysis_index)
+        mask = next((m for m in (IMPUTED_ARRAY, SCORE_ARRAY) if self.has(m)), None)
+        if self.has(IMPUTED_ARRAY) and self.has(SCORE_ARRAY):
+            raise ValueError(
+                f"top-hit tier {self.group.path!r}: carries both {IMPUTED_ARRAY!r} "
+                f"and {SCORE_ARRAY!r}"
+            )
         return TierRows(
             variant_index=self._read("variant_index", bounds, "int32"),
             analysis_index=self._read("analysis_index", bounds, "int32"),
             z=self._read("z", bounds, "float32"),
             se=self._read_if_present("se", bounds, "float32"),
             eaf=self._read_if_present("eaf", bounds, "float32"),
-            imputed=self._read_if_present("imputed", bounds, "uint8"),
+            imputed=None if mask is None else self._read(mask, bounds, "uint8"),
+            scored=mask == SCORE_ARRAY,
         )
 
 

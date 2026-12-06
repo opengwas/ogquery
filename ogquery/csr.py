@@ -20,7 +20,7 @@ from ogquery.encoding.codec import (
     positions_at,
     positions_flat,
 )
-from ogquery.encoding.plan import StoreEncoding
+from ogquery.encoding.plan import SCORE_ARRAY, StoreEncoding, mask_array_name
 from ogquery.encoding.planes import EafRead, RaggedEafPlane, RaggedSePlane
 from ogquery.guard import (
     CellSpaces,
@@ -95,11 +95,12 @@ class RaggedCSRReader:
         # sources report no frequency at all -- those read back as all-NaN.
         # Opened once: a membership test or `root[name]` reads the array's
         # metadata from the store every time (#244).
-        self._imputed_array: zarr.Array | None = (
-            self._root["imputed"] if "imputed" in self._root else None
-        )
+        mask = mask_array_name(self._root, f"{path}")
+        self._imputed_array: zarr.Array | None = None if mask is None else self._root[mask]
+        #: The mask array holds `r2_pred` codes (a 0.4.0 completed component), not 0/1 flags.
+        self.scored = mask == SCORE_ARRAY
         self._eaf_plane = RaggedEafPlane.open(
-            self._root, encoding, imputed=self._imputed_array
+            self._root, encoding, imputed=self._imputed_array, scored=self.scored
         )
         self._se_plane = RaggedSePlane.open(self._root, encoding, self._eaf_plane)
         # The plan, not the array's presence, says whether there is a plane: one
@@ -154,11 +155,12 @@ class RaggedCSRReader:
 
     @property
     def has_imputed(self) -> bool:
-        """Whether the sequence carries an imputed mask."""
+        """Whether the sequence carries an imputed mask or an `r2_pred` score plane."""
         return self._imputed_array is not None
 
     def imputed_at(self, positions: np.ndarray) -> np.ndarray:
-        """The imputed mask at flat positions, as stored (uint8)."""
+        """The imputed mask (or, when `scored`, the `r2_pred` codes) at flat positions, as
+        stored (uint8)."""
         positions = np.asarray(positions, dtype=np.int64)
         return np.asarray(self._require_imputed().oindex[positions], dtype=np.uint8)
 

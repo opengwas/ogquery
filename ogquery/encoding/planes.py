@@ -37,7 +37,13 @@ from ogquery.encoding.codec import (
     positions_row_band,
     positions_rows_cols,
 )
-from ogquery.encoding.plan import EafBaselineError, EafEncoding, StoreEncoding
+from ogquery.encoding.plan import (
+    SCORE_ARRAY,
+    EafBaselineError,
+    EafEncoding,
+    StoreEncoding,
+    mask_array_name,
+)
 
 
 class EafRead(NamedTuple):
@@ -302,6 +308,12 @@ def _require_plane(encoding: EafEncoding, array: Any, baseline: Any) -> None:
         )
 
 
+def _mask_array(group: Any) -> Any:
+    """The component's imputed mask or `r2_pred` score plane, whichever it holds, or None."""
+    name = mask_array_name(group)
+    return None if name is None else group[name]
+
+
 def _require_reference(encoding: EafEncoding, reference: Any, imputed: Any) -> None:
     """Refuse reference EAF the plan promises without the arrays that hold and place it."""
     if encoding.reference and reference is None:
@@ -334,8 +346,11 @@ class _EafPlaneBase:
         reference: Any = None,
         imputed: Any = None,
         group: Any = None,
+        scored: bool = False,
     ) -> None:
         self._array = array
+        #: `imputed` holds `r2_pred` codes (a cell is imputed unless its code is `R2_NONE`).
+        self._scored = scored
         self._codec = codec
         self._baseline = baseline
         self._reference = reference
@@ -399,7 +414,9 @@ class _EafPlaneBase:
         blank = self._missing(shape)
         if not self.carries_reference:
             return blank
-        return self._codec.decode_eaf(blank, imputed=imputed, reference=reference)
+        return self._codec.decode_eaf(
+            blank, imputed=imputed, reference=reference, scored=self._scored
+        )
 
     @staticmethod
     def _gather(array: Any, rows: np.ndarray) -> np.ndarray | None:
@@ -453,8 +470,9 @@ class DenseEafPlane(_EafPlaneBase):
             ),
             baseline=group[EAF_BASELINE] if EAF_BASELINE in group else None,
             reference=group[EAF_REFERENCE] if EAF_REFERENCE in group else None,
-            imputed=group["imputed"] if "imputed" in group else None,
+            imputed=_mask_array(group),
             group=group,
+            scored=SCORE_ARRAY in group,
         )
 
     @property
@@ -521,6 +539,7 @@ class DenseEafPlane(_EafPlaneBase):
                 baseline=self._gather(self._baseline, rows),
                 positions=positions_pairs(rows, cols, self.n_analyses),
                 imputed=imputed,
+                scored=self._scored,
                 reference=reference,
             )
         return EafRead(values, imputed)
@@ -547,6 +566,7 @@ class DenseEafPlane(_EafPlaneBase):
                 baseline=None if per_row is None else per_row[:, None].repeat(n_analyses, axis=1),
                 positions=positions_row_band(r0, n_analyses),
                 imputed=imputed,
+                scored=self._scored,
                 reference=reference,
             )
         return EafRead(values, imputed)
@@ -601,6 +621,7 @@ class DenseEafPlane(_EafPlaneBase):
                 baseline=baseline,
                 positions=positions_rows_cols(r, c, self.n_analyses),
                 imputed=imputed,
+                scored=self._scored,
                 reference=reference,
             )
         return EafRead(values, imputed)
@@ -624,6 +645,7 @@ class DenseEafPlane(_EafPlaneBase):
                 baseline=self._gather(self._baseline, rows),
                 positions=positions_pairs(rows, cols, self.n_analyses),
                 imputed=imputed,
+                scored=self._scored,
                 reference=reference,
             )
         return EafRead(values, imputed)
@@ -659,14 +681,23 @@ class RaggedEafPlane(_EafPlaneBase):
         reference: Any = None,
         imputed: Any = None,
         group: Any = None,
+        scored: bool = False,
     ) -> None:
         super().__init__(
-            array, codec, baseline=baseline, reference=reference, imputed=imputed, group=group
+            array,
+            codec,
+            baseline=baseline,
+            reference=reference,
+            imputed=imputed,
+            group=group,
+            scored=scored,
         )
         self._variant_index = variant_index
 
     @classmethod
-    def open(cls, group: Any, encoding: StoreEncoding, *, imputed: Any = None) -> RaggedEafPlane:
+    def open(
+        cls, group: Any, encoding: StoreEncoding, *, imputed: Any = None, scored: bool = False
+    ) -> RaggedEafPlane:
         return cls(
             group["eaf"] if "eaf" in group else None,
             StoreDecoder(encoding, eaf_exceptions=EafExceptionTable.open(group)),
@@ -675,6 +706,7 @@ class RaggedEafPlane(_EafPlaneBase):
             reference=group[EAF_REFERENCE] if EAF_REFERENCE in group else None,
             imputed=imputed,
             group=group,
+            scored=scored,
         )
 
     def read_slice(self, start: int, end: int, *, want_imputed: bool = False) -> EafRead:
@@ -697,6 +729,7 @@ class RaggedEafPlane(_EafPlaneBase):
                 baseline=self._gather(self._baseline, rows),
                 positions=positions_flat(start),
                 imputed=imputed,
+                scored=self._scored,
                 reference=reference,
             )
         return EafRead(values, imputed)
@@ -725,6 +758,7 @@ class RaggedEafPlane(_EafPlaneBase):
                 baseline=self._gather(self._baseline, rows),
                 positions=positions_at(positions),
                 imputed=imputed,
+                scored=self._scored,
                 reference=reference,
             )
         return EafRead(values, imputed)
@@ -760,7 +794,7 @@ class RaggedSePlane:
             encoding,
             eaf
             or RaggedEafPlane.open(
-                group, encoding, imputed=group["imputed"] if "imputed" in group else None
+                group, encoding, imputed=_mask_array(group), scored=SCORE_ARRAY in group
             ),
         )
 

@@ -23,7 +23,14 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from ogquery.encoding.plan import R2_NONE, decode_r2
+from ogquery.encoding.plan import (
+    IMPUTED_ARRAY,
+    R2_NONE,
+    SCORE_ARRAY,
+    decode_r2,
+    effective_n_of,
+    mask_array_name,
+)
 from ogquery.guard import IndexSpace
 from ogquery.stats import AssociationStatistics, association_statistics
 
@@ -182,6 +189,45 @@ def require_mask(required: bool, present: bool, source: str) -> None:
             f"{source}: a Reference-Completed component carries no imputed mask, so "
             "which associations are imputed cannot be read (spec §15)"
         )
+
+
+def scores_expected(required: bool, format_version: str | None) -> bool:
+    """Whether a component stores `r2_pred` scores, not an imputed mask: a Reference-Completed
+    component of a format that carries CPRAs (0.4.0 on). The format version itself is what
+    it was (ruling 6); the gate is the format, the completion state and the arrays' presence."""
+    from ogquery.format import carries_cpra
+
+    return required and format_version is not None and carries_cpra(format_version)
+
+
+def resolve_mask(group: Any, *, required: bool, scored: bool, source: str) -> str | None:
+    """The name of the array that says which of a component's cells are imputed, or None
+    where a component that need not carry one carries none.
+
+    A scored component (`scores_expected`) must carry `r2_pred` and must not carry `imputed`;
+    any other must not carry `r2_pred`, and a Reference-Completed one must carry `imputed`
+    (`require_mask`). Each refusal names the array, never reading one for the other.
+    """
+    name = mask_array_name(group, source)
+    if scored:
+        if name == IMPUTED_ARRAY:
+            raise ValueError(
+                f"{source}: a 0.4.0 Reference-Completed component carries an {IMPUTED_ARRAY!r} "
+                f"mask; 0.4.0 stores {SCORE_ARRAY!r} in its place, so it is refused"
+            )
+        if name is None:
+            raise ValueError(
+                f"{source}: a 0.4.0 Reference-Completed component carries no {SCORE_ARRAY!r} "
+                "score plane, so which associations are imputed cannot be read (spec §15)"
+            )
+        return name
+    if name == SCORE_ARRAY:
+        raise ValueError(
+            f"{source}: carries an {SCORE_ARRAY!r} score plane but is not a 0.4.0 "
+            "Reference-Completed component, so its scores would be read as nothing"
+        )
+    require_mask(required, name is not None, source)
+    return name
 
 
 @dataclass(frozen=True)
@@ -519,8 +565,20 @@ class Associations(Mapping[str, np.ndarray]):
         Analyses' `sample_size` (`with_sample_sizes`); observed rows keep `n` as it is."""
         if self.r2_code is None or self.sample_sizes is None:
             raise KeyError("effective_n")
-        out: np.ndarray = self.sample_sizes[self.analysis_index.astype(np.int64)] * self.r2_pred
+        out = effective_n_of(self.sample_sizes[self.analysis_index.astype(np.int64)], self.r2_code)
+        out[self.status != Status.IMPUTED] = np.nan
         return out
+
+    def unscored_as_observed(self) -> Associations:
+        """A record without a score plane, read from a component observed by construction (a
+        Hybrid's Ragged Overflow), as one of a scored release: every row carries `R2_NONE`.
+
+        Refuses a row that is imputed, which such a component cannot hold."""
+        if self.r2_code is not None:
+            return self
+        if np.any(self.status == Status.IMPUTED):
+            raise ValueError("an imputed row has no r2_pred score to carry (spec §15)")
+        return replace(self, r2_code=np.full(self.count, R2_NONE, dtype=np.uint8))
 
     def with_sample_sizes(self, sample_sizes: np.ndarray) -> Associations:
         """The same rows with each Analysis's recorded `sample_size` (indexed by
@@ -548,8 +606,8 @@ class Associations(Mapping[str, np.ndarray]):
         if key == "association_status":
             return self.labels
         if key in ("r2_pred", "effective_n") and key in self._keys():
-            value: np.ndarray = getattr(self, key)
-            return value
+            score: np.ndarray = getattr(self, key)
+            return score
         if key in _DERIVED:
             derived: np.ndarray = getattr(self.statistics, key)
             return derived
@@ -755,12 +813,17 @@ class Inspection:
         )
 
     @staticmethod
-    def concat(parts: Sequence[Inspection], *, with_n: bool) -> Inspection:
-        """The parts' cells in order; a part without a mask contributes zeros."""
+    def concat(
+        parts: Sequence[Inspection], *, with_n: bool, scored: bool = False
+    ) -> Inspection:
+        """The parts' cells in order; a part without a mask contributes zeros (`R2_NONE`
+        when `scored`, which an empty result is, as its component is)."""
         if not parts:
             none = np.empty(0)
-            return Inspection.of(none, none, none, none, none, None, none if with_n else None)
-        if len({p.scored for p in parts}) > 1:
+            return Inspection.of(
+                none, none, none, none, none, None, none if with_n else None, scored=scored
+            )
+        if {p.scored for p in parts} != {scored}:
             raise ValueError("a mask of imputed flags cannot join a score plane's r2_pred codes")
         return Inspection(
             variant_index=_cat(parts, "variant_index"),

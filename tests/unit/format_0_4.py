@@ -201,15 +201,107 @@ def as_0_4(
     _write_table(release, cpras, values, numbers)
     if resign:
         _resign(release, resign)
+    scores = _completed_with_scores(release)
     named = int(len(np.load(release / RSID_INDEX_FILENAMES[0])))
     aliases = int(len(np.load(release / RSID_ALIAS_FILENAMES[0])))
     _restamp_manifest(release / "manifest.json", dbsnp_entry(named, aliases, len(cpras)))
     if (release / "dense" / "manifest.json").exists():
         _restamp_manifest(release / "dense" / "manifest.json")
+    if scores:
+        _record_sample_sizes(release)
     for zarr_root in (release / "data.zarr", release / "dense" / "data.zarr"):
         for subset in sorted((zarr_root / "indexed_subsets").glob("*/zarr.json")):
             _restamp(subset, "source_format_version", "0.4.0")
     return release
+
+
+#: Each Analysis's `sample_size`, written into a completed 0.4.0 fixture's `analyses.tsv`
+#: (the bundle's completed releases record none): the reference N an imputed cell's
+#: `effective_n` is made from.
+SAMPLE_SIZES = (10_000, 25_000)
+
+
+def score_code(variant_index: int, analysis_index: int) -> int:
+    """The `r2_pred` code a 0.4.0 fixture gives its imputed cell (variant, Analysis): in
+    1..253, a function of the cell alone, so every copy of the cell (grid, CSR, by-variant
+    index, top-hit tier, Indexed Variant Subset) holds the same one. Its variant index is
+    the component's own (a Hybrid's Dense Component numbers its panel rows)."""
+    return 1 + (variant_index * 37 + analysis_index * 101) % 253
+
+
+def _completed_with_scores(release: Path) -> bool:
+    """Replace every `imputed` mask under `release` by the `r2_pred` score plane 0.4.0
+    stores in its place (spec §4.0 of the 0.4.0 amendment; opengwasdb#556): `uint8`, fill
+    255, the same shape, chunks and shards, code `score_code` where the mask said imputed and
+    255 elsewhere. Returns whether any mask was found, i.e. the release is completed."""
+    found = False
+    for data in (release / "data.zarr", release / "dense" / "data.zarr"):
+        if data.is_dir():
+            found |= _convert_group(zarr.open_group(str(data), mode="r+"))
+    return found
+
+
+def _cells_of(group: Any, mask: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Each cell of `mask`'s variant and Analysis index, in the array's own shape."""
+    names = set(group.array_keys())
+    if "analysis_index" in names and "variant_index" in names:  # a top-hit tier
+        return np.asarray(group["variant_index"][:]), np.asarray(group["analysis_index"][:])
+    if "analysis_index" in names:  # the by-variant copy: rows are grouped by variant
+        offsets = np.asarray(group["offsets"][:], dtype=np.int64)
+        variants = np.repeat(np.arange(len(offsets) - 1), np.diff(offsets))
+        return variants, np.asarray(group["analysis_index"][:])
+    if "offsets" in names:  # the CSR: rows are grouped by Analysis
+        offsets = np.asarray(group["offsets"][:], dtype=np.int64)
+        analyses = np.repeat(np.arange(len(offsets) - 1), np.diff(offsets))
+        return np.asarray(group["variant_index"][:]), analyses
+    if "variant_index" in names:  # an Indexed Variant Subset: (analysis, subset variant)
+        variants = np.asarray(group["variant_index"][:])
+        n_analyses = mask.shape[0]
+        return (
+            np.broadcast_to(variants, mask.shape),
+            np.broadcast_to(np.arange(n_analyses)[:, None], mask.shape),
+        )
+    rows, cols = np.indices(mask.shape)  # the Dense grid
+    return rows, cols
+
+
+def _convert_group(group: Any) -> bool:
+    found = False
+    for name, member in list(group.members()):
+        if isinstance(member, zarr.Group):
+            found |= _convert_group(member)
+        elif name == "imputed":
+            flags = np.asarray(member[...])
+            variants, analyses = _cells_of(group, member)
+            codes = np.full(flags.shape, 255, dtype=np.uint8)
+            for cell in zip(*np.nonzero(flags == 1), strict=True):
+                codes[cell] = score_code(int(variants[cell]), int(analyses[cell]))
+            made = group.create_array(
+                "r2_pred",
+                shape=member.shape,
+                chunks=member.chunks,
+                shards=member.shards,
+                dtype="uint8",
+                fill_value=255,
+            )
+            made[...] = codes
+            del group["imputed"]
+            found = True
+    return found
+
+
+def _record_sample_sizes(release: Path) -> None:
+    """Give each Analysis of the completed fixture at `release` its `SAMPLE_SIZES`."""
+    path = release / "analyses.tsv"
+    lines = path.read_text(encoding="utf-8").split("\n")
+    columns = lines[0].lstrip("#").split("\t")
+    size = columns.index("sample_size")
+    for i, line in enumerate(lines[1:], start=1):
+        if line and not line.startswith("#"):
+            cells = line.split("\t")
+            cells[size] = str(SAMPLE_SIZES[int(cells[0])])
+            lines[i] = "\t".join(cells)
+    path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def _rsid_numbers_of_table(release: Path) -> list[int | None]:

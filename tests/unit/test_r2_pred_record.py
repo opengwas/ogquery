@@ -18,7 +18,9 @@ NAN = np.nan
 OBSERVED_ROWS = {"z": [1.0, 2.0, NAN], "se": [0.1, 0.2, NAN]}
 
 
-def _record(codes: list[int], z: list[float], se: list[float], analysis: Any = 0) -> oa.Associations:
+def _record(
+    codes: list[int], z: list[float], se: list[float], analysis: Any = 0
+) -> oa.Associations:
     return oa.Associations.from_decoded(
         np.arange(len(z)),
         analysis,
