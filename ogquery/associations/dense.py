@@ -17,12 +17,13 @@ from ogquery.associations.record import (
     classify,
     mask_required,
     non_canonical,
-    require_mask,
+    resolve_mask,
 )
 from ogquery.encoding.plan import StoreEncoding
 from ogquery.encoding.planes import DenseEafPlane, DenseSePlane, DenseZPlane
+from ogquery.enums import CompletionState
 from ogquery.guard import CellSpaces, ReleaseIdentity, require_cells
-from ogquery.manifest import ReleaseScope, group_spaces
+from ogquery.manifest import ReleaseScope, group_release
 
 
 class _Grid(NamedTuple):
@@ -76,14 +77,30 @@ class DenseGridReader:
         #: this group (`manifest.group_spaces`), never from a caller: the release's Analyses,
         #: and its own variant axis or, on a Hybrid's Dense Component, the Hybrid's panel rows.
         #: `identity=` only where no manifest is reachable.
-        self.spaces = group_spaces(group, explicit=identity, _scope=_scope)
+        self.spaces, manifest = group_release(group, explicit=identity, _scope=_scope)
         self._group = group
         self._encoding = encoding
         self._source = source
         # Checked before any plane opens, so the refusal names the mask.
-        self.has_imputed = "imputed" in group
         required = mask_required(requires_mask, group.attrs.get("completion_state"), source)
-        require_mask(required, self.has_imputed, source)
+        # What the release's manifest records settles it too: a caller's `requires_mask=False`
+        # never lets a grid the manifest marks Reference-Completed read as observed.
+        required = required or (
+            manifest is not None
+            and manifest.completion_state is CompletionState.REFERENCE_COMPLETED
+        )
+        #: Whether the mask is a 0.4.0 completed component's `r2_pred` codes, not 0.3.x's 0/1
+        #: `imputed` flags: the release's format and completion state say, and the arrays
+        #: must agree (`resolve_mask`); a caller cannot say.
+        mask, self.scored = resolve_mask(
+            group,
+            required=required,
+            format_version=None if manifest is None else manifest.format_version,
+            source=source,
+        )
+        #: The array holding the mask (`imputed` or `r2_pred`), None for neither.
+        self.mask_name = mask
+        self.has_imputed = mask is not None
         self._z = DenseZPlane.open(group, encoding)
         self._se = DenseSePlane.open(group, encoding)
         # Opened on first use: a top-hit index carrying its decoded EAF must not
@@ -209,7 +226,7 @@ class DenseGridReader:
         """The region's associations; raises `InvalidAssociations` on a §15-invalid cell."""
         require_cells(self.spaces, expect_spaces, "the cells")
         grid = self._decode(cells)
-        state = classify(grid.z, grid.se, grid.flags)
+        state = classify(grid.z, grid.se, grid.flags, scored=self.scored)
         if np.any(state > State.IMPUTED):
             bad = state > State.IMPUTED
             rows, cols = self._coordinates(grid, bad)
@@ -227,6 +244,11 @@ class DenseGridReader:
             self._values(grid, state, keep),
             variant_space=self.spaces.variant,
             analysis_space=self.spaces.analysis,
+            r2_code=(
+                self._values(grid, grid.flags, keep)
+                if self.scored and grid.flags is not None
+                else None
+            ),
         )
 
     def inspect(self, cells: Cells, *, expect_spaces: CellSpaces) -> Inspection:
@@ -242,6 +264,7 @@ class DenseGridReader:
             self._values(grid, grid.se, every),
             self._values(grid, grid.eaf, every),
             None if grid.flags is None else self._values(grid, grid.flags, every),
+            scored=self.scored,
         )
 
     # ── decoding ────────────────────────────────────────────────────────────

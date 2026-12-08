@@ -26,7 +26,13 @@ from ogquery.encoding.codec import (
     ZOverflowTable,
     positions_flat,
 )
-from ogquery.encoding.plan import EafBaselineError, StoreEncoding
+from ogquery.encoding.plan import (
+    IMPUTED_ARRAY,
+    SCORE_ARRAY,
+    EafBaselineError,
+    StoreEncoding,
+    mask_array_name,
+)
 from ogquery.guard import IndexSpace, ReleaseIdentity, require_space
 from ogquery.manifest import StoreManifest, data_scope
 from ogquery.stored import optional_array
@@ -37,7 +43,8 @@ BY_VARIANT_GROUP = "by_variant"
 #: The cell-keyed arrays a component may carry beside `z` and `se`, each copied
 #: only when present.  `n` has no exception table to re-key: its codes are the
 #: values (ADR 0067).
-OPTIONAL_CELL_ARRAYS = ("eaf", "imputed", "n")
+#: A component carries `imputed` (0.3.x) or `r2_pred` (0.4.0 completed), never both.
+OPTIONAL_CELL_ARRAYS = ("eaf", IMPUTED_ARRAY, SCORE_ARRAY, "n")
 
 
 def has_variant_index(store_path: str | Path, *, group_name: str = BY_VARIANT_GROUP) -> bool:
@@ -111,7 +118,10 @@ class ByVariantReader:
         self._z = self._index["z"]
         self._se = self._index["se"]
         self._eaf = optional_array(self._index, "eaf")
-        self._imputed = optional_array(self._index, "imputed")
+        mask = mask_array_name(self._index, str(self._index.name))
+        self._imputed = None if mask is None else self._index[mask]
+        #: The mask array holds `r2_pred` codes, not 0/1 flags (the component's own, below).
+        self.scored = mask == SCORE_ARRAY
         self._n = optional_array(self._index, "n")
         self._baseline = optional_array(self._ragged, EAF_BASELINE)
         self._reference = optional_array(self._ragged, EAF_REFERENCE)
@@ -139,7 +149,7 @@ class ByVariantReader:
         panel substitution cannot be applied, and substituting zeros would
         silently read every imputed cell as observed.
         """
-        if self._encoding.eaf.reference and "imputed" not in self._index:
+        if self._encoding.eaf.reference and mask_array_name(self._index) is None:
             raise EafBaselineError(
                 "this release declares reference EAF for its imputed cells but its "
                 "variant index carries no imputed mask; without it an indexed read "
@@ -259,7 +269,8 @@ class ByVariantReader:
 
         Returns the six result arrays' raw parts: `variant_index`,
         `analysis_index`, decoded `z`/`se`/`eaf` and the `imputed` mask (all
-        zeros on an observed-only component) -- and decoded `n` when the
+        zeros on an observed-only component; `r2_pred` codes, held under the same key, when
+        `scored`) -- and decoded `n` when the
         component carries per-association sample sizes (ADR 0067). `first_variant` and
         `last_variant` number the rows' variants, so they are read only in the space they
         came from (`expect_space`).
@@ -326,13 +337,16 @@ class ByVariantReader:
             if not self._encoding.eaf.reference:
                 return np.full(end - start, np.nan, dtype=np.float32)
             blank = np.full(end - start, np.nan, dtype=np.float32)
-            return self._codec.decode_eaf(blank, imputed=imputed_arg, reference=reference)
+            return self._codec.decode_eaf(
+                blank, imputed=imputed_arg, reference=reference, scored=self.scored
+            )
         return self._codec.decode_eaf(
             np.asarray(self._eaf[start:end]),
             baseline=baseline,
             positions=positions_flat(start),
             imputed=imputed_arg,
             reference=reference,
+            scored=self.scored,
         )
 
     @staticmethod

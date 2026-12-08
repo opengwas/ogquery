@@ -98,8 +98,12 @@ class CsrReader:
             if manifest is not None
             else group.attrs.get("completion_state")
         )
-        record.require_mask(
-            record.mask_required(requires_mask, state, source), "imputed" in group, source
+        required = record.mask_required(requires_mask, state, source)
+        self.mask_name, self.scored = record.resolve_mask(
+            group,
+            required=required,
+            format_version=None if manifest is None else manifest.format_version,
+            source=source,
         )
         self.structure = RaggedCSRReader._discovered(store_path, encoding, self._spaces)
         self._by_variant: ByVariantReader | None = None
@@ -272,7 +276,7 @@ class CsrReader:
     # ── decoding ────────────────────────────────────────────────────────────
 
     def _empty(self) -> Inspection:
-        return Inspection.concat([], with_n=self.carries_n)
+        return Inspection.concat([], with_n=self.carries_n, scored=self.scored)
 
     def _runs(self, cells: Cells) -> list[tuple[int, int]]:
         """The flat `[start, stop)` runs an `analysis` or `analyses` region's rows sit
@@ -290,7 +294,9 @@ class CsrReader:
             [(start, stop)] = self._runs(cells)
             return self._rows(start, stop)
         found = [self._analysis(int(a)) for a in cells.ai]
-        return found[0] if len(found) == 1 else Inspection.concat(found, with_n=self.carries_n)
+        if len(found) == 1:
+            return found[0]
+        return Inspection.concat(found, with_n=self.carries_n, scored=self.scored)
 
     def _rows(self, start: int, stop: int) -> Inspection:
         """The rows of the flat run `[start, stop)`, each plane read as one slice."""
@@ -306,6 +312,7 @@ class CsrReader:
             eaf.values,
             eaf.imputed,
             csr.n_slice(start, stop) if self.carries_n else None,
+            scored=self.scored,
         )
 
     def _analysis(self, analysis_index: int) -> Inspection:
@@ -330,6 +337,7 @@ class CsrReader:
             eaf.values,
             eaf.imputed,
             csr.n_slice(start, end) if self.carries_n else None,
+            scored=self.scored,
         )
 
     def _variants(self, cells: Cells) -> Inspection:
@@ -354,7 +362,7 @@ class CsrReader:
             low, high, first, last, expect_space=self._by_variant.index_space
         )
         vi, ai, z, se, eaf, flags = _block_columns(block)
-        found = Inspection.of(vi, ai, z, se, eaf, flags, block.get("n"))
+        found = Inspection.of(vi, ai, z, se, eaf, flags, block.get("n"), scored=self.scored)
         if len(np.unique(wanted)) == high - low + 1:
             return found
         return found.take(np.isin(found.variant_index, wanted))
@@ -424,5 +432,6 @@ class CsrReader:
             eaf.values,
             eaf.imputed,
             csr.n_at(unique) if self.carries_n else None,
+            scored=self.scored,
         )
         return found if np.array_equal(unique, positions) else found.take(back)

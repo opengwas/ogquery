@@ -16,6 +16,8 @@ from collections.abc import ItemsView, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, ReleaseIdUnknown
 from ogquery.manifest import ReleaseScope, release_identity, release_scope_of
 
@@ -127,6 +129,7 @@ class AnalysesIndex:
         rows = read_analyses(path).rows
         self._by_id: dict[str, dict[str, str]] = {}
         self._by_index: dict[int, dict[str, str]] = {}
+        self._sample_sizes: np.ndarray | None = None
         for row in rows:
             self._by_id[row["analysis_id"]] = row
             self._by_index[int(row["analysis_index"])] = row
@@ -152,6 +155,27 @@ class AnalysesIndex:
 
     def all(self) -> dict[int, dict[str, str]]:
         return dict(self._by_index)
+
+    def sample_sizes(self) -> np.ndarray:
+        """Each Analysis's recorded `sample_size`, indexed by `analysis_index` (float64).
+
+        NaN where the Analysis records none, a number that is not positive and finite, or
+        text that is not a number: it is the reference N an imputed row's `effective_n`
+        is made from, and a row is refused rather than given one it does not have
+        (`Associations.with_sample_sizes`).
+        """
+        if self._sample_sizes is None:
+            top = max(self._by_index, default=-1)
+            sizes = np.full(top + 1, np.nan, dtype=np.float64)
+            for index, row in self._by_index.items():
+                try:
+                    value = float(row.get("sample_size", "").strip())
+                except ValueError:
+                    continue
+                if np.isfinite(value) and value > 0:
+                    sizes[index] = value
+            self._sample_sizes = sizes
+        return self._sample_sizes
 
     def items(self) -> ItemsView[int, dict[str, str]]:
         """A live view over (analysis_index, row) pairs for internal iteration

@@ -27,6 +27,8 @@ import math
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import numpy as np
+
 #: `z` is missing. Decodes to NaN, and the paired `se` must be NaN too
 #: (spec §15). An integer plane cannot hold NaN, which is why the contract is
 #: stated per codec rather than per dtype (ADR 0038 §6).
@@ -219,6 +221,87 @@ SE_CODE_MAX = 127
 #: (ADR 0067). Every code from 1 to `N_MAX` is that many participants.
 N_MISSING = 2**32 - 1
 N_MAX = N_MISSING - 1
+
+#: The `r2_pred` plane's "no score": the cell is observed (or absent), not imputed. The
+#: fill value of the `uint8` array a 0.4.0 Reference-Completed component carries where
+#: 0.3.x carried the `imputed` mask. Every other code is a score.
+R2_NONE = 255
+#: `decode(code) = code / R2_SCALE`: code 254 is a score of 1, code 0 a score of 0 (an
+#: invalid cell: a fill with no score is dropped, never stored).
+R2_SCALE = 254
+
+
+def imputed_cells(mask: np.ndarray, scored: bool) -> np.ndarray:
+    """Which cells a component's stored mask marks imputed: the one predicate.
+
+    `mask` is 0.3.x's `imputed` flags (imputed is 1), or, with `scored`, a 0.4.0 completed
+    component's `r2_pred` codes (imputed is any code but `R2_NONE`; compared as stored, never
+    decoded). Status, the Observed-Only filter and the panel EAF substitution all ask this.
+    """
+    raw = np.asarray(mask)
+    found: np.ndarray = (raw != R2_NONE) if scored else (raw == 1)
+    return found
+
+
+def effective_n_of(sample_size: np.ndarray, codes: np.ndarray) -> np.ndarray:
+    """`sample_size x decode_r2(code)` as `sample_size x code / R2_SCALE`: float64, NaN for
+    `R2_NONE`. The product is taken before the one division, so a whole sample size and a code
+    give the correctly rounded quotient, the value the Store's writers state."""
+    raw = np.asarray(codes)
+    out = np.full(raw.shape, np.nan, dtype=np.float64)
+    scored = raw != R2_NONE
+    out[scored] = (
+        np.broadcast_to(np.asarray(sample_size, dtype=np.float64), raw.shape)[scored]
+        * raw[scored].astype(np.float64)
+        / R2_SCALE
+    )
+    return out
+
+
+#: The stored mask of a component's imputed cells: 0.3.x's boolean `imputed`, and 0.4.0's
+#: `uint8` `r2_pred` in its place. A 0.4.0 Reference-Completed component carries the second
+#: and never the first (opengwasdb#556, ruling 6).
+IMPUTED_ARRAY = "imputed"
+SCORE_ARRAY = "r2_pred"
+
+
+def mask_array_name(group: Any, source: str = "component") -> str | None:
+    """Which of the two mask arrays `group` holds (`SCORE_ARRAY` or `IMPUTED_ARRAY`), None
+    for neither. Holding both is refused: which one says what is imputed cannot be told."""
+    has_flags, has_scores = IMPUTED_ARRAY in group, SCORE_ARRAY in group
+    if has_flags and has_scores:
+        raise ValueError(
+            f"{source}: carries both an {IMPUTED_ARRAY!r} mask and an {SCORE_ARRAY!r} score "
+            "plane, so which says what is imputed cannot be told"
+        )
+    return IMPUTED_ARRAY if has_flags else SCORE_ARRAY if has_scores else None
+
+
+def expected_mask_array(required: bool, format_version: str | None) -> str | None:
+    """The array a component's release says holds its imputed cells: `SCORE_ARRAY` for a
+    Reference-Completed component of a format that carries CPRAs (0.4.0 on; the format version
+    itself is unchanged, ruling 6), `IMPUTED_ARRAY` for an earlier one, None where the
+    component is not completed (`required` False)."""
+    from ogquery.format import carries_cpra
+
+    if not required:
+        return None
+    return SCORE_ARRAY if format_version is not None and carries_cpra(format_version) else (
+        IMPUTED_ARRAY
+    )
+
+
+def decode_r2(codes: np.ndarray) -> np.ndarray:
+    """Decoded `r2_pred` scores: `float64`, `code / R2_SCALE`, NaN for `R2_NONE`.
+
+    The one decoder. The sentinel is masked before any division, so no code is ever
+    divided as if it were a score (opengwasdb#557).
+    """
+    raw = np.asarray(codes)
+    out = np.full(raw.shape, np.nan, dtype=np.float64)
+    scored = raw != R2_NONE
+    out[scored] = raw[scored].astype(np.float64) / R2_SCALE
+    return out
 
 
 @dataclass(frozen=True)

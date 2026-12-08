@@ -21,7 +21,8 @@ from collections.abc import Iterator
 from dataclasses import replace
 from functools import cache
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -513,3 +514,67 @@ def test_aligned_nans_in_a_table_column_are_equal() -> None:
     assert digests.array_differences(found, {"tables": {"t": {"c": column.copy()}}}) == []
     moved = np.array(["x", float("nan"), None, 1.5], dtype=object)
     assert digests.array_differences(found, {"tables": {"t": {"c": moved}}}) == ["tables/t/c"]
+
+
+# ── 5. the per-Analysis sample sizes follow the projected analysis_index ─────────
+
+
+def _scored(own_analysis: list[int], sizes: list[float]) -> Associations:
+    """Imputed rows of a scored record, one per `own_analysis` entry, whose Analyses
+    record `sizes` (indexed by the release's own numbering)."""
+    k = len(own_analysis)
+    found = Associations.from_decoded(
+        variant_index=list(range(k)),
+        analysis_index=own_analysis,
+        z=np.ones(k),
+        se=np.ones(k),
+        eaf=np.full(k, 0.5),
+        imputed=np.ones(k, dtype=int),
+    )
+    found = replace(found, r2_code=np.array([254, 127, 254, 127][:k], dtype=np.uint8))
+    return found.with_sample_sizes(np.array(sizes))
+
+
+def _projector(own_ids: list[str], reference_ids: list[str]) -> digests._Projector:
+    variants = {i: {"alid": f"v{i}"} for i in range(4)}
+    reference = SimpleNamespace(
+        analyses={a: i for i, a in enumerate(reference_ids)},
+        variants={digests._variant_key(row): i for i, row in variants.items()},
+        variant_space=None,
+        analysis_space=None,
+    )
+    analyses = {i: {"analysis_id": a, "analysis_index": str(i)} for i, a in enumerate(own_ids)}
+    return digests._Projector(cast(Any, reference), variants, analyses)
+
+
+@pytest.mark.parametrize(
+    ("own_ids", "reference_ids", "sizes"),
+    [
+        # add-shaped: the Increment's two Analyses are a subset of the reference's five
+        (["e", "b"], ["a", "b", "c", "d", "e"], [500.0, 200.0]),
+        # removal-shaped: the reference's two Analyses are a subset of the release's five
+        (["a", "b", "c", "d", "e"], ["e", "b"], [10.0, 200.0, 30.0, 40.0, 500.0]),
+    ],
+)
+def test_effective_n_follows_the_projected_analysis_index(
+    own_ids: list[str], reference_ids: list[str], sizes: list[float]
+) -> None:
+    held = [a for a in own_ids if a in reference_ids]
+    own_index = [own_ids.index(a) for a in held]
+    found = _scored(own_index, sizes)
+    projected, own = _projector(own_ids, reference_ids).associations(found, None)
+    codes = projected.r2_code
+    assert codes is not None
+    size_of = dict(zip(own_ids, sizes, strict=True))
+    expected = [
+        size_of[reference_ids[int(a)]] * int(c) / 254
+        for a, c in zip(projected.analysis_index, codes, strict=True)
+    ]
+    np.testing.assert_array_equal(projected["effective_n"], expected)
+    np.testing.assert_array_equal(
+        own["effective_n"],
+        [
+            size_of[a] * int(c) / 254
+            for a, c in zip((own_ids[int(i)] for i in own.analysis_index), own.r2_code, strict=True)
+        ],
+    )

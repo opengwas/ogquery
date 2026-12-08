@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 import numpy as np
 import zarr
 
+from ogquery.encoding.plan import SCORE_ARRAY, mask_array_name
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, require_space
 from ogquery.manifest import ReleaseScope, group_identity
 
@@ -132,11 +133,19 @@ def tier_arrays(group: Any) -> dict[str, Any]:
     }
 
 
+def tier_scores(group: Any) -> np.ndarray | None:
+    """One tier's `r2_pred` codes as stored (uint8), None on a tier that holds none: a
+    0.4.0 Reference-Completed tier's, where 0.3.x's holds `imputed` (`tier_arrays`)."""
+    return np.asarray(group[SCORE_ARRAY][:], dtype=np.uint8) if SCORE_ARRAY in group else None
+
+
 class TierRows(NamedTuple):
     """The rows of one tier (or one Analysis's slice of it), in index order.
 
     `se`, `eaf` and `imputed` are None when the index predates the array; the
-    caller decides what an older index derives them from.
+    caller decides what an older index derives them from. `imputed` is the tier's
+    mask as stored: 0.3.x's flags, or, when the tier is `scored`, the `r2_pred` codes of a
+    0.4.0 completed tier.
     """
 
     variant_index: np.ndarray
@@ -250,6 +259,20 @@ class TopHitTier:
     def has(self, name: str) -> bool:
         """Whether this tier's index carries the array `name`."""
         return self._array(name) is not None
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and self.has(name)
+
+    @property
+    def mask_name(self) -> str | None:
+        """The array that says which of the tier's rows are imputed (`imputed` or `r2_pred`),
+        None for neither; a tier holding both is refused (`mask_array_name`)."""
+        return mask_array_name(self, f"top-hit tier {self.group.path!r}")
+
+    @property
+    def scored(self) -> bool:
+        """Whether the tier's mask is `r2_pred` codes, not 0.3.x's flags."""
+        return self.mask_name == SCORE_ARRAY
 
     @property
     def has_offsets(self) -> bool:
@@ -371,13 +394,14 @@ class TopHitTier:
                 imputed=None if whole.imputed is None else whole.imputed[keep],
             )
         bounds = self._bounds(analysis_index)
+        mask = self.mask_name
         return TierRows(
             variant_index=self._read("variant_index", bounds, "int32"),
             analysis_index=self._read("analysis_index", bounds, "int32"),
             z=self._read("z", bounds, "float32"),
             se=self._read_if_present("se", bounds, "float32"),
             eaf=self._read_if_present("eaf", bounds, "float32"),
-            imputed=self._read_if_present("imputed", bounds, "uint8"),
+            imputed=None if mask is None else self._read(mask, bounds, "uint8"),
         )
 
 

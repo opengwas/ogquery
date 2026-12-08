@@ -33,6 +33,8 @@ class SubsetReader:
         self.spaces: CellSpaces = subset.spaces
         self._subset = subset
         self._source = source
+        #: The subset's mask is a 0.4.0 completed release's `r2_pred` codes.
+        self.scored = subset.scored
 
     @classmethod
     def open(cls, store_path: str | Path, name: str) -> SubsetReader:
@@ -73,5 +75,11 @@ class SubsetReader:
             else decoded.eaf
         )
         return Inspection.of(
-            decoded.variant_index, col, decoded.z, decoded.se, eaf, decoded.imputed
+            decoded.variant_index,
+            col,
+            decoded.z,
+            decoded.se,
+            eaf,
+            decoded.imputed,
+            scored=decoded.scored,
         )

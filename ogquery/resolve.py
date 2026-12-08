@@ -109,6 +109,10 @@ def _rows(
         }
         if "n" in result:
             row["n"] = _n_or_missing(result["n"], i)
+        for name in ("r2_pred", "effective_n"):
+            if name in result:  # a 0.4.0 completed release's score and effective sample size
+                value = float(result[name][i])
+                row[name] = "." if np.isnan(value) else value
         row.update({name: values[i] or "." for name, values in info.items()})
         yield row
 
