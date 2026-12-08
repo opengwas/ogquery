@@ -26,7 +26,11 @@ import pytest
 from test_genotype_masks import MALES, MIXED, X_POSITIONS, Y_DOSAGES, Y_POSITIONS, write_store
 
 import ogquery.ld
-from ogquery.ld.genotypes.reader import GenotypeReader
+
+# The reader imports threadpoolctl, which only the `genotype` extra installs: without it this
+# module is skipped at collection, as the `genotype` mark skips its tests.
+pytest.importorskip("threadpoolctl")
+from ogquery.ld.genotypes.reader import GenotypeReader  # noqa: E402
 
 pytestmark = pytest.mark.genotype
 
