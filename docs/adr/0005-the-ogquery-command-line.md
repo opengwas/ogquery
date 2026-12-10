@@ -344,3 +344,8 @@ checked against `main` and the Artifact Root's catalogue. Each overrides the dec
   answer to a question that names no identifier is 0: no Top Hits at a threshold, an empty
   region, an `analyses` search that matches nothing. A malformed identifier is a refusal, so it
   exits 3 (decision 27).
+- **`--window` (decisions 24 and 25).** `clump` and `proxies` take their distance as `--window
+  500kb` or `--window 8mb`, in `kb` or `mb`; a bare number is a usage error (exit 2). It replaces
+  #46's `--kb` (the owner, 10 Dec 2026).
+- **`clump`'s status adds `unled` (decision 24).** A hit with p1 < p ≤ p2 that no lead reaches
+  (only when p1 ≠ p2).
