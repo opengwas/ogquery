@@ -116,6 +116,7 @@ from ogquery.top_hits import (
     TierRows,
     TopHitTier,
     TopHitTiers,
+    selects_clumps_tier,
     threshold_key,
 )
 from ogquery.variant_axis import IdentifierResolution
@@ -611,8 +612,8 @@ class _StoreQueryBase:
         `analysis_ids` asks several Analyses, answered in Analysis order (not with
         `analysis_id`); with neither, every Analysis. A clumped result applies the limit to
         complete clumps and individual rows outside any clump. At a threshold stricter than the
-        stored Clumps' tier and with no `clump_options`, the stored Clumps are kept to the hits
-        at that threshold (`ClumpedTopHits.at_threshold`).
+        stored Clumps' tier the tier's clumps are kept to the hits at that threshold
+        (`ClumpedTopHits.at_threshold`).
         """
         if analysis_ids is not None and analysis_id is not None:
             raise ValueError("give analysis_id or analysis_ids, not both")
@@ -675,7 +676,9 @@ class _StoreQueryBase:
                 covering is not None and not covering.filtered
                 and covering.key == threshold_key(CLUMPS_THRESHOLD)
             )
-            found.append(tiers.clumps_tier() if holds else None)
+            # Asked whenever the threshold is keyed as the Clumps' tier: it checks the declaration.
+            checked = tiers.clumps_tier() if selects_clumps_tier(threshold) else None
+            found.append(checked if holds else None)
         return found
 
     def _clump_writer_order(self, rows: Associations) -> np.ndarray | None:
@@ -684,8 +687,10 @@ class _StoreQueryBase:
     def _clumped_top_hits(
         self, analysis_id: str | None, threshold: float, options: TopHitClumpOptions | None,
     ) -> ClumpedTopHits:
-        if threshold < CLUMPS_THRESHOLD and options in (None, TopHitClumpOptions()):
-            # The stored Clumps are the 5e-8 tier's; a stricter threshold keeps their hits at it.
+        if threshold < CLUMPS_THRESHOLD:
+            # The Clumps are the 5e-8 tier's. Clumping it, stored or computed, and keeping the
+            # hits at a stricter threshold is clumping those from scratch: a hit's lead is
+            # stronger than it, so no weaker hit that goes changes a stronger one's clump.
             return self._clumped_top_hits(
                 analysis_id, CLUMPS_THRESHOLD, options
             ).at_threshold(threshold)
@@ -933,7 +938,7 @@ class StoreQuery(_StoreQueryBase):
         one Analysis, by filtering its rows.
         """
         analysis_index = self._optional_analysis_index(analysis_id)
-        covering = self._top_hits.require(threshold)
+        covering = self._top_hits.require_covering(threshold)
         tier = covering.tier
         record = self._top_hit_record(
             tier, tier.read(analysis_index, expect_space=tier.index_space)

@@ -152,6 +152,6 @@ def test_the_stored_clumps_are_not_read_for_rows_filtered_from_the_clumps_tier(
     ):
         answer = query.top_hits(
             analysis_id=ANALYSIS, threshold=1e-13, clump=True,
-            clump_options=TopHitClumpOptions(ld_store=panel),
+            clump_options=TopHitClumpOptions(ld_store=panel, r2=0.5),
         )
     assert set(answer.source) == {"computed"}  # not a length mismatch against stored Clumps

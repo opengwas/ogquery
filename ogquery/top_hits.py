@@ -603,10 +603,14 @@ class TopHitTiers:
             return []
         return sorted(tier_threshold(key, group[key]) for key in group)
 
-    def require(self, threshold: float) -> CoveringTier:
+    def require(self, threshold: float) -> TopHitTier:
+        """The tier that answers `threshold` (`require_covering`'s)."""
+        return self.require_covering(threshold).tier
+
+    def require_covering(self, threshold: float) -> CoveringTier:
         """The tier that answers `threshold` (`covering`); `UnstoredThresholdError`, naming the
         tiers there are, when `threshold` is looser than every one."""
-        tier = self.covering(threshold)
-        if tier is None:
+        found = self.covering(threshold)
+        if found is None:
             raise UnstoredThresholdError(threshold, self.stored_thresholds())
-        return tier
+        return found

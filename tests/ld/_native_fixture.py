@@ -30,7 +30,9 @@ def native_clumped(tmp_path: Path, *, second_clumped: bool = True) -> Path:
     codes = [-408, 511, -32768, -32768, -32768, -32768]
     second = [-1] * 6 if second_clumped else [-4] * 6
     _write_clumps(
-        path, lead + second, codes + [-32768] * 6,
+        path,
+        lead + second,
+        codes + [-32768] * 6,
         {**_fixture_entry(), "name": "cpra-test"},
     )
     if not second_clumped:  # no Assigned Ancestry, and none recorded for Unassigned ones
