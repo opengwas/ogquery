@@ -231,6 +231,7 @@ def test_stored_genotype_member_r_uses_the_strict_decoded_threshold(
             assert result.r[1] == -257 / 512
 
 
+@pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalForms")
 @pytest.mark.parametrize(
     ("layout", "kept"), [("dense_completed", 4), ("ragged_completed", 60)],
     ids=["dense", "ragged"],
