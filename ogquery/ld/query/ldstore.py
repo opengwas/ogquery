@@ -100,7 +100,8 @@ class LDStore:
         """The Partner Threshold this store recorded (ld-store §7; partner-rows §3): the smallest
         r² a request within `near_bp` may ask for, as `t_far` is beyond it. A store that holds no
         Partner Rows, as every 0.1.0 LD Store, records none, and is refused here with the
-        `InputError` `clump` and `proxies` refuse it with, naming the missing component."""
+        `InputError` `clump` and `proxies` refuse it with, naming the missing component: a
+        `PartnerRowsMissing` (`ogquery.ld.store.reader`)."""
         return self._reader.require_partner_rows()
 
     @property

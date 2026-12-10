@@ -21,6 +21,7 @@ from collections.abc import Sequence
 
 import ogquery.ld
 from ogquery.ld.format import InputError, Refusal
+from ogquery.ld.store.reader import PartnerRowsMissing
 from ogquery.opening import GenotypeExtraMissing, HttpExtraMissing
 
 #: The exit status of a request the library refuses, as opengwasdb's command line and argparse's
@@ -36,18 +37,19 @@ def ld_info(store: ogquery.ld.LDStore) -> dict[str, object]:
     store's (a masked Genotype Store's, opengwasdb#538).
 
     A store with no Partner Rows, as every 0.1.0 LD Store, has no `t_partner`: `LDStore.t_partner`
-    refuses it, and its `t_partner` is None with `t_partner_absent` saying why, so its other
-    limits are still shown. Every other refusal propagates."""
+    refuses it with `PartnerRowsMissing`, and its `t_partner` is None with `t_partner_absent`,
+    present only then, saying why, so its other limits are still shown. Every other refusal
+    propagates."""
+    absent: dict[str, object] = {}
     try:
         t_partner: float | None = store.t_partner
-        t_partner_absent = None
-    except InputError:  # `require_partner_rows`'s refusal: the one `t_partner` raises
-        t_partner, t_partner_absent = None, NO_PARTNER_ROWS
+    except PartnerRowsMissing:
+        t_partner, absent = None, {"t_partner_absent": NO_PARTNER_ROWS}
     t_far = store.t_far
     by_chromosome = {chrom: store.t_far_of(chrom) for chrom in store.chromosomes}
     return {
         "t_partner": t_partner,
-        "t_partner_absent": t_partner_absent,
+        **absent,
         "t_far": t_far,
         "t_far_of": {chrom: own for chrom, own in by_chromosome.items() if own != t_far},
         "near_bp": store.near_bp,

@@ -23,25 +23,19 @@ import pytest
 from blocked import without
 from genotype_answers import GENOTYPE_STORE
 from store_copies import T_PARTNER, TEST_STORE, unpartnered
+from test_partner_row_reads import CHROMOSOMES
 
 import ogquery.ld
 from ogquery.cli import NO_PARTNER_ROWS, ld_info, main
 from ogquery.ld.format import InputError
+from ogquery.ld.store.reader import PartnerRowsMissing
 from ogquery.opening import GENOTYPE_MODULES
 
 
-def _expected(store: ogquery.ld.LDStore) -> dict[str, Any]:
-    """What `ld info` must say of `store`, read from its properties alone: a store with no
-    Partner Rows, whose `t_partner` is refused, has it null and the reason beside it."""
+def _limits(store: ogquery.ld.LDStore) -> dict[str, Any]:
+    """What `ld info` must say of `store` beside its `t_partner`, read from its properties."""
     t_far = store.t_far
-    try:
-        t_partner: float | None = store.t_partner
-        absent = None
-    except InputError:
-        t_partner, absent = None, NO_PARTNER_ROWS
     return {
-        "t_partner": t_partner,
-        "t_partner_absent": absent,
         "t_far": t_far,
         "t_far_of": {c: store.t_far_of(c) for c in store.chromosomes if store.t_far_of(c) != t_far},
         "near_bp": store.near_bp,
@@ -50,6 +44,11 @@ def _expected(store: ogquery.ld.LDStore) -> dict[str, Any]:
         "cpra_normal_form": dataclasses.asdict(store.cpra_normal_form),
         "provenance": store.provenance,
     }
+
+
+def _expected(store: ogquery.ld.LDStore) -> dict[str, Any]:
+    """What `ld info` must say of a store that holds Partner Rows, read from its properties."""
+    return {"t_partner": store.t_partner, **_limits(store)}
 
 
 def _text(capsys: pytest.CaptureFixture[str], location: str) -> dict[str, str]:
@@ -92,7 +91,7 @@ def _json(capsys: pytest.CaptureFixture[str], location: str) -> dict[str, Any]:
 def test_ld_info_prints_the_ld_test_store_s_own_limits(capsys: pytest.CaptureFixture[str]) -> None:
     with ogquery.ld.open(TEST_STORE) as store:
         expected = _expected(store)
-    assert expected["t_partner"] == T_PARTNER and expected["chromosomes"] == ["21", "22"]
+    assert expected["t_partner"] == T_PARTNER and expected["chromosomes"] == list(CHROMOSOMES)
     _check_text(_text(capsys, str(TEST_STORE)), expected)
     assert _json(capsys, str(TEST_STORE)) == expected
 
@@ -102,7 +101,7 @@ def test_ld_info_prints_the_genotype_test_store_s_own_limits(
 ) -> None:
     with ogquery.ld.open(genotype_store) as store:
         expected = _expected(store)
-    assert expected["chromosomes"] == ["21", "22"]
+    assert expected["chromosomes"] == list(CHROMOSOMES)
     _check_text(_text(capsys, str(genotype_store)), expected)
     assert _json(capsys, str(genotype_store)) == expected
 
@@ -168,22 +167,21 @@ def test_a_store_without_partner_rows_prints_its_other_limits_and_t_partner_abse
 ) -> None:
     location = str(unpartnered(tmp_path / "store"))
     with ogquery.ld.open(location) as store:
-        with pytest.raises(InputError, match="no Partner Rows"):
+        with pytest.raises(PartnerRowsMissing):
             _ = store.t_partner
-        expected = _expected(store)
-    assert expected["t_partner"] is None and expected["t_partner_absent"] == NO_PARTNER_ROWS
-    assert expected["chromosomes"] == ["21", "22"]
+        expected = {"t_partner": None, "t_partner_absent": NO_PARTNER_ROWS, **_limits(store)}
+    assert expected["chromosomes"] == list(CHROMOSOMES)
     _check_text(_text(capsys, location), expected)
     assert _json(capsys, location) == expected
 
 
-def test_any_other_refusal_while_reading_the_limits_still_exits_non_zero(
+def test_any_other_refusal_of_t_partner_still_exits_non_zero(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def refused(store: object) -> float:
         raise InputError("a refusal that is not the missing Partner Rows")
 
-    monkeypatch.setattr(ogquery.ld.LDStore, "far_bp", property(refused))
+    monkeypatch.setattr(ogquery.ld.LDStore, "t_partner", property(refused))
     assert main(["ld", "info", str(TEST_STORE)]) == 2
     out = capsys.readouterr()
     assert out.out == ""
@@ -224,16 +222,20 @@ def test_a_genotype_store_without_the_extra_exits_non_zero_with_its_message() ->
     statements = (
         "import contextlib, io\n"
         "from ogquery.cli import main\n"
+        "from ogquery.opening import GenotypeExtraMissing, require_genotype\n"
+        "try:\n"
+        f"    require_genotype({str(GENOTYPE_STORE)!r})\n"
+        "except GenotypeExtraMissing as error:\n"
+        "    expected = str(error)\n"
         "err = io.StringIO()\n"
         "with contextlib.redirect_stderr(err):\n"
         f"    code = main(['ld', 'info', {str(GENOTYPE_STORE)!r}])\n"
-        "out = {'code': code, 'err': err.getvalue(),\n"
+        "out = {'code': code, 'err': err.getvalue(), 'expected': expected,\n"
         f"       'loaded': [n for n in {GENOTYPE_MODULES!r} if sys.modules.get(n)]}}\n"
         "print(json.dumps(out))"
     )
     out = without(GENOTYPE_MODULES, statements)
     assert out["code"] == 2
-    message = str(out["err"])
-    assert str(GENOTYPE_STORE) in message
-    assert "pip install 'ogquery[genotype]'" in message
+    # The message the library's own check gives, with the extra blocked as it is here.
+    assert out["err"] == f"ogquery: {out['expected']}\n"
     assert out["loaded"] == []
