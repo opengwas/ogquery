@@ -1202,6 +1202,11 @@ class HybridStoreQuery(_StoreQueryBase):
     # (`OverflowOnlyAnalysisError`), and a row or the whole matrix holds the other
     # Analyses only, so no answer carries its NaN. Without a Rho Matrix these return the
     # same empty result StoreQuery returns for a Dense store with none.
+    def rho_reader(self) -> DenseRhoReader | None:
+        """The Rho Matrix this Hybrid answers from, its Dense Component's as that component's query
+        opened it, or None without one (as `StoreQuery.rho_reader`)."""
+        return self._rho_reader
+
     def _rho_leave_out(self) -> frozenset[int]:
         if self._rho_reader is None:
             return frozenset()

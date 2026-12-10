@@ -239,7 +239,7 @@ def test_p1_without_p2_is_the_library_s_refusal(
 ) -> None:
     keys, z, p = _hits(5)
     hits = _input(tmp_path / "hits.tsv", keys, z, p)
-    assert _run(TEST_STORE, hits, tmp_path / "out", *_clump_args("--p1", "1e-3")) == 2
+    assert _run(TEST_STORE, hits, tmp_path / "out", *_clump_args("--p1", "1e-3")) == 3
     assert "p2 missing" in capsys.readouterr().err
 
 
@@ -259,7 +259,7 @@ def test_a_store_limit_refuses_r2_naming_it(
 ) -> None:
     keys, z, p = _hits(5)
     hits = _input(tmp_path / "hits.tsv", keys, z, p)
-    assert _run(TEST_STORE, hits, tmp_path / "out", "--r2", "0.001", "--kb", str(KB)) == 2
+    assert _run(TEST_STORE, hits, tmp_path / "out", "--r2", "0.001", "--kb", str(KB)) == 3
     assert "0.01" in capsys.readouterr().err
 
 
@@ -288,7 +288,7 @@ def test_a_store_limit_refuses_r2_naming_it(
         (["alid", "z", "z", "p"], ["21:14000167:A:T", "1", "2", "0.1"], "column z twice"),
     ],
 )
-def test_bad_input_exits_2_naming_its_line_and_column(
+def test_bad_input_exits_3_naming_its_line_and_column(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     header: list[str],
@@ -301,13 +301,13 @@ def test_bad_input_exits_2_naming_its_line_and_column(
     if header[0] == "key" or header == ["alid", "z"] or len(set(header)) < len(header):
         first = row
     hits = _write(tmp_path / "hits.tsv", header, [first, row])
-    assert _run(TEST_STORE, hits, tmp_path / "out", *_clump_args()) == 2
+    assert _run(TEST_STORE, hits, tmp_path / "out", *_clump_args()) == 3
     assert named in capsys.readouterr().err
     assert not Path(f"{tmp_path / 'out'}.leads.tsv").exists()
 
 
-def test_a_missing_input_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert _run(TEST_STORE, tmp_path / "none.tsv", tmp_path / "out", *_clump_args()) == 2
+def test_a_missing_input_exits_3(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run(TEST_STORE, tmp_path / "none.tsv", tmp_path / "out", *_clump_args()) == 3
     assert "none.tsv" in capsys.readouterr().err
 
 
@@ -353,7 +353,7 @@ def test_a_cpra_store_s_other_refusals_stop_the_run_naming_each_row(
     chrom, pos, ref, alt = cpras[3].split(":")
     not_normal = [f"{chrom}:{pos}:{ref}C:{alt}C", f"{chrom}:{pos}:G{ref}:G{alt}"]
     hits = _input(tmp_path / "hits.tsv", [*cpras[:3], *not_normal], z[:5], p[:5], column="cpra")
-    assert _run(store_path, hits, tmp_path / "out", *_clump_args()) == 2
+    assert _run(store_path, hits, tmp_path / "out", *_clump_args()) == 3
     err = capsys.readouterr().err
     assert "line 5" in err and "line 6" in err and "not a normal CPRA" in err
     assert not Path(f"{tmp_path / 'out'}.leads.tsv").exists()
@@ -378,7 +378,7 @@ def test_a_refused_value_names_its_physical_line(
 ) -> None:
     hits = tmp_path / "hits.tsv"
     hits.write_text(text, encoding="utf-8")
-    assert _run(TEST_STORE, hits, tmp_path / "out", *_clump_args()) == 2
+    assert _run(TEST_STORE, hits, tmp_path / "out", *_clump_args()) == 3
     assert named in capsys.readouterr().err
 
 
@@ -422,7 +422,7 @@ def test_every_refused_line_is_named(tmp_path: Path, capsys: pytest.CaptureFixtu
         chrom, pos, ref, alt = cpra.split(":")
         not_normal.append(f"{chrom}:{pos}:{ref}C:{alt}C")
     hits = _input(tmp_path / "hits.tsv", not_normal, z, p, column="cpra")
-    assert _run(store_path, hits, tmp_path / "out", *_clump_args()) == 2
+    assert _run(store_path, hits, tmp_path / "out", *_clump_args()) == 3
     named = re.search(r"on lines ([0-9, ]+):", capsys.readouterr().err)
     assert named is not None
     assert [int(n) for n in named.group(1).split(", ")] == list(range(2, 27))

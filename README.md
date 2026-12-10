@@ -105,17 +105,27 @@ reader gives. It reads Genotype Store formats 0.1.0 (sorted keys), 0.2.0 (CPRA k
 chromosome read from its own sample mask with its own n and t_far
 (opengwas/opengwasdb#538); a sample outside a chromosome's mask is never read.
 
-Before asking, see the limits a request against a store must respect:
+Before asking, see what a store holds and the limits a request against it must respect:
 
 ```bash
-ogquery ld info tests/ld/data/test-panel/store          # or --json
+ogquery info -s tests/ld/data/test-panel/store          # --format table|tsv|json
+ogquery info -s tests/contract/releases/dense_completed
 ```
 
-It prints `t_partner` (the smallest r² within `near_bp`), `t_far` (beyond it,
-and `t_far_of` each chromosome whose own differs), `near_bp`, `far_bp`, the
-chromosomes held, the CPRA normal form and the provenance; `LDStore` has each
-as a property. A store with no Partner Rows shows `t_partner: none` and the
-rest. A store it cannot open, or one it refuses, exits 2 with the reason on stderr ([ADR 0004](./docs/adr/0004-the-command-line-is-ogquery-s-and-uses-argparse.md)).
+`info` detects the store's kind. For an LD Store or a Genotype Store it prints `t_partner`
+(the smallest r² within `near_bp`), `t_far` (beyond it, and `t_far_of` each chromosome whose
+own differs), `near_bp`, `far_bp`, the chromosomes held, the CPRA normal form and the
+provenance; `LDStore` has each as a property. A store with no Partner Rows shows `t_partner`
+as NA, with `t_partner_absent` saying why. For a GWAS Store it prints the manifest's identity,
+layout and completion, the Top-Hit tiers, the tier whose Clumps it declares, its Indexed
+Variant Subsets and whether it holds a Rho Matrix.
+
+Every command prints through one renderer (`ogquery.render`): an aligned table of 50 rows on a
+terminal, then a count; every row as TSV through a pipe; `--format json` is JSON Lines. It exits
+0 when it answers, 1 when every identifier asked for missed, 2 on a usage error and 3 when it
+refuses, with one stderr line naming the problem and the fix and no traceback
+([ADR 0005](./docs/adr/0005-the-ogquery-command-line.md)). Anything else is a bug: one line, exit
+70, and its traceback under `ogquery --debug ...`.
 
 Then clump a list of hits against it:
 
@@ -139,7 +149,7 @@ names is used. Each change is recorded in the hit's `normalised` column. It writ
 | `out/bmi.unclumped.tsv` | each hit `--p2` left out (`above_p2`) or no lead reached (`unled`) |
 
 An absent hit's LD is unknown: it has not been shown independent. Nothing is written when the
-run exits 2: a column named twice exits naming the column; a malformed value, or a p of 0 with
+run is refused (exit 3): a column named twice exits naming the column; a malformed value, or a p of 0 with
 no `z`, naming its line and column; two lines naming one variant the store is asked for, naming
 both lines; keys the store refuses otherwise, naming every affected line; and a request the
 store's limits refuse, with the refusal. Each output's key column is named as the store names
@@ -160,7 +170,7 @@ ogquery ld matrix STORE hits.tsv out/bmi
 | `out/bmi.keys.tsv` | each held key, as asked (`input_key`), and the allele its r is signed for (`signed_for`) and what changed in it (`normalised`): every r in either file is signed for its key's allele, and a held key with no proxy still shows its record |
 | `out/bmi.absent.tsv` | each variant not held, as for `ld clump` but without `p`: `input_key`, the key, `reason`, `normalised` |
 
-`--r2` and `--kb` have no default, and a request the store's limits refuse exits 2 with the
+`--r2` and `--kb` have no default, and a request the store's limits refuse exits 3 with the
 refusal. Each run prints one line to stderr naming each file and its count.
 
 Top Hits come as a TSV on stdout, in genomic order:
@@ -176,9 +186,9 @@ unchanged. `--clump` adds `lead_<key>`, the signed `r`, `clump_status`, `source`
 `computed`) and `ld_store` (the LD Store's name, `r2` and `kb`); `lead_<key>` and `r` are empty
 outside a clump. With none of `--ld-store`, `--r2`, `--kb` the stored Clumps are read; an Analysis
 with none and no `--ld-store` is refused. `--threshold` is the library's default, the stored tier, if not given; a Dense or Hybrid
-release refuses a tier it does not store, and a Ragged release scans for it. An unknown Analysis, a
-refused or unopenable release or LD Store, or `--ld-store`, `--r2` or `--kb` without `--clump`
-exits 2 with the reason on stderr.
+release refuses a tier it does not store, and a Ragged release scans for it. An unknown Analysis,
+or a refused or unopenable release or LD Store, exits 3 with the reason on stderr; `--ld-store`,
+`--r2` or `--kb` without `--clump` is a usage error, exit 2.
 
 A Top Hit whose `p` is missing is written as `nan`, and `ogquery ld clump` refuses that line,
 naming it, so such output does not feed `ld clump` unchanged.

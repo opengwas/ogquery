@@ -35,7 +35,7 @@ import ogquery.release
 import ogquery.top_hits_cli
 from ogquery import ld
 from ogquery.alid_sidecar import write_alid_sidecar
-from ogquery.cli import main
+from ogquery.cli import INTERNAL_ERROR, main
 from ogquery.clumped_top_hits import TopHitClumpOptions
 from ogquery.cpra_sidecar import CPRA_SIDECAR_FILENAMES
 from ogquery.ld.format.identity import cpra_entry
@@ -182,7 +182,7 @@ def test_clump_without_stored_clumps_or_an_ld_store_is_refused(
     fixture = _clumped_release(tmp_path, "dense", CLUMPS_KB)
     remove_stored_clumps(fixture.path, hybrid=False)
     status, rows, err = run(str(fixture.path), "--analysis", ANALYSIS, "--clump")
-    assert (status, rows) == (2, [])
+    assert (status, rows) == (3, [])
     assert err.startswith("ogquery: ") and "LD Store" in err
     # and with one, the Clumps are computed
     status, rows, _ = run(
@@ -191,61 +191,62 @@ def test_clump_without_stored_clumps_or_an_ld_store_is_refused(
     assert status == 0 and {r["source"] for r in rows} == {"computed"}
 
 
-def test_refusals_exit_2_with_the_message(run: Run) -> None:
+def test_refusals_exit_3_and_usage_errors_2_with_the_message(run: Run) -> None:
     path = RELEASES / "dense_observed"
     analysis = _first_analysis(path)
-    for argv, text in (
-        ((str(path), "--analysis", analysis, "--threshold", "1e-3"), "not a stored top-hit tier"),
-        ((str(path), "--analysis", "no-such-analysis"), "no-such-analysis"),
-        ((str(path / "nowhere"), "--analysis", analysis), "nowhere"),
-        ((str(path), "--analysis", analysis, "--ld-store", str(LD_STORE)), "--clump"),
-        ((str(path), "--analysis", analysis, "--ld-store", ""), "--clump"),
-        ((str(path), "--analysis", analysis, "--clump", "--ld-store", ""), "no LD Store"),
-    ):
+    for argv, code, text in (
+        ((str(path), "--analysis", analysis, "--threshold", "1e-3"), 3,
+         "not a stored top-hit tier"),
+        ((str(path), "--analysis", "no-such-analysis"), 3, "no-such-analysis"),
+        ((str(path / "nowhere"), "--analysis", analysis), 3, "nowhere"),
+        ((str(path), "--analysis", analysis, "--ld-store", str(LD_STORE)), 2, "--clump"),
+        ((str(path), "--analysis", analysis, "--ld-store", ""), 2, "--clump"),
+        ((str(path), "--analysis", analysis, "--clump", "--ld-store", ""), 3, "no LD Store"),
+    ):  # fmt: skip
         status, rows, err = run(*argv)
-        assert (status, rows) == (2, []), argv
-        assert err.startswith("ogquery: ") and text in err, (argv, err)
+        assert (status, rows) == (code, []), argv
+        assert err.startswith("ogquery") and text in err, (argv, err)
 
 
-def test_a_format_this_build_cannot_read_exits_2(run: Run, tmp_path: Path) -> None:
+def test_a_format_this_build_cannot_read_exits_3(run: Run, tmp_path: Path) -> None:
     path = Path(shutil.copytree(RELEASES / "dense_observed", tmp_path / "future"))
     manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
     (path / "manifest.json").write_text(
         json.dumps({**manifest, "format_version": "9.9.9"}), encoding="utf-8"
     )
     status, rows, err = run(str(path), "--analysis", "a")
-    assert (status, rows) == (2, []) and err.startswith("ogquery: ") and "9.9.9" in err
+    assert (status, rows) == (3, []) and err.startswith("ogquery: ") and "9.9.9" in err
 
 
-def test_a_0_2_release_with_no_table_reader_exits_2(run: Run, tmp_path: Path) -> None:
+def test_a_0_2_release_with_no_table_reader_exits_3(run: Run, tmp_path: Path) -> None:
     path = copy_as_0_2(RELEASES / "dense_observed", tmp_path, "0.2.3")
     status, rows, err = run(str(path), "--analysis", "a")
-    assert (status, rows) == (2, []) and "ogdb rewrite-release" in err
+    assert (status, rows) == (3, []) and "ogdb rewrite-release" in err
 
 
-def test_a_malformed_manifest_exits_2(run: Run, tmp_path: Path) -> None:
+def test_a_malformed_manifest_exits_3(run: Run, tmp_path: Path) -> None:
     path = Path(shutil.copytree(RELEASES / "dense_observed", tmp_path / "broken"))
     (path / "manifest.json").write_text("{not json", encoding="utf-8")
     status, rows, err = run(str(path), "--analysis", "a")
-    assert (status, rows) == (2, []) and err.startswith("ogquery: cannot open ")
+    assert (status, rows) == (3, []) and err.startswith("ogquery: cannot open ")
 
 
-def test_an_ld_store_of_another_cpra_form_exits_2(run: Run, tmp_path: Path) -> None:
+def test_an_ld_store_of_another_cpra_form_exits_3(run: Run, tmp_path: Path) -> None:
     path = copy_as_0_4(RELEASES / "dense_observed", tmp_path)
     store = cpra_store(tmp_path / "cpra-ld", form=cpra_entry("0" * 64))
     status, rows, err = run(
         str(path), "--analysis", _first_analysis(path), "--clump", "--ld-store", str(store)
     )
-    assert (status, rows) == (2, []) and err.startswith("ogquery: ")
+    assert (status, rows) == (3, []) and err.startswith("ogquery: ")
 
 
-def test_a_manifest_without_its_encoding_block_exits_2(run: Run, tmp_path: Path) -> None:
+def test_a_manifest_without_its_encoding_block_exits_3(run: Run, tmp_path: Path) -> None:
     path = Path(shutil.copytree(RELEASES / "dense_observed", tmp_path / "unencoded"))
     manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
     del manifest["encoding"]
     (path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     status, rows, err = run(str(path), "--analysis", "a")
-    assert (status, rows) == (2, []) and err.startswith("ogquery: ") and "encoding" in err
+    assert (status, rows) == (3, []) and err.startswith("ogquery: ") and "encoding" in err
 
 
 def test_a_keyerror_from_building_the_query_is_not_a_refusal(
@@ -255,8 +256,8 @@ def test_a_keyerror_from_building_the_query_is_not_a_refusal(
         raise KeyError("planted")
 
     monkeypatch.setattr(ogquery.release.StoreRelease, "query", fail)
-    with pytest.raises(KeyError, match="planted"):
-        run(str(RELEASES / "dense_observed"), "--analysis", "a")
+    status, rows, err = run(str(RELEASES / "dense_observed"), "--analysis", "a")
+    assert (status, rows) == (INTERNAL_ERROR, []) and "a bug" in err and "planted" in err
 
 
 def test_an_oserror_while_querying_is_not_a_refusal(
@@ -266,8 +267,8 @@ def test_an_oserror_while_querying_is_not_a_refusal(
         raise OSError("disk fault")
 
     monkeypatch.setattr(ogquery.top_hits_cli, "top_hit_rows", fail)
-    with pytest.raises(OSError, match="disk fault"):
-        run(str(RELEASES / "dense_observed"), "--analysis", "a")
+    status, rows, err = run(str(RELEASES / "dense_observed"), "--analysis", "a")
+    assert (status, rows) == (INTERNAL_ERROR, []) and "a bug" in err and "disk fault" in err
 
 
 def test_the_threshold_is_passed_only_when_given(
@@ -310,10 +311,10 @@ def test_the_output_is_accepted_unchanged_by_ld_clump(
     assert written == len(hits.read_text(encoding="utf-8").splitlines()) - 1 > 0
 
 
-def test_a_key_the_ld_store_holds_reversed_exits_2_naming_the_refusal(
+def test_a_key_the_ld_store_holds_reversed_exits_3_naming_the_refusal(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, built: Path,  # noqa: F811 -- the fixture
 ) -> None:
-    """`ReversedSnv` is a `VariantNormalisationError`, not a `Refusal`: it exits 2 like the rest,
+    """`ReversedSnv` is a `VariantNormalisationError`, not a `Refusal`: it exits 3 like the rest,
     not with a traceback (opengwas/ogquery#37, final review)."""
     path = copy_as_0_4(RELEASES / "dense_observed", tmp_path)
     count = len(cpras(path))
@@ -327,5 +328,5 @@ def test_a_key_the_ld_store_holds_reversed_exits_2_naming_the_refusal(
         "--r2", "0.1", "--kb", "1000",
     ])
     captured = capsys.readouterr()
-    assert status == 2 and captured.out == ""
+    assert status == 3 and captured.out == ""
     assert captured.err.startswith("ogquery: ") and "21:26000772" in captured.err
