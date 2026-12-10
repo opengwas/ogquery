@@ -11,6 +11,7 @@ It imports no argparse, so a caller with its own command line uses it as it is. 
   JSON object.
 - `write_diagnostics`: the Variant Misses and Rsid Aliases of an answer, on stderr, one line
   each, or one JSON object each under `json`.
+- `write_absent` and `write_summary`: the variants an answer lacks and its counts, on stderr.
 - `write_error`: a refusal's or a bug's one stderr line, as JSON under `json`.
 - `ASSOCIATION_COLUMNS`, the one association schema, every column always printed; `NA`, what a
   value a Store lacks prints as (null in JSON); and the exit codes `ANSWERED`, `NOTHING_FOUND`,
@@ -217,6 +218,29 @@ def write_diagnostics(
             }) + "\n")  # fmt: skip
         else:
             err.write(f"ogquery: rsid merged: {alias.describe()}\n")
+
+
+def write_absent(err: TextIO, absent: Iterable[tuple[str, str]], *, format: str | None) -> None:
+    """Write each variant an answer lacks, `(identifier, reason)`, to `err`: under `json` one
+    object each, with `diagnostic` `absent`; otherwise one `ogquery: absent: ` line each."""
+    for identifier, reason in absent:
+        if format == "json":
+            err.write(json.dumps({
+                "diagnostic": "absent", "identifier": identifier, "reason": reason,
+            }) + "\n")  # fmt: skip
+        else:
+            err.write(f"ogquery: absent: {identifier} ({reason})\n")
+
+
+def write_summary(
+    err: TextIO, command: str, counts: Mapping[str, int], text: str, *, format: str | None
+) -> None:
+    """Write a command's counts to `err`: under `json` one object, `diagnostic` `summary`, the
+    `command` and each count; otherwise the line `ogquery <command>: <text>`."""
+    if format == "json":
+        err.write(json.dumps({"diagnostic": "summary", "command": command, **counts}) + "\n")
+    else:
+        err.write(f"ogquery {command}: {text}\n")
 
 
 def write_error(err: TextIO, message: str, *, format: str | None, error: str = "refused") -> None:
