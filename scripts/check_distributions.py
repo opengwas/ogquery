@@ -31,13 +31,14 @@ Standard library only: it runs in the bare build environment CI makes.
 from __future__ import annotations
 
 import argparse
+import configparser
 import subprocess
 import sys
 import tarfile
 import tomllib
 import zipfile
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.message import Message
 from email.parser import BytesParser
 from pathlib import Path
@@ -62,6 +63,8 @@ class Expected:
     licence_expression: str
     licence_text: bytes
     project_urls: dict[str, str]
+    # `[project.scripts]`: the commands the wheel installs, as `entry_points.txt` declares them.
+    console_scripts: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -164,17 +167,42 @@ def check_sdist(sdist: Archive, expected: Expected) -> list[str]:
     return problems
 
 
+def _compare_entry_points(archive: Archive, path: str, scripts: dict[str, str]) -> list[str]:
+    """The wheel's `entry_points.txt` declares exactly pyproject.toml's `[project.scripts]`."""
+    if not scripts:
+        return []  # a stray entry_points.txt is already an unexpected file
+    if path not in archive.files:
+        return [
+            f"{archive.filename}: no {path}, but pyproject.toml declares "
+            f"[project.scripts] {scripts}"
+        ]
+    parser = configparser.ConfigParser(delimiters=("=",), interpolation=None)
+    parser.optionxform = str  # type: ignore[assignment,method-assign]
+    parser.read_string(archive.files[path].decode("utf-8"))
+    declared = {section: dict(parser[section]) for section in parser.sections()}
+    if declared != {"console_scripts": scripts}:
+        return [
+            f"{archive.filename}: {path} declares {declared}, "
+            f"pyproject.toml's [project.scripts] is {scripts}"
+        ]
+    return []
+
+
 def check_wheel(wheel: Archive, expected: Expected) -> list[str]:
     """Everything wrong with the wheel."""
     if not wheel.filename.endswith(f"-{WHEEL_TAG}.whl"):
         return [f"{wheel.filename}: not a pure-Python {WHEEL_TAG} wheel"]
     version = wheel.metadata["Version"]
     dist_info = f"{PACKAGE}-{version}.dist-info"
-    # No entry points: ogquery is a library and installs no command.
     allowed = {f"{dist_info}/{name}" for name in ("METADATA", "WHEEL", "RECORD")}
     allowed.add(f"{dist_info}/licenses/{LICENSE_FILE}")
+    entry_points = f"{dist_info}/entry_points.txt"
+    if expected.console_scripts:
+        # The `ogquery` command (ADR 0004): only the commands pyproject.toml declares.
+        allowed.add(entry_points)
     stray = set(wheel.files) - _package_files(wheel.files) - allowed
     problems = [f"{wheel.filename}: unexpected file {name}" for name in sorted(stray)]
+    problems += _compare_entry_points(wheel, entry_points, expected.console_scripts)
     problems += _compare_package(wheel, expected.tracked)
     problems += _compare_metadata(wheel, expected)
     problems += _licence_text(wheel, f"{dist_info}/licenses/{LICENSE_FILE}", expected.licence_text)
@@ -248,6 +276,7 @@ def expected_from_repository(root: Path) -> Expected:
         licence_expression=project["license"],
         licence_text=(root / LICENSE_FILE).read_bytes(),
         project_urls=dict(project["urls"]),
+        console_scripts=dict(project.get("scripts", {})),
     )
 
 
