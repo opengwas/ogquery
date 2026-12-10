@@ -344,3 +344,10 @@ checked against `main` and the Artifact Root's catalogue. Each overrides the dec
   answer to a question that names no identifier is 0: no Top Hits at a threshold, an empty
   region, an `analyses` search that matches nothing. A malformed identifier is a refusal, so it
   exits 3 (decision 27).
+- **`top-hits --threshold` defaults to 5e-8 (decision 21; the owner, 10 Dec 2026).** That is the
+  stored Clumps' tier, so the default is the one threshold the clumped answer exists at, and
+  `top-hits --unclumped | clump -` reproduces it.
+- **A Ragged Store scans for a threshold above its highest tier (decision 21; the owner,
+  10 Dec 2026).** Dense and Hybrid refuse, naming the tiers. A Ragged Store answers any threshold
+  exactly, as the library does. It stores no Clumps, so only `--unclumped` answers there, and the
+  clumped default is refused (decision 22).
