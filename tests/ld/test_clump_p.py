@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import tempfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,13 +17,20 @@ import ogquery.ld
 from ogquery.ld.format import RefusalReason
 from ogquery.stats import p_values_from_z
 
-# plink2 v2.0.0-a.6.9LM, run once on the host (not at test time), k = 0, on the Test Panel's
-# passing rows with p = erfc(|z| / sqrt 2) and IDs r<row>:
-#   plink2 --pgen panel.pgen --pvar <panel.pvar with ID r<row>> --psam panel.psam
-#     --extract <passing rows> --clump <ID/P sumstats> --clump-p1 1e-3 --clump-p2 1e-2
-#     --clump-r2 0.01 --clump-kb 3000 --clump-unphased --clump-id-field ID --clump-p-field P
-# Each key is a lead row (plink2's order, most significant first); each value is its SP2 column,
-# the members with p < p2. At p1 = p2 = 1e-3 plink2 finds the same leads: p2 changes members only.
+# plink2 v2.0.0-b.1.4 64-bit (7 Nov 2026), run once on the host, not at test time. Inputs, from the
+# Test Panel (tests/ld/data/test-panel) in a scratch directory:
+#   rowid.pvar   panel.pvar with the ID column set to r<row>, row = the 0-based record number
+#   extract.txt  r<row> of every row with a z in gwas/z.tsv (the 1,056 passing rows)
+#   gwas.sumstats  header "ID<TAB>P", then r<row><TAB>repr(math.erfc(abs(z) / math.sqrt(2)))
+# The command, run in that directory:
+#   plink2 --pgen tests/ld/data/test-panel/panel.pgen --pvar rowid.pvar
+#     --psam tests/ld/data/test-panel/panel.psam --extract extract.txt --clump gwas.sumstats
+#     --clump-p1 1e-3 --clump-p2 1e-2 --clump-r2 0.01 --clump-kb 3000 --clump-unphased
+#     --clump-id-field ID --clump-p-field P --out clump_d
+# At p1 = p2 = 5e-8 the same inputs reproduce the committed golden `clump_r2_0.01.clumps`.
+# Each key is a lead row (plink2's order, most significant first); each value is that lead's SP2
+# column of clump_d.clumps, the members with p < p2. At p1 = p2 = 1e-3 plink2 finds the same
+# leads: p2 changes members only.
 PLINK2_LEADS_AND_MEMBERS = {
     612: [
         592,
@@ -154,7 +165,7 @@ PLINK2_LEADS_AND_MEMBERS = {
 P1, P2 = 1e-3, 1e-2
 
 
-def _answer() -> tuple[ogquery.ld.LDStore, list[str], np.ndarray, np.ndarray, np.ndarray]:
+def _inputs() -> tuple[ogquery.ld.LDStore, list[str], np.ndarray, np.ndarray, np.ndarray]:
     store = ogquery.ld.open(support.TEST_STORE_K0)
     assert store.provenance["adjustment"]["k"] == 0
     z = panel_data().gwas().z
@@ -163,7 +174,7 @@ def _answer() -> tuple[ogquery.ld.LDStore, list[str], np.ndarray, np.ndarray, np
 
 
 def test_clump_with_p1_and_p2_equals_plink2_leads_and_members_at_k0() -> None:
-    store, names, score, p, rows = _answer()
+    store, names, score, p, rows = _inputs()
     got = store.clump(names, score, r2=0.01, kb=3000, p=p, p1=P1, p2=P2)
     row_of = dict(zip(names, rows.tolist(), strict=True))
     leads = [row_of[a] for a in got.leads()]
@@ -186,7 +197,7 @@ def test_clump_with_p1_and_p2_equals_plink2_leads_and_members_at_k0() -> None:
 
 
 def test_a_member_only_hit_never_leads() -> None:
-    store, names, score, p, _ = _answer()
+    store, names, score, p, _ = _inputs()
     got = store.clump(names, score, r2=0.01, kb=3000, p=p, p1=P1, p2=P2)
     p_of = dict(zip(names, p.tolist(), strict=True))
     assert all(p_of[a] < P1 for a in got.leads())
@@ -196,7 +207,7 @@ def test_a_member_only_hit_never_leads() -> None:
 
 
 def test_p_zero_is_accepted_and_ranked_by_score() -> None:
-    store, names, score, p, _ = _answer()
+    store, names, score, p, _ = _inputs()
     p = p.copy()
     p[np.argmax(score)] = 0.0
     got = store.clump(names, score, r2=0.01, kb=3000, p=p, p1=P1, p2=P2)
@@ -204,7 +215,7 @@ def test_p_zero_is_accepted_and_ranked_by_score() -> None:
 
 
 def test_an_absent_hit_stays_absent_whatever_its_p() -> None:
-    store, names, score, p, _ = _answer()
+    store, names, score, p, _ = _inputs()
     got = store.clump(
         [*names[:5], "1:1:A:T"], [*score[:5], 1.0], r2=0.01, kb=3000, p=[*p[:5], 0.5], p1=P1, p2=P2
     )
@@ -212,16 +223,60 @@ def test_an_absent_hit_stays_absent_whatever_its_p() -> None:
     assert "1:1:A:T" not in got.above_p2
 
 
+#: The integration tip's (`orch/37-client-ready` at 9ad9b70) answer for `_tip_answer`, every field
+#: it had then, as the SHA-256 of `_digest`. Produced by running that tree's `clump` (the clean
+#: checkout `wt/baseline`, `PYTHONPATH` at it) on the same inputs and r2.
+TIP_DIGEST = {
+    0.01: "f4f9be60fbdff97e0a530db12e2915468b89494857fa601d2ed1a7f62a289a88",
+    0.1: "26b7a72462794d7576d4f04eac0f4ce0e64a739e67bf4043728ca11535cc27fc",
+}
+
+
+def _digest(got: ogquery.ld.Clumps) -> str:
+    fields = ("alid", "chrom", "position", "score", "lead", "r", "absent", "r2", "window_bp")
+    values = {
+        k: getattr(got, k).tolist() if hasattr(getattr(got, k), "tolist") else getattr(got, k)
+        for k in fields
+    }
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
 @pytest.mark.parametrize("r2", [0.01, 0.1])
-def test_without_p_the_answer_is_the_one_a_clump_without_p_gave(r2: float) -> None:
-    store, names, score, _, _ = _answer()
-    got = store.clump(names, score, r2=r2, kb=3000)
+def test_without_p_the_answer_is_the_integration_tip_s(r2: float) -> None:
+    store, names, score, _, _ = _inputs()
+    got = store.clump([*names, "1:1:A:T"], [*score, 1.0], r2=r2, kb=3000)
+    assert got.absent == ("1:1:A:T",)
+    assert _digest(got) == TIP_DIGEST[r2]
     assert got.above_p2 == () and got.unled == ()
-    # p1 = p2 = 1 with every p at 0 keeps every hit and lets every hit lead: the same answer.
-    same = store.clump(names, score, r2=r2, kb=3000, p=np.zeros(len(names)), p1=1.0, p2=1.0)
-    for field in ("alid", "chrom", "position", "score", "lead", "r"):
-        np.testing.assert_array_equal(getattr(got, field), getattr(same, field))
-    assert (got.absent, got.r2, got.window_bp) == (same.absent, same.r2, same.window_bp)
+
+
+@pytest.mark.genotype
+def test_a_p_filter_never_hides_a_restricted_chromosome_from_its_judgement() -> None:
+    pytest.importorskip("pgenlib")
+    from test_genotype_masks import Y_POSITIONS, write_store
+
+    with tempfile.TemporaryDirectory() as tree, ogquery.ld.open(write_store(Path(tree))) as masked:
+        y = [f"Y:{p}:A:C" for p in Y_POSITIONS]
+        # Every Y hit is at or above p2: filtered out, yet the request is refused, naming Y.
+        with pytest.raises(ogquery.ld.Refusal, match=r"chromosome Y.*t_far=0\.2"):
+            masked.clump(
+                y, np.arange(len(y), 0, -1.0), r2=0.05, kb=5000, p=[0.5] * len(y), p1=P1, p2=P2
+            )
+
+
+def test_one_alid_requested_with_two_p_is_refused_equal_p_is_not() -> None:
+    store, names, score, p, _ = _inputs()
+    name = names[0]
+    with pytest.raises(ogquery.ld.Refusal) as refused:
+        store.clump([name, name], [3.0, 9.0], r2=0.01, kb=3000, p=[1e-4, 5e-3], p1=P1, p2=P2)
+    assert refused.value.reason is RefusalReason.INVALID
+    assert (
+        name in str(refused.value)
+        and "0.0001" in str(refused.value)
+        and "0.005" in str(refused.value)
+    )
+    got = store.clump([name, name], [3.0, 9.0], r2=0.01, kb=3000, p=[1e-4, 1e-4], p1=P1, p2=P2)
+    assert len(got) == 2 and set(got.leads().tolist()) == {name}
 
 
 @pytest.mark.parametrize(
