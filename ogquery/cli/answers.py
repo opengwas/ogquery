@@ -7,6 +7,7 @@ decisions 1, 13, 18, 19 and 28; opengwas/ogquery#51).
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 import warnings
 from collections.abc import Collection, Iterator, Sequence
@@ -100,10 +101,23 @@ def association_rows(
         yield cells
 
 
+@contextmanager
+def library_diagnostics_silenced() -> Iterator[None]:
+    """`variants()` also writes each miss and alias to its logger, which would print them a
+    second time: the verb prints them itself (`write_diagnostics`)."""
+    logger = logging.getLogger("ogquery.facade")
+    was = logger.disabled
+    logger.disabled = True
+    try:
+        yield
+    finally:
+        logger.disabled = was
+
+
 def holds_any(query: Query, identifiers: Sequence[str]) -> bool:
     """Whether the Store holds any of `identifiers`: what tells an empty answer that is nothing
     found (every one missed) from one that is an empty answer."""
-    with warnings.catch_warnings():
+    with warnings.catch_warnings(), library_diagnostics_silenced():
         warnings.simplefilter("ignore")
         return bool(query.variants(list(identifiers)))
 

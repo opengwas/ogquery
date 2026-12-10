@@ -15,7 +15,7 @@ import warnings
 from collections.abc import Iterator
 from typing import Any
 
-from ogquery.cli.answers import open_query
+from ogquery.cli.answers import library_diagnostics_silenced, open_query
 from ogquery.cli.common import (
     UsageError,
     add_format,
@@ -78,7 +78,7 @@ def run(arguments: argparse.Namespace) -> int:
         if region is not None:
             table = query.variants_in_range(*region)
         else:
-            with warnings.catch_warnings(record=True) as caught:
+            with warnings.catch_warnings(record=True) as caught, library_diagnostics_silenced():
                 warnings.simplefilter("always")
                 table = query.variants(identifiers)
             misses = [w.message.miss for w in caught if isinstance(w.message, VariantMissWarning)]

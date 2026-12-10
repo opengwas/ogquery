@@ -284,3 +284,12 @@ def test_a_variant_the_store_lacks_is_nothing_found(
     out, err = _run(capsys, "phewas", "-s", str(built_0_4("dense_observed")), "rs1", "--format",
                     "tsv", status=1)  # fmt: skip
     assert out == HEADER + "\n"
+
+
+def test_a_miss_is_one_stderr_line_on_every_verb_that_resolves_variants(
+    built_0_4: Callable[[str], Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = str(built_0_4("dense_observed"))
+    for verb in ("variants", "phewas"):
+        _, err = _run(capsys, verb, "-s", path, "rs1", "--format", "tsv", status=1)
+        assert err.count("\n") == 1 and "reason=rsid_absent" in err
