@@ -20,6 +20,9 @@ from ogquery.panel_axis import AnyVariantAxis
 from ogquery.release import StoreRelease
 from ogquery.top_hits import (
     ANCESTRY_STORE_ENTRY_KEYS,
+    CLUMPS_KB,
+    CLUMPS_UNASSIGNED_AS,
+    CLUMPS_WRITTEN_KB,
     MT_STORES,
     Y_STORES,
     MalformedClumps,
@@ -34,7 +37,6 @@ _IMPUTED = -2
 _AMBIGUOUS = -3
 _NOT_CLUMPED = -4
 _HAPLOID_STORES = {"Y": Y_STORES, "MT": MT_STORES}
-_STORED_KB = 10_000
 
 
 class ClumpUnavailable(ValueError):
@@ -46,7 +48,8 @@ class TopHitClumpOptions:
     """Select an open LD Store, ancestry defaults or different clumping settings.
 
     The caller owns the handles. If no explicit setting is supplied, choose the LD Store's
-    t_far and a 10,000-kb window, the settings used to build the stored Clumps.
+    t_far and the stored Clumps' window, the settings used to build them; with no stored
+    Clumps to follow, `CLUMPS_KB`. Each result names the window it used.
     Y and MT are answered by their own ancestry mappings. Without a corresponding store,
     their rows are marked absent from LD.
     """
@@ -166,8 +169,6 @@ def _stored_entries(
 ) -> dict[str, Mapping[str, Any]]:
     """Read configuration and identity, ignoring the recorded location and row counts."""
     entries: dict[str, Mapping[str, Any]] = {}
-    if attribute["kb"] != _STORED_KB:
-        raise MalformedClumps(f"{where}: invalid stored Clumps window {attribute['kb']!r}")
     for chrom, key in (("", "ld_stores"), *_HAPLOID_STORES.items()):
         stores = attribute.get(key, {})
         if not isinstance(stores, Mapping):
@@ -184,6 +185,21 @@ def _stored_entries(
             f"{where}: haploid Clumps without a primary LD Store for {ancestry!r}"
         )
     return entries
+
+
+def _recorded(attribute: Mapping[str, Any], where: str) -> tuple[int, str | None]:
+    """The stored Clumps' window, kb, and the ancestry Unassigned Analyses were clumped as.
+
+    The window is one opengwasdb has written (`CLUMPS_WRITTEN_KB`), else `MalformedClumps`
+    names it. `unassigned_as` is a non-empty string, else none, as opengwasdb reads it back
+    (its `_recorded_configuration`); absent, from before it was recorded, is none."""
+    kb = attribute.get("kb")
+    if kb not in CLUMPS_WRITTEN_KB:
+        raise MalformedClumps(
+            f"{where}: stored Clumps window kb {kb!r} is not one of {list(CLUMPS_WRITTEN_KB)}"
+        )
+    unassigned_as = attribute.get(CLUMPS_UNASSIGNED_AS)
+    return int(kb), unassigned_as if isinstance(unassigned_as, str) and unassigned_as else None
 
 
 def _checked_stored_entry(
@@ -220,18 +236,22 @@ def _read_stored_clumps(
     writer_order: np.ndarray | None,
     identity: Mapping[str, np.ndarray],
     ancestry: str,
+    kb: int,
     reference_assembly: str,
     where: str,
 ) -> _StoredClumps | None:
-    """Read all parts of an Analysis together. Hybrid offsets address the writer's order."""
+    """Read all parts of an Analysis together, at their stored window `kb`. Hybrid offsets
+    address the writer's order."""
     held = [part for part in parts if part is not None]
     if not held:
         return None
     if len(held) != len(parts):
         raise MalformedClumps(f"{where}: stored Clumps missing from a Hybrid component")
     entries = _stored_entries(held[0].attribute, ancestry, reference_assembly, where)
+    recorded = _recorded(held[0].attribute, where)
     if any(
         _stored_entries(part.attribute, ancestry, reference_assembly, where) != entries
+        or _recorded(part.attribute, where) != recorded
         for part in held[1:]
     ):
         raise MalformedClumps(f"{where}: stored Clumps configurations disagree across components")
@@ -249,12 +269,12 @@ def _read_stored_clumps(
     chromosomes, positions = identity["chromosome"], identity["position"]
     if writer_order is not None:
         chromosomes, positions = chromosomes[writer_order], positions[writer_order]
-    _check_stored_rows(rows, lead, codes, chromosomes, positions, where)
-    r, configurations = _decode_stored_rows(entries, lead, codes, chromosomes, where)
+    _check_stored_rows(rows, lead, codes, chromosomes, positions, kb, where)
+    r, configurations = _decode_stored_rows(entries, lead, codes, chromosomes, kb, where)
     answer = _result(rows, lead, r, "stored", configurations)
     return _StoredClumps(
         answer if writer_order is None else answer._take(np.argsort(writer_order)),
-        {chrom: _stored_configuration(entry, _STORED_KB) for chrom, entry in entries.items()},
+        {chrom: _stored_configuration(entry, kb) for chrom, entry in entries.items()},
     )
 
 
@@ -270,6 +290,7 @@ def _check_stored_rows(
     codes: np.ndarray,
     chromosomes: np.ndarray,
     positions: np.ndarray,
+    kb: int,
     where: str,
 ) -> None:
     clumped = lead >= 0
@@ -282,8 +303,8 @@ def _check_stored_rows(
         )
     if np.any(rows.status[clumped] != Status.OBSERVED):
         raise MalformedClumps(f"{where}: only observed Top Hits can belong to a stored clump")
-    if np.any(np.abs(positions[leads] - positions[clumped]) >= _STORED_KB * 1_000):
-        raise MalformedClumps(f"{where}: a stored member is outside the {_STORED_KB:,} kb window")
+    if np.any(np.abs(positions[leads] - positions[clumped]) >= kb * 1_000):
+        raise MalformedClumps(f"{where}: a stored member is outside the {kb:,} kb window")
     z_lead = np.abs(rows.z[leads])
     z_member = np.abs(rows.z[clumped])
     later = rows.variant_index[leads] > rows.variant_index[clumped]
@@ -299,7 +320,7 @@ def _check_stored_rows(
 
 def _decode_stored_rows(
     entries: Mapping[str, Mapping[str, Any]], lead: np.ndarray, codes: np.ndarray,
-    chromosomes: np.ndarray, where: str,
+    chromosomes: np.ndarray, kb: int, where: str,
 ) -> tuple[np.ndarray, tuple[ClumpConfiguration | None, ...]]:
     r = np.full(len(lead), np.nan)
     configurations: list[ClumpConfiguration | None] = [None] * len(lead)
@@ -316,7 +337,7 @@ def _decode_stored_rows(
             continue
         if entry["r_scale"] != primary["r_scale"] or not REncoding.admits(entry["r_scale"]):
             raise MalformedClumps(f"{where}: stored Clumps have an invalid r scale")
-        configuration = _stored_configuration(entry, _STORED_KB)
+        configuration = _stored_configuration(entry, kb)
         for index in np.flatnonzero(mask):
             configurations[index] = configuration
         encoding = REncoding(entry["r_scale"])
@@ -350,7 +371,7 @@ class TopHitClumper:
         self.release = release
         self.axis = axis
         self.options = options if options is not None else TopHitClumpOptions()
-        self._requests: dict[LDStore, _LDRequest] = {}
+        self._requests: dict[tuple[LDStore, float], _LDRequest] = {}
 
     def clump_analysis(
         self,
@@ -367,14 +388,20 @@ class TopHitClumper:
             "Top-Hit Analyses",
         )
         where = f"{self.release.path}, Analysis {analysis['analysis_id']!r}"
-        ancestry = analysis.get("assigned_ancestry", "").strip()
+        held = [part for part in parts if part is not None]
+        window, unassigned_as = _recorded(held[0].attribute, where) if held else (None, None)
+        # opengwasdb's lookup (its `clumped_ancestries`): the Analysis's own Assigned
+        # Ancestry, else the ancestry the stored Clumps record Unassigned Analyses as.
+        assigned = analysis.get("assigned_ancestry", "").strip()
+        ancestry = assigned or (unassigned_as or "")
+        kb = CLUMPS_KB if window is None else window
         identity = self.axis.identity_by_indices(
             associations.variant_index, expect_space=self.axis.index_space,
         )
         stored = _read_stored_clumps(
             associations, parts, writer_order=writer_order, identity=identity,
-            ancestry=ancestry, reference_assembly=self.release.manifest.reference_assembly,
-            where=where,
+            ancestry=ancestry, kb=kb,
+            reference_assembly=self.release.manifest.reference_assembly, where=where,
         )
         primary = self.options.ld_store or self.options.ld_stores.get(ancestry)
         secondary = {
@@ -387,15 +414,17 @@ class TopHitClumper:
             if stored is not None and not secondary and self._uses_stored_settings(stored):
                 return stored.result
             if not ancestry:
-                raise ClumpUnavailable(f"{where}: no Assigned Ancestry and no LD Store named")
-            raise ClumpUnavailable(
-                f"{where}: no LD Store available for Assigned Ancestry {ancestry!r}"
-            )
+                raise ClumpUnavailable(
+                    f"{where}: no Assigned Ancestry, no unassigned_as recorded by stored "
+                    "Clumps, and no LD Store named"
+                )
+            kind = "Assigned Ancestry" if assigned else "unassigned_as ancestry"
+            raise ClumpUnavailable(f"{where}: no LD Store available for {kind} {ancestry!r}")
 
-        requests = {"": self._request(primary)}
+        requests = {"": self._request(primary, kb)}
         _require_primary_store(primary)
         for chrom, store in secondary.items():
-            request = self._request(store)
+            request = self._request(store, kb)
             _require_haploid_store(chrom, request, requests[""])
             requests[chrom] = request
         if stored is not None and stored.configurations == {
@@ -411,8 +440,10 @@ class TopHitClumper:
             for entry in stored.configurations.values()
         )
 
-    def _request(self, store: LDStore) -> _LDRequest:
-        if store not in self._requests:
+    def _request(self, store: LDStore, stored_kb: float) -> _LDRequest:
+        """`store`'s request at the options' settings, else its t_far and `stored_kb`."""
+        key = (store, stored_kb)
+        if key not in self._requests:
             require_ld_joinable(self.release, store)
             record = store.provenance
             assembly = record["reference_assembly"]
@@ -425,7 +456,7 @@ class TopHitClumper:
             if store.kind is None:
                 raise InputError("clumping requires an LD Store opened by ogquery.ld.open")
             r2 = store.t_far if self.options.r2 is None else self.options.r2
-            kb = _STORED_KB if self.options.kb is None else self.options.kb
+            kb = stored_kb if self.options.kb is None else self.options.kb
             provenance = json.dumps(
                 record, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
             )
@@ -434,10 +465,10 @@ class TopHitClumper:
                 panel["id"], store.kind, record["format_version"], panel["samples_sha256"],
                 hashlib.sha256(provenance.encode("utf-8")).hexdigest(), r2, kb,
             )
-            self._requests[store] = _LDRequest(
+            self._requests[key] = _LDRequest(
                 store, configuration, REncoding.of(record["encoding"]),
             )
-        return self._requests[store]
+        return self._requests[key]
 
     def _compute(
         self, rows: Associations, identity: Mapping[str, np.ndarray],

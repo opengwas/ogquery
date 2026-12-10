@@ -52,9 +52,12 @@ def _plant_pair(path: Path, lead_variant: int, lead_row: int) -> None:
     ],
     ids=["dense", "ragged", "hybrid"],
 )
+@pytest.mark.parametrize("kb", [10_000, 8_000])
 def test_cpra_ld_answers_stored_and_computed_clumps_row_for_row(
-    tmp_path: Path, layout: str, analysis_id: str, variants: list[int], lead_slot: int,
+    tmp_path: Path, layout: str, analysis_id: str, variants: list[int], lead_slot: int, kb: int,
 ) -> None:
+    """Stored Clumps, written at either window opengwasdb has used (opengwas/opengwasdb#566),
+    and the same configuration computed on the fly once they are gone, row for row."""
     path = copy_as_0_4(RELEASES / f"{layout}_observed", tmp_path)
     _assign_ancestry(path, analysis_id)
     hybrid = layout == "hybrid"
@@ -89,11 +92,11 @@ def test_cpra_ld_answers_stored_and_computed_clumps_row_for_row(
             # A member in the Dense Component refers to an Overflow lead.
             _write_clumps(
                 path / "dense", lead[:lead_slot] + [-1] * lead_slot,
-                codes[:lead_slot] + [-32768] * lead_slot, entry,
+                codes[:lead_slot] + [-32768] * lead_slot, entry, kb=kb,
             )
-            _write_clumps(path, lead[lead_slot:], codes[lead_slot:], entry)
+            _write_clumps(path, lead[lead_slot:], codes[lead_slot:], entry, kb=kb)
         else:
-            _write_clumps(path, lead + [-1] * n_hits, codes + [-32768] * n_hits, entry)
+            _write_clumps(path, lead + [-1] * n_hits, codes + [-32768] * n_hits, entry, kb=kb)
         with open_release(path).query() as query:
             named = query.variants(["21:26000772:A:C", "21:26027634:G:C"])
             assert set(named) == {0, lead_variant}
@@ -108,7 +111,7 @@ def test_cpra_ld_answers_stored_and_computed_clumps_row_for_row(
         with open_release(path).query() as query:
             computed = query.top_hits(
                 analysis_id=analysis_id, clump=True,
-                clump_options=TopHitClumpOptions(ld_stores={"EUR": panel}),
+                clump_options=TopHitClumpOptions(ld_stores={"EUR": panel}, kb=kb),
             )
 
     assert stored.associations.variant_index.tolist() == variants
@@ -121,6 +124,7 @@ def test_cpra_ld_answers_stored_and_computed_clumps_row_for_row(
     np.testing.assert_array_equal(computed.clump_status, stored.clump_status)
     np.testing.assert_array_equal(computed.r, stored.r)
     assert computed.ld_store == stored.ld_store
+    assert {item.kb for item in stored.ld_store if item is not None} == {kb}
     assert stored.source.tolist() == ["stored"] * n_hits
     assert computed.source.tolist() == ["computed"] * n_hits
 

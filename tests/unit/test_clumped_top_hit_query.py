@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,7 @@ from ogquery.clumped_top_hits import ClumpUnavailable, TopHitClumpOptions
 from ogquery.position_sidecar import write_position_sidecar
 from ogquery.release import open_release
 from ogquery.source_alid_sidecar import write_source_alid_sidecar
-from ogquery.top_hits import MalformedClumps
+from ogquery.top_hits import CLUMPS_KB, MalformedClumps
 
 pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalForms")
 
@@ -33,7 +34,9 @@ TESTS = Path(__file__).resolve().parents[1]
 CONTRACT_RELEASES = TESTS / "contract" / "releases"
 LD_STORE = TESTS / "ld" / "data" / "test-panel" / "store"
 THRESHOLD = 5e-8
-WINDOW_KB = 10_000
+#: Every Clumping Window opengwasdb has stored Clumps at: 10,000 kb, then 8,000 since
+#: opengwas/opengwasdb#566.
+WINDOWS_KB = (10_000, 8_000)
 ANALYSIS = "assigned"
 NO_ANCESTRY = "unassigned"
 
@@ -55,6 +58,7 @@ class ClumpedFixture:
     layout: str
     ld_store: Path
     provenance: dict[str, Any]
+    kb: int
 
 
 def _write_axis(path: Path, named_rows: tuple[int, ...]) -> None:
@@ -110,10 +114,19 @@ def _write_tiers(
     rows: tuple[int, ...],
     clump_lead: tuple[int, ...],
     provenance: dict[str, Any],
+    kb: int,
+    unassigned_as: str | None,
 ) -> None:
     """The selected cases hold the named rows as numbered in this component."""
-    # Both Analyses contain the LD pair. Only the first has Assigned Ancestry.
+    # Both Analyses contain the LD pair. Only the first has Assigned Ancestry. The second is
+    # clumped too, as `unassigned_as`, when one is recorded: its MEMBER and LEAD are offsets
+    # 0 and 1 of its slice, in the writer's (Dense-then-Overflow) order.
     second = tuple(i for i, case in enumerate(cases) if case in (1, 2))
+    second_lead = [1 if unassigned_as else -4] * len(second)
+    second_codes = [
+        (MEMBER_CODE if cases[i] == 1 else R_SCALE) if unassigned_as else RESERVED_CODE
+        for i in second
+    ]
     n_assigned = len(cases)
     all_cases = (*cases, *(cases[i] for i in second))
     n_rows = len(all_cases)
@@ -135,10 +148,10 @@ def _write_tiers(
             tier.create_array(name, data=data)
 
     default = tiers["p_5e_08"].create_group("clumps/default")
-    default.create_array("lead", data=np.array((*clump_lead, *([-4] * len(second))), np.int32))
+    default.create_array("lead", data=np.array((*clump_lead, *second_lead), np.int32))
     codes = (RESERVED_CODE, MEMBER_CODE, R_SCALE, RESERVED_CODE, RESERVED_CODE, RESERVED_CODE)
     default.create_array(
-        "r", data=np.array((*(codes[i] for i in cases), *([RESERVED_CODE] * len(second))), np.int16)
+        "r", data=np.array((*(codes[i] for i in cases), *second_codes), np.int16)
     )
     default.attrs["clumps"] = {
         "configuration": "default",
@@ -146,7 +159,7 @@ def _write_tiers(
         "tier_rows": n_rows,
         "score": "abs(z)",
         "ties": "store_variant_index",
-        "kb": WINDOW_KB,
+        "kb": kb,
         "join": "r2_gt_distance_lt",
         "markers": {"absent": -1, "imputed": -2, "ambiguous": -3, "not_clumped": -4},
         "ld_stores": {
@@ -159,9 +172,10 @@ def _write_tiers(
                 "indel_rows_by_sorted_spelling": 0,
             }
         },
-        "not_clumped": {"no_assigned_ancestry": 1, "no_ld_store": {}},
+        "not_clumped": {"no_assigned_ancestry": 0 if unassigned_as else 1, "no_ld_store": {}},
         "opengwasdb": "0.19.0",
         "created_at": "2026-11-30T00:00:00Z",
+        **({} if unassigned_as is None else {"unassigned_as": unassigned_as}),
     }
     manifest_path = path / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -169,9 +183,9 @@ def _write_tiers(
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
-@pytest.fixture(params=["dense", "ragged", "hybrid"])
-def clumped_release(tmp_path: Path, request: pytest.FixtureRequest) -> ClumpedFixture:
-    layout = request.param
+def _clumped_release(
+    tmp_path: Path, layout: str, kb: int, unassigned_as: str | None = None,
+) -> ClumpedFixture:
     path = tmp_path / "release"
     shutil.copytree(CONTRACT_RELEASES / f"{layout}_completed", path)
     provenance = _ld_provenance(LD_STORE)
@@ -185,13 +199,24 @@ def clumped_release(tmp_path: Path, request: pytest.FixtureRequest) -> ClumpedFi
         # The panel owns the first two and shared row 250. The first Overflow
         # row is the lead of a member in Dense, across both the axis and tier slices.
         _write_axis(path, (0, 1, 200, 250, 251, 252))
-        _write_tiers(path / "dense", (0, 1, 3), (0, 1, 200), (-2, 3, -1), provenance)
-        _write_tiers(path, (2, 4, 5), (200, 251, 252), (3, -3, -3), provenance)
+        _write_tiers(
+            path / "dense", (0, 1, 3), (0, 1, 200), (-2, 3, -1), provenance, kb, unassigned_as,
+        )
+        _write_tiers(path, (2, 4, 5), (200, 251, 252), (3, -3, -3), provenance, kb, unassigned_as)
     else:
         rows = (0, 1, 2, 3, 4, 5)
         _write_axis(path, rows)
-        _write_tiers(path, rows, rows, (-2, 2, 2, -1, -3, -3), provenance)
-    return ClumpedFixture(path, layout, LD_STORE, provenance)
+        _write_tiers(path, rows, rows, (-2, 2, 2, -1, -3, -3), provenance, kb, unassigned_as)
+    return ClumpedFixture(path, layout, LD_STORE, provenance, kb)
+
+
+@pytest.fixture(
+    params=[(layout, kb) for layout in ("dense", "ragged", "hybrid") for kb in WINDOWS_KB],
+    ids=lambda param: f"{param[0]}-{param[1]}kb",
+)
+def clumped_release(tmp_path: Path, request: pytest.FixtureRequest) -> ClumpedFixture:
+    layout, kb = request.param
+    return _clumped_release(tmp_path, layout, kb)
 
 
 def test_fixture_rows_reach_each_query_adapter(clumped_release: ClumpedFixture) -> None:
@@ -238,7 +263,7 @@ def test_ld_fixture_has_the_signed_pair_and_reports_missing_variant() -> None:
     with ld.open(LD_STORE) as panel:
         assert panel.has([IMPUTED, MEMBER, LEAD]).tolist() == [True, True, True]
         clumps = panel.clump(
-            [MEMBER, LEAD, ABSENT], [8., 11., 7.], r2=panel.t_far, kb=WINDOW_KB
+            [MEMBER, LEAD, ABSENT], [8., 11., 7.], r2=panel.t_far, kb=CLUMPS_KB
         )
     assert clumps.alid.tolist() == [MEMBER, LEAD]
     assert clumps.lead.tolist() == [LEAD, LEAD]
@@ -276,7 +301,40 @@ def test_query_reads_and_computes_the_same_clumps_across_layouts(
     np.testing.assert_array_equal(computed.clump_status, stored.clump_status)
     np.testing.assert_array_equal(stored.r, [np.nan, -408 / 511, 1, np.nan, np.nan, np.nan])
     np.testing.assert_array_equal(computed.r, stored.r)
-    assert computed.ld_store == stored.ld_store
+    # Read at the window the release records; another tier has none to follow, and names its own.
+    assert {item.kb for item in stored.ld_store if item is not None} == {clumped_release.kb}
+    assert computed.ld_store == tuple(
+        None if item is None else replace(item, kb=CLUMPS_KB) for item in stored.ld_store
+    )
+
+
+def test_an_on_the_fly_clump_of_the_stored_tier_uses_the_stored_window(
+    clumped_release: ClumpedFixture,
+) -> None:
+    with open_release(clumped_release.path).query() as query, ld.open(LD_STORE) as panel:
+        stored = query.top_hits(analysis_id=ANALYSIS, clump=True)
+        # Another r2 than the stored one, which the pair's r² (0.64) still clears.
+        computed = query.top_hits(
+            analysis_id=ANALYSIS, clump=True,
+            clump_options=TopHitClumpOptions(ld_store=panel, r2=0.5),
+        )
+    assert computed.source.tolist() == ["computed"] * 6
+    assert {item.kb for item in computed.ld_store if item is not None} == {clumped_release.kb}
+    np.testing.assert_array_equal(computed.lead_variant_index, stored.lead_variant_index)
+    np.testing.assert_array_equal(computed.clump_status, stored.clump_status)
+
+
+@pytest.mark.parametrize("kb", [9_000, 10_000.5, None, "8000", [8_000]])
+def test_a_stored_window_opengwasdb_never_wrote_is_refused_naming_it(
+    tmp_path: Path, kb: object,
+) -> None:
+    fixture = _clumped_release(tmp_path, "dense", 8_000)
+    data = zarr.open_group(fixture.path / "data.zarr", mode="r+")
+    group = data["top_hits/p_5e_08/clumps/default"]
+    group.attrs["clumps"] = {**group.attrs["clumps"], "kb": kb}
+    with open_release(fixture.path).query() as query:
+        with pytest.raises(MalformedClumps, match=re.escape(f"window kb {kb!r} ")):
+            query.top_hits(analysis_id=ANALYSIS, clump=True)
 
 
 def remove_stored_clumps(path: Path, *, hybrid: bool) -> None:
@@ -301,12 +359,20 @@ def test_same_tier_recomputes_the_stored_clumps_without_the_component(
     with open_release(path).query() as query, ld.open(LD_STORE) as panel:
         computed = query.top_hits(
             analysis_id=ANALYSIS, clump=True, observed_only=True,
+            clump_options=TopHitClumpOptions(ld_store=panel, kb=clumped_release.kb),
+        )
+        default = query.top_hits(
+            analysis_id=ANALYSIS, clump=True, observed_only=True,
             clump_options=TopHitClumpOptions(ld_store=panel),
         )
     assert "imputed" not in computed.clump_status
     assert computed.source.tolist() == ["computed"] * 5
     np.testing.assert_array_equal(computed.lead_variant_index, stored.lead_variant_index)
+    np.testing.assert_array_equal(computed.clump_status, stored.clump_status)
     np.testing.assert_array_equal(computed.r, stored.r)
+    assert computed.ld_store == stored.ld_store
+    # With no stored window to follow, the default is opengwasdb's current one, and named.
+    assert {item.kb for item in default.ld_store if item is not None} == {CLUMPS_KB}
 
 
 @pytest.mark.parametrize(("r2", "kb", "reason"), [
@@ -343,11 +409,38 @@ def test_unassigned_analysis_refusal_and_explicit_ld_override(
     clumped_release: ClumpedFixture,
 ) -> None:
     with open_release(clumped_release.path).query() as query, ld.open(LD_STORE) as panel:
-        with pytest.raises(ClumpUnavailable, match="unassigned.*no Assigned Ancestry"):
+        with pytest.raises(
+            ClumpUnavailable,
+            match="unassigned.*no Assigned Ancestry, no unassigned_as recorded.*no LD Store named",
+        ):
             query.top_hits(analysis_id=NO_ANCESTRY, clump=True)
         answer = query.top_hits(clump=True, clump_options=TopHitClumpOptions(ld_store=panel))
     assert answer.associations.analysis_index.tolist() == [0] * 6 + [1] * 2
     assert answer.source.tolist() == ["stored"] * 6 + ["computed"] * 2
+
+
+@pytest.mark.parametrize("layout", ["dense", "ragged", "hybrid"])
+@pytest.mark.parametrize("kb", WINDOWS_KB)
+def test_an_unassigned_analysis_is_clumped_as_the_recorded_unassigned_as(
+    tmp_path: Path, layout: str, kb: int,
+) -> None:
+    fixture = _clumped_release(tmp_path, layout, kb, unassigned_as="EUR")
+    with open_release(fixture.path).query() as query, ld.open(LD_STORE) as panel:
+        stored = query.top_hits(analysis_id=NO_ANCESTRY, clump=True)
+        # Recomputed from the ancestry mapping alone: EUR is the ancestry it is clumped as.
+        computed = query.top_hits(
+            analysis_id=NO_ANCESTRY, clump=True,
+            clump_options=TopHitClumpOptions(ld_stores={"EUR": panel}, r2=0.5),
+        )
+        named = query.variants([MEMBER, LEAD])
+    lead = next(index for index, row in named.items() if row["alid"] == LEAD)
+    for answer in (stored, computed):
+        assert answer.clump_status.tolist() == ["member", "lead"]
+        assert answer.lead_variant_index.tolist() == [lead, lead]
+        np.testing.assert_array_equal(answer.r, [-408 / 511, 1])
+    assert stored.source.tolist() == ["stored"] * 2
+    assert computed.source.tolist() == ["computed"] * 2
+    assert {item.kb for item in stored.ld_store if item is not None} == {kb}
 
 
 def test_refuses_a_declared_component_without_its_tier(clumped_release: ClumpedFixture) -> None:

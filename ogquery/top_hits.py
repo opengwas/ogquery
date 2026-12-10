@@ -160,6 +160,14 @@ class TierRows(NamedTuple):
 #: holding the one stored Clumping Configuration, `default/`, with `lead` and `r` parallel
 #: to the tier and the provenance in its `clumps` attribute.
 CLUMPS_THRESHOLD = 5e-8
+#: The Clumping Window, kb, opengwasdb writes the stored Clumps at: 8,000 since
+#: opengwas/opengwasdb#566, and the default of an on-the-fly clump with no stored window
+#: to follow. `CLUMPS_WRITTEN_KB` is every window opengwasdb has written (its `WRITTEN_KB`,
+#: 10,000 before #566): a release is read at the window its `clumps` attribute records.
+CLUMPS_KB = 8_000
+CLUMPS_WRITTEN_KB = (10_000, CLUMPS_KB)
+#: The `clumps` attribute's optional key: the ancestry an Unassigned Analysis was clumped as.
+CLUMPS_UNASSIGNED_AS = "unassigned_as"
 CLUMPS_GROUP = "clumps"
 CLUMPS_CONFIGURATION = "default"
 CLUMPS_ATTRIBUTE = "clumps"
