@@ -61,6 +61,11 @@ class Reader(Protocol):
 
     def chromosome_range(self, chrom: str) -> tuple[int, int]: ...
 
+    @property
+    def chromosomes(self) -> tuple[str, ...]:
+        """The chromosomes the store holds: its variant table's labels, in its recorded order."""
+        ...
+
     def alids_of(self, rows: npt.NDArray[np.int64]) -> npt.NDArray[np.str_]: ...
 
     def loci_of(

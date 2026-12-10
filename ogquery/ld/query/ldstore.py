@@ -96,6 +96,20 @@ class LDStore:
         return self._reader.t_far_of(normalise_chromosome(chrom))
 
     @property
+    def t_partner(self) -> float:
+        """The Partner Threshold this store recorded (ld-store §7; partner-rows §3): the smallest
+        r² a request within `near_bp` may ask for, as `t_far` is beyond it. A store that holds no
+        Partner Rows, as every 0.1.0 LD Store, records none, and is refused here with the
+        `InputError` `clump` and `proxies` refuse it with, naming the missing component."""
+        return self._reader.require_partner_rows()
+
+    @property
+    def chromosomes(self) -> tuple[str, ...]:
+        """The chromosomes the store holds, as its variant table records them and in its order:
+        each one `t_far_of` answers for."""
+        return self._reader.chromosomes
+
+    @property
     def near_bp(self) -> int:
         """The distance up to which the store holds every pair (ld-store §7)."""
         return self._reader.provenance["near_bp"]

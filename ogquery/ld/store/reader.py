@@ -370,6 +370,11 @@ class StoreReader(ComponentWorkers):
             self._chromosome(chrom)
         return self._variant_table.rows_in(chrom, start, stop)
 
+    @property
+    def chromosomes(self) -> tuple[str, ...]:
+        """The chromosomes the store holds: `VariantTable.names`, in the order it records them."""
+        return tuple(self._variant_table.names)
+
     def chromosome_range(self, chrom: str) -> tuple[int, int]:
         """The Variant Set rows chromosome `chrom` occupies, `[start, stop)` (ld-store §2), which is
         what turns a Partner Rows row's local partner into a Variant Set row (partner-rows §7)."""
