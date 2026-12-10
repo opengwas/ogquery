@@ -452,9 +452,11 @@ class TopHitClumper:
             _require_haploid_store(chrom, request, requests[""])
             requests[chrom] = request
         # A Genotype Store reading Y or MT from its own mask is also their store (opengwasdb
-        # ADR 0113, decision 7), as the stored Clumps record it; a store named for them wins.
+        # ADR 0113, decision 7), as the stored Clumps record it; a store named for them wins,
+        # and the primary's mask of a chromosome it does not serve is never judged.
         for chrom, samples in held_haploid.items():
             if chrom not in requests:
+                _require_males_only_y(primary, samples)
                 requests[chrom] = self._request(primary, kb, samples)
         if stored is not None and stored.configurations == {
             chrom: request.configuration for chrom, request in requests.items()
@@ -567,19 +569,22 @@ def _held_haploid(store: LDStore) -> dict[str, ChromosomeSamples]:
     """The Y and MT a Genotype Store of 0.3.0 or later reads each from its own sample mask, by
     chromosome: given as an ancestry's LD Store, it is also that ancestry's Y and MT Store
     (opengwasdb ADR 0113, decision 7; its `held_haploid`). None for an LD Store or an earlier
-    Genotype Store, whose every chromosome shares one sample axis. A Y mask recording a female,
-    or unknown sexes, is refused, as opengwasdb refuses it."""
+    Genotype Store, whose every chromosome shares one sample axis. Where it serves Y, its Y
+    mask must be males only (`_require_males_only_y`)."""
     if store.kind != "genotype_store":
         return {}
     masked = chromosome_samples(dict(store.provenance)) or {}
-    held = {chrom: masked[chrom] for chrom in _HAPLOID_STORES if chrom in masked}
-    y = held.get("Y")
-    if y is not None and y.females != 0:
+    return {chrom: masked[chrom] for chrom in _HAPLOID_STORES if chrom in masked}
+
+
+def _require_males_only_y(store: LDStore, held: ChromosomeSamples) -> None:
+    """A Y mask recording a female, or unknown sexes, cannot serve Y, as opengwasdb refuses it
+    (its `held_haploid`); any other chromosome's mask passes."""
+    if held.chromosome == "Y" and held.females != 0:
         raise InputError(
             f"Genotype Store {store.release_id!r} reads Y from a mask recording females "
-            f"{y.females!r}; Y is read from males only (opengwasdb ADR 0109, ADR 0113)"
+            f"{held.females!r}; Y is read from males only (opengwasdb ADR 0109, ADR 0113)"
         )
-    return held
 
 
 def _require_primary_store(store: LDStore, held: Mapping[str, ChromosomeSamples]) -> None:
