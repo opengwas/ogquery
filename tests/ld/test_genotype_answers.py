@@ -24,10 +24,14 @@ import ogquery.ld
 pytestmark = pytest.mark.genotype
 
 EXPECTED_ARRAYS, EXPECTED_VALUES = genotype_answers.load()
+EMPTY_SINCE_964AC1B2 = {"above_p2", "unled"}
 
 
 def _equal(name: str, found: tuple[dict[str, Any], dict[str, Any]]) -> None:
     arrays, values = found
+    # `Clumps.above_p2` and `unled` (opengwas/ogquery#41) did not exist at `964ac1b2`; empty, as
+    # they are without p-values, they add nothing to its answer.
+    values = {k: v for k, v in values.items() if k not in EMPTY_SINCE_964AC1B2 or v != []}
     assert values == EXPECTED_VALUES[name]
     expected = {
         key.removeprefix(name + "/"): array
