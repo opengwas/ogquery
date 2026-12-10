@@ -351,3 +351,14 @@ checked against `main` and the Artifact Root's catalogue. Each overrides the dec
   10 Dec 2026).** Dense and Hybrid refuse, naming the tiers. A Ragged Store answers any threshold
   exactly, as the library does. It stores no Clumps, so only `--unclumped` answers there, and the
   clumped default is refused (decision 22).
+- **The clumped default keeps the hits no stored Clump holds (decision 22).** It drops only the
+  members of a clump. A Clump Lead and a hit with no clump (absent from the LD Store, imputed, or
+  ambiguous) are rows, the latter with NA in `lead_cpra`, `r_with_lead`, `n_in_clump` and
+  `ld_store`, so a strong hit with no LD is never hidden. An Analysis with no stored Clumps is
+  refused by name when it was named; when none was named it is skipped, one stderr line naming
+  it.
+- **`--window` (decisions 24 and 25).** `clump` and `proxies` take their distance as `--window
+  500kb` or `--window 8mb`, in `kb` or `mb`; a bare number is a usage error (exit 2). It replaces
+  #46's `--kb` (the owner, 10 Dec 2026).
+- **`clump`'s status adds `unled` (decision 24).** A hit with p1 < p ≤ p2 that no lead reaches
+  (only when p1 ≠ p2).
