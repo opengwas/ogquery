@@ -1,12 +1,15 @@
 """The test catalogue (`catalog.sql`, in the Artifact Root's schema) placed under a root, with or
 without the registry's tables and columns (ADR 0005, decision 10; opengwas/ogquery#52).
 
-`build` writes `ROOT/catalog/current/catalog.sqlite` from `catalog.sql`, copies each OGS ID's
-contract-bundle release to `ROOT/<OGS-ID>/store.opengwasdb`, and points OGL-90001 at the LD Test
-Store. Without the registry it drops `selection`, `ld_resources`, the registry-only columns of
-`stores`, `analyses.license` and `catalog_meta`'s `registry_commit`: what ogquery's own builder
-(opengwas/ogquery#55) writes. Tests use the standard library's `sqlite3` to build it; the package
-reads it only through `ogquery.catalog`.
+`build` writes `ROOT/catalog/current/catalog.sqlite`, `catalog.sql`'s rows in the builder's
+schema (`fill`), copies each OGS ID's contract-bundle release to `ROOT/<OGS-ID>/store.opengwasdb`,
+and points OGL-90001 at the LD Test Store. Without the registry it drops `selection`,
+`ld_resources`, the registry-only columns of `stores`, `analyses.license` and `catalog_meta`'s
+`registry_commit`: a catalogue with the registry's tables absent, which the reader still reads
+(decision 10). What ogquery's own builder
+writes without the registry, the same DDL with NULLs, is `test_catalog_build.py`'s
+(opengwas/ogquery#55). Tests use the standard library's `sqlite3` to build it; the package reads
+it only through `ogquery.catalog`.
 """
 
 from __future__ import annotations
@@ -14,6 +17,8 @@ from __future__ import annotations
 import shutil
 import sqlite3
 from pathlib import Path
+
+from ogquery.catalog import build as builder
 
 HERE = Path(__file__).resolve().parent
 SQL = HERE / "catalog.sql"
@@ -32,13 +37,22 @@ REGISTRY_STORE_COLUMNS = (
 )  # fmt: skip
 
 
+def fill(db: sqlite3.Connection) -> None:
+    """`catalog.sql`'s rows in the builder's schema: its tables, the rows, then its search index
+    and indexes (`ogquery.catalog.build`), as the builder writes them."""
+    builder.create_tables(db)
+    db.executescript(SQL.read_text(encoding="utf-8"))
+    builder.index(db)
+    db.commit()
+
+
 def build(root: Path, *, registry: bool) -> Path:
     """Place the test catalogue and its GWAS Stores under `root`, and return `root`."""
     path = root / "catalog" / "current" / "catalog.sqlite"
     path.parent.mkdir(parents=True)
     db = sqlite3.connect(path)
     try:
-        db.executescript(SQL.read_text(encoding="utf-8"))
+        fill(db)
         db.execute(
             "UPDATE ld_resources SET location = ? WHERE ld_id = 'OGL-90001'", (str(LD_TEST_STORE),)
         )

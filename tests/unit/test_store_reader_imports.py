@@ -15,8 +15,8 @@ dependency. Four checks hold that:
 - the declared one requires `pyproject.toml`'s runtime dependencies to be exactly
   numpy, zarr and numcodecs, and the `genotype` extra exactly what that package
   imports, so the static check and what pip installs agree;
-- the run-time one imports every module but the genotype package's and the catalogue
-  reader in a fresh interpreter, queries a GWAS release, and runs `ogquery info` on one
+- the run-time one imports every module but the genotype package's and the catalogue's
+  reader and builder in a fresh interpreter, queries a GWAS release, and runs `ogquery info` on one
   named by its path, and requires that pysam, sqlite3, scipy, pandas, pgenlib and
   threadpoolctl were never loaded, which the static check cannot see through a
   dependency's own imports;
@@ -52,8 +52,9 @@ GENOTYPE_EXTRA = frozenset({"pgenlib", "threadpoolctl"})
 GENOTYPE_PACKAGE = f"{PACKAGE}/ld/genotypes/"
 #: The one package that may import `sqlite3`: the catalogue's reader (ADR 0005, decision 32).
 CATALOG_PACKAGE = f"{PACKAGE}/catalog/"
-#: The catalogue's module that imports it, which the run-time check leaves out.
-CATALOG_READER = f"{CATALOG_PACKAGE}reader.py"
+#: The catalogue's modules that import it, its reader and its builder (opengwas/ogquery#55), which
+#: the run-time check leaves out.
+CATALOG_SQLITE = {f"{CATALOG_PACKAGE}reader.py", f"{CATALOG_PACKAGE}build.py"}
 HEAVY = ("pandas", "scipy", "pysam", "sqlite3", "pgenlib", "threadpoolctl")
 
 
@@ -151,15 +152,15 @@ def test_the_check_allows_sqlite3_only_in_the_catalog_package():
     assert foreign_imports(f"{PACKAGE}/catalog.py", source) == ["sqlite3"], "a module beside it"
 
 
-def test_only_the_catalogue_reader_imports_sqlite3():
+def test_only_the_catalogue_reader_and_builder_import_sqlite3():
     """The package `ogquery.catalog` itself imports none, so the command line names its refusal
-    without loading it; the run-time check below leaves out the reader alone."""
+    without loading it; the run-time check below leaves out the reader and the builder alone."""
     importers = {
         path
         for path, source in package_sources().items()
         if any(name.split(".")[0] == "sqlite3" for name in imports_in_source(path, source))
     }
-    assert importers == {CATALOG_READER}
+    assert importers == CATALOG_SQLITE
 
 
 def test_ogquery_imports_only_numpy_zarr_numcodecs_stdlib_and_itself():
@@ -216,7 +217,7 @@ def test_importing_ogquery_loads_no_heavy_dependency():
     modules = sorted(
         path[: -len(".py")].replace("/", ".").removesuffix(".__init__")
         for path in package_sources()
-        if not path.startswith(GENOTYPE_PACKAGE) and path != CATALOG_READER
+        if not path.startswith(GENOTYPE_PACKAGE) and path not in CATALOG_SQLITE
     )
     assert {
         "ogquery.facade",
@@ -254,6 +255,13 @@ def test_the_command_line_on_a_store_named_by_its_path_loads_no_sqlite3():
         "with contextlib.redirect_stdout(io.StringIO()):\n"
         f"    assert main(['info', '-s', {str(release)!r}]) == 0\n"
     )
+    assert _loaded_after(statements) == []
+
+
+def test_the_catalogue_builder_s_public_name_loads_no_sqlite3():
+    """`ogquery.catalog.build_catalog` and the `catalog` verb load `sqlite3` only when a
+    catalogue is built or read (opengwas/ogquery#55)."""
+    statements = "from ogquery.catalog import build_catalog\nimport ogquery.cli.catalog"
     assert _loaded_after(statements) == []
 
 
