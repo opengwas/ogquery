@@ -27,15 +27,15 @@ ogquery, not opengwaspy, and the command line is a thin layer over ogquery's own
 - **Commands are grouped by Store kind**: `ogquery ld …` for LD Stores and Genotype Stores. The
   first is `ogquery ld info STORE [--json]`.
 - **A refused request exits 2** with the library's message on stderr: a Refusal, an
-  `InputError` (an unopenable store among them), and a missing `http` or `genotype` extra, whose
-  message names it. 2 is what opengwasdb's command line and argparse's own usage errors exit with.
-  Any other exception propagates: it is a fault, not an answer.
+  `InputError` (an unopenable store among them), a missing `http` or `genotype` extra, whose
+  message names it, and an `OSError` raised while opening the store (a path the system cannot
+  open, an unreachable URL). 2 is what opengwasdb's command line and argparse's own usage errors
+  exit with. Any other exception propagates: it is a fault, not an answer.
 
 ## Consequences
 
 - A command and its library call cannot disagree on a limit: `ogquery ld info` prints
   `LDStore.t_partner`, `t_far`, `t_far_of`, `near_bp`, `far_bp`, `chromosomes`,
   `cpra_normal_form` and `provenance`, so `t_partner` and `chromosomes` became public properties.
-- opengwaspy can re-export or wrap the command; it need not own one.
-- Options, configuration files and output formats beyond plain text and `--json` are each a
-  decision of their own, taken with the command that needs one.
+- A store with no Partner Rows, as every 0.1.0 LD Store, still has its other limits shown:
+  `ld info` shows its `t_partner` absent, with the reason, rather than exit on its refusal.

@@ -114,8 +114,8 @@ ogquery ld info tests/ld/data/test-panel/store          # or --json
 It prints `t_partner` (the smallest r² within `near_bp`), `t_far` (beyond it,
 and `t_far_of` each chromosome whose own differs), `near_bp`, `far_bp`, the
 chromosomes held, the CPRA normal form and the provenance; `LDStore` has each
-as a property. A store it cannot open, or one it refuses, exits 2 with the
-reason on stderr ([ADR 0004](./docs/adr/0004-the-command-line-is-ogquery-s-and-uses-argparse.md)).
+as a property. A store with no Partner Rows shows `t_partner: none` and the
+rest. A store it cannot open, or one it refuses, exits 2 with the reason on stderr ([ADR 0004](./docs/adr/0004-the-command-line-is-ogquery-s-and-uses-argparse.md)).
 
 ## Develop
 

@@ -6,7 +6,8 @@ derives a limit. `ld_info` builds the answer; the plain text and `--json` output
 
 It uses `argparse`, so a Clean Install still needs only numpy, zarr and numcodecs. A store that
 cannot be opened, a Refusal or an `InputError` exits 2, as opengwasdb's command line does, with the
-library's message on stderr; so does a missing `http` or `genotype` extra, whose message names it.
+library's message on stderr; so does a missing `http` or `genotype` extra, whose message names it,
+and an `OSError` while opening the store (a path the system cannot open, an unreachable URL).
 """
 
 from __future__ import annotations
@@ -25,20 +26,30 @@ from ogquery.opening import GenotypeExtraMissing, HttpExtraMissing
 #: The exit status of a request the library refuses, as opengwasdb's command line and argparse's
 #: own usage errors use it.
 REFUSED = 2
+#: Why a store has no `t_partner`: it holds no Partner Rows (every 0.1.0 LD Store).
+NO_PARTNER_ROWS = "the store has no Partner Rows"
 
 
 def ld_info(store: ogquery.ld.LDStore) -> dict[str, object]:
     """What `ogquery ld info` prints of `store`: its limits, its chromosomes, its CPRA normal form
     and its provenance. `t_far_of` holds only the chromosomes whose t_far differs from the
-    store's (a masked Genotype Store's, opengwasdb#538). A store with no Partner Rows has no
-    `t_partner`, and is refused by `LDStore.t_partner`."""
+    store's (a masked Genotype Store's, opengwasdb#538).
+
+    A store with no Partner Rows, as every 0.1.0 LD Store, has no `t_partner`: `LDStore.t_partner`
+    refuses it, and its `t_partner` is None with `t_partner_absent` saying why, so its other
+    limits are still shown. Every other refusal propagates."""
+    try:
+        t_partner: float | None = store.t_partner
+        t_partner_absent = None
+    except InputError:  # `require_partner_rows`'s refusal: the one `t_partner` raises
+        t_partner, t_partner_absent = None, NO_PARTNER_ROWS
     t_far = store.t_far
-    own = {chrom: store.t_far_of(chrom) for chrom in store.chromosomes}
+    by_chromosome = {chrom: store.t_far_of(chrom) for chrom in store.chromosomes}
     return {
-        "store": store.release_id,
-        "t_partner": store.t_partner,
+        "t_partner": t_partner,
+        "t_partner_absent": t_partner_absent,
         "t_far": t_far,
-        "t_far_of": {chrom: value for chrom, value in own.items() if value != t_far},
+        "t_far_of": {chrom: own for chrom, own in by_chromosome.items() if own != t_far},
         "near_bp": store.near_bp,
         "far_bp": store.far_bp,
         "chromosomes": list(store.chromosomes),
@@ -59,12 +70,16 @@ def _null_nan(value: object) -> object:
 
 
 def _text(info: dict[str, object]) -> str:
-    """`info` as `key: value` lines: a `t_far_of <chrom>` line for each chromosome whose t_far
-    differs, the chromosomes space-separated, the CPRA normal form as JSON, and the provenance as
-    indented JSON after its own line."""
+    """`info` as `key: value` lines: an absent `t_partner` as `none (<why>)`, a `t_far_of <chrom>`
+    line for each chromosome whose t_far differs, the chromosomes space-separated, the CPRA normal
+    form as JSON, and the provenance as indented JSON after its own line."""
     lines = []
     for key, value in info.items():
-        if key == "t_far_of":
+        if key == "t_partner_absent":
+            continue
+        if key == "t_partner" and value is None:
+            lines.append(f"t_partner: none ({info['t_partner_absent']})")
+        elif key == "t_far_of":
             assert isinstance(value, dict)
             lines += [f"t_far_of {chrom}: {own!r}" for chrom, own in value.items()]
         elif key == "chromosomes":
@@ -80,7 +95,11 @@ def _text(info: dict[str, object]) -> str:
 
 
 def _ld_info(arguments: argparse.Namespace) -> int:
-    with ogquery.ld.open(arguments.store) as store:
+    try:
+        opened = ogquery.ld.open(arguments.store)
+    except OSError as error:  # the file system's, or an http(s) connection's (aiohttp's)
+        return _refused(f"cannot open {arguments.store}: {error}")
+    with opened as store:
         info = ld_info(store)
     if arguments.json:
         print(json.dumps(_null_nan(info), indent=2, allow_nan=False))
@@ -106,12 +125,16 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _refused(message: str) -> int:
+    print(f"ogquery: {message}", file=sys.stderr)
+    return REFUSED
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run `ogquery` with `argv` (the process's arguments if None), and return its exit status."""
     arguments = _parser().parse_args(argv)
     try:
         status: int = arguments.run(arguments)
     except (Refusal, InputError, GenotypeExtraMissing, HttpExtraMissing) as error:
-        print(f"ogquery: {error}", file=sys.stderr)
-        return REFUSED
+        return _refused(str(error))
     return status
