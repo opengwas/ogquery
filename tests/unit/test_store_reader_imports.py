@@ -192,7 +192,9 @@ def test_importing_ogquery_loads_no_heavy_dependency():
         for path in package_sources()
         if not path.startswith(GENOTYPE_PACKAGE)
     )
-    assert {"ogquery.facade", "ogquery.digests", "ogquery.release", "ogquery.ld"} <= set(modules)
+    assert {
+        "ogquery.facade", "ogquery.digests", "ogquery.release", "ogquery.ld", "ogquery.cli"
+    } <= set(modules)
     statements = f"for name in {modules!r}:\n    importlib.import_module(name)\n"
     statements += "import ogquery\nogquery.__version__\n"
     assert _loaded_after(statements) == []

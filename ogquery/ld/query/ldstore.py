@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -42,8 +42,16 @@ from ogquery.opening import is_http, require_genotype
 class LDStore:
     """An opened LD Store. Get one from `ogquery.ld.open`."""
 
-    def __init__(self, reader: Reader) -> None:
+    def __init__(
+        self, reader: Reader, *, kind: Literal["ld_store", "genotype_store"] | None = None,
+    ) -> None:
         self._reader = reader
+        self._kind = kind
+
+    @property
+    def kind(self) -> Literal["ld_store", "genotype_store"] | None:
+        """The root attribute that identified an opened store, None for an unlabelled reader."""
+        return self._kind
 
     @property
     def provenance(self) -> Provenance:
@@ -96,6 +104,21 @@ class LDStore:
         return self._reader.t_far_of(normalise_chromosome(chrom))
 
     @property
+    def t_partner(self) -> float:
+        """The Partner Threshold this store recorded (ld-store §7; partner-rows §3): the smallest
+        r² a request within `near_bp` may ask for, as `t_far` is beyond it. A store that holds no
+        Partner Rows, as every 0.1.0 LD Store, records none, and is refused here with the
+        `InputError` `clump` and `proxies` refuse it with, naming the missing component: a
+        `PartnerRowsMissing` (`ogquery.ld.store.reader`)."""
+        return self._reader.require_partner_rows()
+
+    @property
+    def chromosomes(self) -> tuple[str, ...]:
+        """The chromosomes the store holds, as its variant table records them and in its order:
+        each one `t_far_of` answers for."""
+        return self._reader.chromosomes
+
+    @property
     def near_bp(self) -> int:
         """The distance up to which the store holds every pair (ld-store §7)."""
         return self._reader.provenance["near_bp"]
@@ -142,13 +165,20 @@ class LDStore:
         *,
         r2: float,
         kb: float,
+        p: npt.ArrayLike | None = None,
+        p1: float | None = None,
+        p2: float | None = None,
         release: FormHolder | None = None,
     ) -> Clumps:
         """Clump `alids` by `score`: join at r̂² > r2, within kb × 1,000 bp, as plink2 does.
-        Given the `release` the keys come from, the join guard runs first (`_joined`)."""
+        Given `p` (one p-value per ALID) with `p1` and `p2`, as plink2's `--clump-p1` and
+        `--clump-p2`: only a hit with p < p1 may lead, one with p < p2 may join, and one with
+        p >= p2 is named in `Clumps.above_p2`; the three are given together or not at all.
+        Given the `release` the keys come from, the join guard runs first (`_joined`): an opened
+        `StoreRelease` will do, or a `ReleaseForm(release_id, cpra_normal_form)` without one."""
         self._joined(release)
         with self._reader.request():
-            return clumping.clump(self._reader, alids, score, r2=r2, kb=kb)
+            return clumping.clump(self._reader, alids, score, r2=r2, kb=kb, p=p, p1=p1, p2=p2)
 
     def variants_in(self, chrom: str, start: int, stop: int) -> VariantRows:
         """The Variant Set's variants on `chrom` with start ≤ position ≤ stop, in genomic order.
@@ -175,7 +205,9 @@ class LDStore:
         True exactly where `matrix`, `proxies` and `clump` find the ALID present, and False where
         they report it absent, a malformed ALID included. An indel spelt reference first is
         refused (`ogquery.alid.ReferenceFirstIndel`), as those queries refuse it, rather than
-        answered False: the store would hold that variant under its sorted ALID.
+        answered False: the store would hold that variant under its sorted ALID. So is an SNV
+        spelt with its alleles reversed (`ogquery.alid.ReversedSnv`), and in a CPRA store a CPRA
+        whose REF and ALT swapped the store holds.
         """
         with self._reader.request():
             found: npt.NDArray[np.bool_] = self._reader.rows_of(alids) >= 0
@@ -225,4 +257,4 @@ def open(location: str | os.PathLike[str], *, cache_bytes: int | None = None) ->
         )
     else:
         reader = StoreReader.from_opened(opened_ld(kinded.root, kinded.location, kinded.cache))
-    return LDStore(reader)
+    return LDStore(reader, kind=kinded.kind)

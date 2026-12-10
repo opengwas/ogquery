@@ -78,6 +78,10 @@ dev = [
   "mypy>=1.10",
 ]
 
+# The command line (ADR 0004): argparse only, so it needs nothing the package does not.
+[project.scripts]
+ogquery = "ogquery.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/opengwas/ogquery"
 Repository = "https://github.com/opengwas/ogquery"

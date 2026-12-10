@@ -76,7 +76,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from functools import wraps
 from pathlib import Path
-from typing import Any, NoReturn, Self, cast
+from typing import Any, Literal, NoReturn, Self, cast, overload
 
 import numpy as np
 
@@ -88,6 +88,12 @@ from ogquery.associations import (
     CsrReader,
     DenseGridReader,
     SubsetReader,
+)
+from ogquery.clumped_top_hits import (
+    ClumpedTopHits,
+    TopHitClumper,
+    TopHitClumpOptions,
+    concatenate,
 )
 from ogquery.cpra_query import RsidAliasWarning, VariantMissWarning
 from ogquery.csr import RaggedCSRReader
@@ -104,7 +110,7 @@ from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
 from ogquery.release import StoreRelease
 from ogquery.resolve import resolve_rows
 from ogquery.rho import DenseRhoReader, OverflowOnlyAnalysisError
-from ogquery.top_hits import TierRows, TopHitTier, TopHitTiers
+from ogquery.top_hits import TierRows, TopHitTier, TopHitTiers, selects_clumps_tier
 from ogquery.variant_axis import IdentifierResolution
 
 log = logging.getLogger(__name__)
@@ -409,6 +415,8 @@ class _StoreQueryBase:
 
     _analyses: AnalysesIndex
     _variant_axis: AnyVariantAxis
+    _top_hits: TopHitTiers
+    store: StoreRelease
 
     @property
     def _scored(self) -> bool:
@@ -527,11 +535,133 @@ class _StoreQueryBase:
         """`_analysis_index`, or None for no Analysis (every Analysis's top hits)."""
         return None if analysis_id is None else self._analysis_index(analysis_id)
 
+    @overload
+    def top_hits(
+        self,
+        *,
+        analysis_id: str | None = None,
+        threshold: float = 5e-8,
+        limit: int | None = None,
+        observed_only: bool = False,
+        clump: Literal[False] = False,
+        clump_options: TopHitClumpOptions | None = None,
+    ) -> Associations: ...
+
+    @overload
+    def top_hits(
+        self,
+        *,
+        analysis_id: str | None = None,
+        threshold: float = 5e-8,
+        limit: int | None = None,
+        observed_only: bool = False,
+        clump: Literal[True],
+        clump_options: TopHitClumpOptions | None = None,
+    ) -> ClumpedTopHits: ...
+
+    @overload
+    def top_hits(
+        self,
+        *,
+        analysis_id: str | None = None,
+        threshold: float = 5e-8,
+        limit: int | None = None,
+        observed_only: bool = False,
+        clump: bool,
+        clump_options: TopHitClumpOptions | None = None,
+    ) -> Associations | ClumpedTopHits: ...
+
+    def top_hits(
+        self,
+        *,
+        analysis_id: str | None = None,
+        threshold: float = 5e-8,
+        limit: int | None = None,
+        observed_only: bool = False,
+        clump: bool = False,
+        clump_options: TopHitClumpOptions | None = None,
+    ) -> Associations | ClumpedTopHits:
+        """Genomic-order Top Hits, optionally clumped using the Analysis's LD Store.
+
+        Dense and Hybrid layouts require a stored tier at the requested threshold. Ragged
+        can scan its sequence when the tier is absent. A clumped result applies the limit
+        to complete clumps and individual rows outside any clump.
+        """
+        if not clump:
+            if clump_options is not None:
+                raise ValueError("clump_options requires clump=True")
+            return self._top_hits_associations(
+                analysis_id=analysis_id, threshold=threshold, limit=limit,
+                observed_only=observed_only,
+            )
+        clumped = self._clumped_top_hits(analysis_id, threshold, clump_options)._finish(
+            observed_only=observed_only, limit=limit,
+        )
+        # `effective_n` from the rows the answer returns, once they are chosen (`_stamped`).
+        return replace(clumped, associations=self._with_scores(clumped.associations))
+
+    def _top_hits_associations(
+        self,
+        *,
+        analysis_id: str | None = None,
+        threshold: float,
+        limit: int | None = None,
+        observed_only: bool = False,
+    ) -> Associations:
+        raise NotImplementedError
+
+    def _clump_tiers(self) -> tuple[TopHitTiers, ...]:
+        return (self._top_hits,)
+
+    def _clump_writer_order(self, rows: Associations) -> np.ndarray | None:
+        return None
+
+    def _clumped_top_hits(
+        self, analysis_id: str | None, threshold: float, options: TopHitClumpOptions | None,
+    ) -> ClumpedTopHits:
+        if analysis_id is None:
+            analyses = sorted(self._analyses.items())
+        else:
+            index = self._analysis_index(analysis_id)
+            analysis = self._analyses.by_id(analysis_id)
+            assert analysis is not None
+            analyses = [(index, analysis)]
+        tiers = (
+            [tiers.clumps_tier() for tiers in self._clump_tiers()]
+            if selects_clumps_tier(threshold) else []
+        )
+        # Unscored: `top_hits` scores the rows it returns, after `observed_only` and `limit`.
+        associations = self._top_hits_associations.unscored(  # type: ignore[attr-defined]
+            self, analysis_id=analysis_id, threshold=threshold,
+        )
+        parts = []
+        clumper = TopHitClumper(self.store, self._variant_axis, options)
+        for index, analysis in analyses:
+            rows = associations
+            if analysis_id is None:
+                bounds = np.searchsorted(associations.analysis_index, [index, index + 1])
+                rows = associations.take(slice(*bounds))
+            clumps = [
+                tier.clumps(index, expect_space=self.analysis_space) if tier is not None else None
+                for tier in tiers
+            ]
+            parts.append(clumper.clump_analysis(
+                rows, clumps, analysis, writer_order=self._clump_writer_order(rows),
+            ))
+        return concatenate(parts, associations)
+
     def resolve(
         self, result: Mapping[str, np.ndarray], *, include_variant_info: bool = False
     ) -> Iterator[dict[str, object]]:
         """Resolve a raw (index-keyed) result to human-readable rows (issue #104);
-        see `ogquery.resolve.resolve_rows`."""
+        see `ogquery.resolve.resolve_rows`.
+
+        This is how a Top Hit gets its public identity. `result` is one this query returned
+        (stamped with this release's spaces); any other is refused. Each row carries
+        `chromosome`, `position` and a key whose column name states the convention: `alid`
+        with `effect_allele` and `other_allele` at 0.3.0, `cpra` with `ref` and `alt` at
+        0.4.0. `include_variant_info=True` adds `rsid` and `source_alid` (`source_cpra` at
+        0.4.0). A variant index outside the release's space is refused."""
         return resolve_rows(
             self._analyses, self._variant_axis, result, include_variant_info=include_variant_info
         )
@@ -719,7 +849,7 @@ class StoreQuery(_StoreQueryBase):
         )
 
     @_stamped
-    def top_hits(
+    def _top_hits_associations(
         self,
         *,
         analysis_id: str | None = None,
@@ -933,7 +1063,7 @@ class RaggedStoreQuery(_StoreQueryBase):
         return replace(read, misses=resolved.misses, aliases=resolved.aliases)
 
     @_stamped
-    def top_hits(
+    def _top_hits_associations(
         self,
         *,
         analysis_id: str | None = None,
@@ -1109,6 +1239,13 @@ class HybridStoreQuery(_StoreQueryBase):
         )
         return found.unscored_as_observed() if self._scored else found
 
+    def _clump_tiers(self) -> tuple[TopHitTiers, ...]:
+        return (self._dense._top_hits, self._top_hits)
+
+    def _clump_writer_order(self, rows: Associations) -> np.ndarray:
+        on_panel, _ = self._panel_split(rows.variant_index)
+        return np.concatenate((np.flatnonzero(on_panel), np.flatnonzero(~on_panel)))
+
     # ── public query surface ─────────────────────────────────────────────────
     @_stamped
     def analysis(
@@ -1213,7 +1350,7 @@ class HybridStoreQuery(_StoreQueryBase):
         )
 
     @_stamped
-    def top_hits(
+    def _top_hits_associations(
         self,
         *,
         analysis_id: str | None = None,
@@ -1234,7 +1371,7 @@ class HybridStoreQuery(_StoreQueryBase):
         analysis_index = self._optional_analysis_index(analysis_id)
         # Unscored: the limit below drops rows after the merge, and an Analysis's sample_size is
         # judged only for the rows returned (`_with_scores`, by the stamp on this method).
-        dense = self._dense.top_hits.unscored(  # type: ignore[attr-defined]
+        dense = self._dense._top_hits_associations.unscored(  # type: ignore[attr-defined]
             self._dense,
             analysis_id=analysis_id,
             threshold=threshold,

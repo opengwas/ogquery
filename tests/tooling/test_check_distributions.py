@@ -13,6 +13,7 @@ release check against this checkout's package.
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import shutil
@@ -106,9 +107,10 @@ def _problems(
     sdist: dict[str, bytes] | None = None,
     wheel: dict[str, bytes] | None = None,
     required: str | None = None,
+    expected: object = EXPECTED,
 ) -> list[str]:
     dist = _write(tmp_path / "dist", sdist or _sdist_files(), wheel or _wheel_files())
-    result: list[str] = check_distributions.check(dist, EXPECTED, required)
+    result: list[str] = check_distributions.check(dist, expected, required)
     return result
 
 
@@ -154,6 +156,44 @@ def test_a_stray_wheel_file_is_refused(tmp_path: Path) -> None:
     wheel = {**_wheel_files(), "tests/test_x.py": b""}
     assert _problems(tmp_path, wheel=wheel) == [
         f"ogquery-{VERSION}-py3-none-any.whl: unexpected file tests/test_x.py"
+    ]
+
+
+SCRIPTS = {"ogquery": "ogquery.cli:main"}
+EXPECTED_WITH_SCRIPTS = dataclasses.replace(EXPECTED, console_scripts=SCRIPTS)
+ENTRY_POINTS = f"ogquery-{VERSION}.dist-info/entry_points.txt"
+
+
+def _entry_points(scripts: dict[str, str]) -> bytes:
+    lines = ["[console_scripts]"] + [f"{name} = {target}" for name, target in scripts.items()]
+    return ("\n".join(lines) + "\n").encode()
+
+
+def test_a_wheel_holding_the_declared_command_passes(tmp_path: Path) -> None:
+    wheel = {**_wheel_files(), ENTRY_POINTS: _entry_points(SCRIPTS)}
+    assert _problems(tmp_path, wheel=wheel, expected=EXPECTED_WITH_SCRIPTS) == []
+
+
+def test_a_command_pyproject_does_not_declare_is_refused(tmp_path: Path) -> None:
+    extra = {**SCRIPTS, "ogq": "ogquery.cli:main"}
+    wheel = {**_wheel_files(), ENTRY_POINTS: _entry_points(extra)}
+    assert _problems(tmp_path, wheel=wheel, expected=EXPECTED_WITH_SCRIPTS) == [
+        f"ogquery-{VERSION}-py3-none-any.whl: {ENTRY_POINTS} declares "
+        f"{{'console_scripts': {extra}}}, pyproject.toml's [project.scripts] is {SCRIPTS}"
+    ]
+
+
+def test_a_declared_command_missing_from_the_wheel_is_refused(tmp_path: Path) -> None:
+    assert _problems(tmp_path, expected=EXPECTED_WITH_SCRIPTS) == [
+        f"ogquery-{VERSION}-py3-none-any.whl: no {ENTRY_POINTS}, "
+        f"but pyproject.toml declares [project.scripts] {SCRIPTS}"
+    ]
+
+
+def test_entry_points_with_no_declared_command_are_refused(tmp_path: Path) -> None:
+    wheel = {**_wheel_files(), ENTRY_POINTS: _entry_points(SCRIPTS)}
+    assert _problems(tmp_path, wheel=wheel) == [
+        f"ogquery-{VERSION}-py3-none-any.whl: unexpected file {ENTRY_POINTS}"
     ]
 
 
@@ -208,6 +248,7 @@ def test_the_repository_expects_its_package_licence_and_urls() -> None:
         "LICENSE",
     }
     assert set(expected.project_urls) >= {"Repository", "Issues"}
+    assert expected.console_scripts == {"ogquery": "ogquery.cli:main"}
 
 
 def test_the_smoke_test_refuses_a_package_imported_from_a_checkout() -> None:
