@@ -16,6 +16,7 @@ from ogquery.associations import Associations, Status
 from ogquery.clump_identity import legacy_clump_keys
 from ogquery.guard import ANALYSIS, IndexSpace, require_space
 from ogquery.ld.format import InputError, REncoding, require_ld_joinable
+from ogquery.ld.genotypes.layout import ChromosomeSamples, chromosome_samples
 from ogquery.panel_axis import AnyVariantAxis
 from ogquery.release import StoreRelease
 from ogquery.top_hits import (
@@ -393,7 +394,7 @@ class TopHitClumper:
         self.release = release
         self.axis = axis
         self.options = options if options is not None else TopHitClumpOptions()
-        self._requests: dict[tuple[LDStore, float], _LDRequest] = {}
+        self._requests: dict[tuple[LDStore, float, str | None], _LDRequest] = {}
 
     def clump_analysis(
         self,
@@ -444,11 +445,17 @@ class TopHitClumper:
             raise ClumpUnavailable(f"{where}: no LD Store available for {kind} {ancestry!r}")
 
         requests = {"": self._request(primary, kb)}
-        _require_primary_store(primary)
+        held_haploid = _held_haploid(primary)
+        _require_primary_store(primary, held_haploid)
         for chrom, store in secondary.items():
             request = self._request(store, kb)
             _require_haploid_store(chrom, request, requests[""])
             requests[chrom] = request
+        # A Genotype Store reading Y or MT from its own mask is also their store (opengwasdb
+        # ADR 0113, decision 7), as the stored Clumps record it; a store named for them wins.
+        for chrom, samples in held_haploid.items():
+            if chrom not in requests:
+                requests[chrom] = self._request(primary, kb, samples)
         if stored is not None and stored.configurations == {
             chrom: request.configuration for chrom, request in requests.items()
         }:
@@ -462,9 +469,13 @@ class TopHitClumper:
             for entry in stored.configurations.values()
         )
 
-    def _request(self, store: LDStore, stored_kb: float) -> _LDRequest:
-        """`store`'s request at the options' settings, else its t_far and `stored_kb`."""
-        key = (store, stored_kb)
+    def _request(
+        self, store: LDStore, stored_kb: float, held: ChromosomeSamples | None = None,
+    ) -> _LDRequest:
+        """`store`'s request at the options' settings, else its t_far and `stored_kb`. With
+        `held`, the request for that chromosome of `store` (`_held_haploid`), whose identity is
+        the chromosome's own: its mask's `samples_sha256`, and r2 its t_far."""
+        key = (store, stored_kb, None if held is None else held.chromosome)
         if key not in self._requests:
             require_ld_joinable(self.release, store)
             record = store.provenance
@@ -477,14 +488,16 @@ class TopHitClumper:
                 )
             if store.kind is None:
                 raise InputError("clumping requires an LD Store opened by ogquery.ld.open")
-            r2 = store.t_far if self.options.r2 is None else self.options.r2
+            t_far = store.t_far if held is None else store.t_far_of(held.chromosome)
+            r2 = t_far if self.options.r2 is None else self.options.r2
             kb = stored_kb if self.options.kb is None else self.options.kb
             provenance = json.dumps(
                 record, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
             )
             panel = record["panel"]
+            samples = panel["samples_sha256"] if held is None else held.samples_sha256
             configuration = ClumpConfiguration(
-                panel["id"], store.kind, record["format_version"], panel["samples_sha256"],
+                panel["id"], store.kind, record["format_version"], samples,
                 hashlib.sha256(provenance.encode("utf-8")).hexdigest(), r2, kb,
             )
             self._requests[key] = _LDRequest(
@@ -550,9 +563,29 @@ class TopHitClumper:
         return lead, r
 
 
-def _require_primary_store(store: LDStore) -> None:
+def _held_haploid(store: LDStore) -> dict[str, ChromosomeSamples]:
+    """The Y and MT a Genotype Store of 0.3.0 or later reads each from its own sample mask, by
+    chromosome: given as an ancestry's LD Store, it is also that ancestry's Y and MT Store
+    (opengwasdb ADR 0113, decision 7; its `held_haploid`). None for an LD Store or an earlier
+    Genotype Store, whose every chromosome shares one sample axis. A Y mask recording a female,
+    or unknown sexes, is refused, as opengwasdb refuses it."""
+    if store.kind != "genotype_store":
+        return {}
+    masked = chromosome_samples(dict(store.provenance)) or {}
+    held = {chrom: masked[chrom] for chrom in _HAPLOID_STORES if chrom in masked}
+    y = held.get("Y")
+    if y is not None and y.females != 0:
+        raise InputError(
+            f"Genotype Store {store.release_id!r} reads Y from a mask recording females "
+            f"{y.females!r}; Y is read from males only (opengwasdb ADR 0109, ADR 0113)"
+        )
+    return held
+
+
+def _require_primary_store(store: LDStore, held: Mapping[str, ChromosomeSamples]) -> None:
+    """A primary store may hold Y or MT only from its own mask (`_held_haploid`)."""
     ploidy = store.provenance["variant_filters"].get("ploidy")
-    if ploidy is not None and set(ploidy["chromosomes"]) & _HAPLOID_STORES.keys():
+    if ploidy is not None and set(ploidy["chromosomes"]) & (_HAPLOID_STORES.keys() - held):
         raise InputError(
             f"LD Store {store.release_id!r} holds Y or MT. Supply it in the corresponding "
             "ancestry mapping and use an LD Store outside Y and MT as the primary store."

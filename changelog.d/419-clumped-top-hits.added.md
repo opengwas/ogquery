@@ -10,4 +10,6 @@
   its window. An Unassigned Analysis is clumped as the recorded
   `unassigned_as`, else refused with `ClumpUnavailable` naming why. A clumped
   answer's `effective_n` is derived from the rows it returns, after
-  `observed_only` and `limit` (opengwas/ogquery#38).
+  `observed_only` and `limit` (opengwas/ogquery#38). A 0.3.0 Genotype Store
+  named as the LD Store clumps its Y and MT rows too, at that chromosome's
+  own t_far, as opengwasdb's stored Clumps record it (opengwasdb ADR 0113).
