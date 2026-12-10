@@ -20,6 +20,7 @@ from ogquery.ld.format import InputError, REncoding, require_ld_joinable
 from ogquery.ld.genotypes.layout import ChromosomeSamples, chromosome_samples
 from ogquery.panel_axis import AnyVariantAxis
 from ogquery.release import StoreRelease
+from ogquery.stats import clears_cutoff
 from ogquery.top_hits import (
     ANCESTRY_STORE_ENTRY_KEYS,
     CLUMPS_KB,
@@ -99,6 +100,36 @@ class ClumpedTopHits:
     clump_status: np.ndarray
     source: np.ndarray
     ld_store: tuple[ClumpConfiguration | None, ...]
+
+    @property
+    def n_in_clump(self) -> np.ndarray:
+        """Each row's clump's size, its lead included: the rows of this answer, of its Analysis,
+        that name the same lead. 0 for a row in no clump."""
+        counts = np.zeros(len(self.lead_variant_index), dtype=np.int64)
+        clumped = np.flatnonzero(self.lead_variant_index >= 0)
+        if len(clumped):
+            keys = np.column_stack(
+                (self.associations.analysis_index[clumped], self.lead_variant_index[clumped])
+            )
+            _, inverse, size = np.unique(
+                keys, axis=0, return_inverse=True, return_counts=True,
+            )
+            counts[clumped] = size[inverse.ravel()]
+        return counts
+
+    def at_threshold(self, threshold: float) -> ClumpedTopHits:
+        """The answer kept to the hits at p <= `threshold`, stored Clumps' tier read at a stricter
+        one. Every hit's lead is stronger than the hit (`_check_stored_rows`), so a lead passes
+        any cutoff its members do and every row keeps its lead and its r. `n_in_clump` counts
+        what is left, so this is what clumping the hits at `threshold` from scratch gives."""
+        kept = clears_cutoff(self.associations.z, threshold)
+        result = self._take(np.flatnonzero(kept))
+        stranded = (result.lead_variant_index >= 0) & ~np.isin(
+            result.lead_variant_index, result.associations.variant_index
+        )
+        if stranded.any():  # unreachable for Clumps `_check_stored_rows` passed
+            raise MalformedClumps("a stored clump's lead is weaker than its member")
+        return result
 
     def _take(self, rows: np.ndarray) -> ClumpedTopHits:
         return ClumpedTopHits(
