@@ -177,4 +177,6 @@ def test_every_help_ends_with_a_worked_example(capsys: pytest.CaptureFixture[str
         seen.append(" ".join(argv))
         choices = re.search(r"^  \{([a-z,-]+)\}", text, re.M)
         pending += [[*argv, verb] for verb in choices.group(1).split(",")] if choices else []
-    assert sorted(seen) == ["", "clump", "info", "ld", "proxies", "top-hits"]
+    assert sorted(seen) == [
+        "", "analyses", "catalog", "clump", "info", "ld", "proxies", "stores", "top-hits",
+    ]  # fmt: skip
