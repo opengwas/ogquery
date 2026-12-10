@@ -137,6 +137,18 @@ class ReferenceFirstIndel(VariantNormalisationError):
     reason = "indel_spelt_reference_first"
 
 
+class ReversedSnv(VariantNormalisationError):
+    """A key that spells an SNV with its alleles reversed from the way the Store spells them.
+
+    A sorted Store spells an SNV `chr:pos:A1:A2` with A1 before A2, so a reversed one names no
+    row there. Whether or not the Store holds the sorted spelling, r there is signed for the
+    other allele, the stored A1. A CPRA Store holds a CPRA as REF and ALT, and refuses the key
+    whose REF and ALT a held CPRA exchanges. Absent would read as "not in the panel".
+    """
+
+    reason = "snv_alleles_reversed"
+
+
 def sorted_alid_locus(alid: str) -> tuple[str, int] | None:
     """The chromosome and position a sorted-spelling ALID names, or None when it is not one.
 
@@ -188,6 +200,30 @@ def refuse_reference_first_indel(alid: str, where: str) -> None:
             f"sorted, so it would hold this variant as {chrom}:{pos}:{a2}:{a1}. That row is "
             "this deletion unless the panel also has the insertion at that site; either way r "
             f"there is signed against the other allele, {a2}, not {a1} (#462)"
+        )
+
+
+def spells_reversed_snv(alid: str) -> bool:
+    """Whether `alid` is a well-formed ALID of an SNV whose A1 sorts after its A2, which
+    `sorted_alid_locus` would accept with its alleles swapped."""
+    parts = alid.split(":")
+    if len(parts) != 4:
+        return False
+    chrom, pos, a1, a2 = parts
+    if len(a1) != 1 or len(a2) != 1 or not a1 > a2:
+        return False
+    return sorted_alid_locus(f"{chrom}:{pos}:{a2}:{a1}") is not None
+
+
+def refuse_reversed_snv(alid: str, where: str) -> None:
+    """Raise `ReversedSnv` when `alid` spells an SNV with its alleles reversed; `where` names
+    the Store or reader that spells ALIDs sorted."""
+    if spells_reversed_snv(alid):
+        chrom, pos, a1, a2 = alid.split(":")
+        raise ReversedSnv(
+            f"{alid} spells an SNV with its alleles reversed, but {where} spells ALIDs sorted: "
+            f"it spells this variant {chrom}:{pos}:{a2}:{a1}, and r there is signed for {a2}, "
+            f"not {a1}"
         )
 
 
