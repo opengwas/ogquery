@@ -3,3 +3,11 @@
   (opengwasdb#419, ADR 0106). Leads and members use the release's Variant
   Index, with signed r and the LD Store identity that produced the clump.
   The query preserves both 0.3.0 ALID and 0.4.0 ALT-signed CPRA conventions.
+  Stored Clumps are read at the Clumping Window their `clumps` attribute
+  records, 10,000 or 8,000 kb (opengwas/opengwasdb#566); any other is refused
+  as `MalformedClumps`. An on-the-fly clump of the stored tier uses that
+  window, and with none to follow, 8,000 kb (`CLUMPS_KB`); each result names
+  its window. An Unassigned Analysis is clumped as the recorded
+  `unassigned_as`, else refused with `ClumpUnavailable` naming why. A clumped
+  answer's `effective_n` is derived from the rows it returns, after
+  `observed_only` and `limit` (opengwas/ogquery#38).

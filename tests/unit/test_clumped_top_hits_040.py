@@ -11,7 +11,9 @@ from typing import Any
 import numpy as np
 import pytest
 import zarr
+from test_r2_pred_read import _plant
 
+import ogquery.associations.record as record
 from ogquery.alid_sidecar import write_alid_sidecar
 from ogquery.cpra_sidecar import CPRA_SIDECAR_FILENAMES
 from ogquery.position_sidecar import write_position_sidecar
@@ -228,3 +230,39 @@ def test_stored_genotype_member_r_uses_the_strict_decoded_threshold(
             assert result.clump_status[:2].tolist() == ["lead", "member"]
             assert result.r[1] == -257 / 512
 
+
+@pytest.mark.parametrize(
+    ("layout", "kept"), [("dense_completed", 4), ("ragged_completed", 60)],
+    ids=["dense", "ragged"],
+)
+def test_a_clumped_limit_judges_sample_sizes_only_of_the_rows_it_returns(
+    copy_built_0_4: Callable[[str], Path], layout: str, kept: int,
+) -> None:
+    """`effective_n` comes from the rows a clumped answer returns, after its `limit`: an
+    imputed row of an Analysis with no `sample_size` is refused only when it is returned."""
+    path = copy_built_0_4(layout)
+    _, analysis = _plant(path, layout)
+    _assign_ancestry(path, "a")
+    table = path / "analyses.tsv"
+    lines = table.read_text(encoding="utf-8").split("\n")
+    column = lines[0].lstrip("#").split("\t").index("sample_size")
+    cells = lines[1 + analysis].split("\t")
+    cells[column] = ""
+    lines[1 + analysis] = "\t".join(cells)
+    table.write_text("\n".join(lines), encoding="utf-8")
+    tier = zarr.open_group(path / "data.zarr", mode="r")["top_hits/p_5e_08"]
+    imputed = np.asarray(tier["r2_pred"][:]) != 255
+    assert imputed.sum() == 1
+    _write_clumps(
+        path, np.where(imputed, -2, -1).tolist(), [-32768] * len(imputed), _fixture_entry(),
+        kb=8_000,
+    )
+    with open_release(path).query() as query:
+        found = query.top_hits(clump=True, limit=kept)
+        # The imputed row of the Analysis with no sample_size is outside the clumps kept.
+        assert found.associations.count == kept
+        assert set(found.associations.analysis_index.tolist()) == {0}
+        assert found.associations["effective_n"] is not None
+        # Asked for in full, it is among the rows returned, and refused by name.
+        with pytest.raises(record.MissingSampleSize, match=f"{analysis} \\(b\\)"):
+            query.top_hits(clump=True)

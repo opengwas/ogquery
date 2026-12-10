@@ -594,9 +594,11 @@ class _StoreQueryBase:
                 analysis_id=analysis_id, threshold=threshold, limit=limit,
                 observed_only=observed_only,
             )
-        return self._clumped_top_hits(analysis_id, threshold, clump_options)._finish(
+        clumped = self._clumped_top_hits(analysis_id, threshold, clump_options)._finish(
             observed_only=observed_only, limit=limit,
         )
+        # `effective_n` from the rows the answer returns, once they are chosen (`_stamped`).
+        return replace(clumped, associations=self._with_scores(clumped.associations))
 
     def _top_hits_associations(
         self,
@@ -628,7 +630,10 @@ class _StoreQueryBase:
             [tiers.clumps_tier() for tiers in self._clump_tiers()]
             if threshold == CLUMPS_THRESHOLD else []
         )
-        associations = self._top_hits_associations(analysis_id=analysis_id, threshold=threshold)
+        # Unscored: `top_hits` scores the rows it returns, after `observed_only` and `limit`.
+        associations = self._top_hits_associations.unscored(  # type: ignore[attr-defined]
+            self, analysis_id=analysis_id, threshold=threshold,
+        )
         parts = []
         clumper = TopHitClumper(self.store, self._variant_axis, options)
         for index, analysis in analyses:
