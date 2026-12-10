@@ -1,0 +1,7 @@
+- **`ogquery top-hits RELEASE --analysis ID [--threshold T] [--clump] [--ld-store STORE] [--r2 R2] [--kb KB]`
+  writes an Analysis's Top Hits as a TSV in genomic order: the key (`alid` or `cpra`, as the
+  release spells it), `z`, `se`, `p` and `association_status`, the names `ogquery ld clump`
+  reads. `--clump` adds `lead_<key>`, the signed `r`, `clump_status`, `source` (`stored` or
+  `computed`) and `ld_store` (the LD Store's name, `r2` and `kb`). An unstored threshold, an
+  unknown Analysis, an Analysis with no stored Clumps and no `--ld-store`, or a release it cannot
+  open exits 2 with the reason on stderr (opengwas/ogquery#44; ADR 0004).**

@@ -20,6 +20,7 @@ import sys
 from collections.abc import Sequence
 
 import ogquery.ld
+from ogquery import top_hits_cli
 from ogquery.ld.format import InputError, Refusal
 from ogquery.ld.store.reader import PartnerRowsMissing
 from ogquery.opening import GenotypeExtraMissing, HttpExtraMissing
@@ -124,6 +125,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     info.add_argument("--json", action="store_true", help="print JSON, NaN as null")
     info.set_defaults(run=_ld_info)
+    top_hits_cli.add_parser(commands).set_defaults(run=top_hits_cli.run)
     return parser
 
 

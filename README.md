@@ -117,6 +117,21 @@ chromosomes held, the CPRA normal form and the provenance; `LDStore` has each
 as a property. A store with no Partner Rows shows `t_partner: none` and the
 rest. A store it cannot open, or one it refuses, exits 2 with the reason on stderr ([ADR 0004](./docs/adr/0004-the-command-line-is-ogquery-s-and-uses-argparse.md)).
 
+Top Hits come as a TSV on stdout, in genomic order:
+
+```bash
+ogquery top-hits RELEASE --analysis ID [--threshold 5e-8]
+ogquery top-hits RELEASE --analysis ID --clump [--ld-store STORE] [--r2 R2] [--kb KB]
+```
+
+Each row has its key (`alid` or `cpra`, as the release spells it), `z`, `se`, `p` and
+`association_status`: the names `ogquery ld clump` reads, so the output can be piped into it
+unchanged. `--clump` adds `lead_<key>`, the signed `r`, `clump_status`, `source` (`stored` or
+`computed`) and `ld_store` (the LD Store's name, `r2` and `kb`); `lead_<key>` and `r` are empty
+outside a clump. With none of `--ld-store`, `--r2`, `--kb` the stored Clumps are read; an Analysis
+with none and no `--ld-store` is refused. An unstored threshold, an unknown Analysis or a release
+it cannot open exits 2 with the reason on stderr.
+
 ## Develop
 
 ```bash
