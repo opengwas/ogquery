@@ -6,6 +6,12 @@ Accepted with [opengwas/ogquery#42](https://github.com/opengwas/ogquery/issues/4
 epic [opengwas/ogquery#37](https://github.com/opengwas/ogquery/issues/37). #33 left where the
 command line lives open; the owner ruled it on #42.
 
+**Superseded in part** by [ADR 0005](./0005-the-ogquery-command-line.md) (opengwas/ogquery#33),
+which the owner accepted on 10 Dec 2026. Commands are flat verbs with the store type detected,
+not grouped by Store kind under `ogquery ld …`. A refused request exits 3, and 2 is left to usage
+errors. The rest stands: the command line is ogquery's, on `argparse`, and each command calls
+the library's public owners and derives nothing of its own.
+
 ## Context
 
 #33 clumped a list of hits against two LD Stores and found each store's limits only by
