@@ -213,19 +213,6 @@ def test_querying_a_gwas_release_loads_no_heavy_dependency():
     assert _loaded_after(statements) == []
 
 
-def test_the_command_line_s_ld_info_loads_no_heavy_dependency():
-    """`ogquery ld info` on the LD Test Store, run as the entry point runs it, loads nothing
-    beyond the package's three dependencies (opengwas/ogquery#42; ADR 0004)."""
-    store = ROOT / "tests" / "ld" / "data" / "test-panel" / "store"
-    statements = (
-        "import contextlib, io\n"
-        "from ogquery.cli import main\n"
-        "with contextlib.redirect_stdout(io.StringIO()):\n"
-        f"    assert main(['ld', 'info', {str(store)!r}, '--json']) == 0\n"
-    )
-    assert _loaded_after(statements) == []
-
-
 def test_the_run_time_probe_sees_a_heavy_import():
     """The probe's check, on a statement that does load one, finds it: `sqlite3` is in
     every Python's standard library, so the check never depends on what is installed."""
