@@ -273,6 +273,26 @@ def test_the_join_guard_pairs_each_release_with_its_own_kind_of_store(built: Pat
         require_ld_joinable(elsewhere, cpra)
 
 
+def test_a_release_form_and_an_opened_release_pass_the_clump_join_guard(built: Path) -> None:
+    from ogquery.ld.format import ReleaseForm
+    from ogquery.release import StoreRelease
+
+    cpra, old = ogquery.ld.open(built), ogquery.ld.open(TEST_STORE)
+    variants = cpra.variants_in("22", 1, 60_000_000)
+    assert isinstance(variants, CpraVariants)
+    names = list(variants.cpra[:5])
+    right = ReleaseForm(RELEASE_0_4.release_id, RELEASE_0_4.cpra_normal_form)
+    wrong = ReleaseForm(RELEASE_0_3.release_id, RELEASE_0_3.cpra_normal_form)
+    cpra.clump(names, np.ones(5), r2=0.5, kb=1000, release=right)
+    with pytest.raises(CpraNormalFormMismatch, match="r3"):
+        cpra.clump(names, np.ones(5), r2=0.5, kb=1000, release=wrong)
+    with pytest.raises(CpraNormalFormMismatch, match="r4"):
+        old.clump(names, np.ones(5), r2=0.5, kb=1000, release=right)
+    # An opened StoreRelease is a FormHolder as it stands: no adapter between it and the guard.
+    assert isinstance(StoreRelease.release_id, property)
+    assert isinstance(StoreRelease.cpra_normal_form, property)
+
+
 def test_opening_a_cpra_store_beside_a_sorted_form_warns(built: Path) -> None:
     from ogquery.format import record_opened
 
