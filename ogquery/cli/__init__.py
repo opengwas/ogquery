@@ -25,7 +25,7 @@ import traceback
 from collections.abc import Sequence
 
 from ogquery.analyses import UnknownAnalysisError
-from ogquery.cli import info, ld, top_hits
+from ogquery.cli import clump, info, ld, proxies, top_hits
 from ogquery.cli.common import Refused, UsageError, example
 from ogquery.clumped_top_hits import ClumpUnavailable
 from ogquery.format import CpraNormalFormMismatch
@@ -36,7 +36,7 @@ from ogquery.render import ANSWERED, INTERNAL_ERROR, REFUSED, USAGE_ERROR, write
 from ogquery.top_hits import MalformedClumps, UnstoredThresholdError
 
 #: Every verb, in the order `--help` lists them.
-VERBS = (info, top_hits, ld)
+VERBS = (info, top_hits, clump, proxies, ld)
 
 #: What the library refuses a request with: each exits `REFUSED`. They share no base class.
 REFUSALS: tuple[type[Exception], ...] = (

@@ -130,48 +130,48 @@ refuses, with one stderr line naming the problem and the fix and no traceback
 Then clump a list of hits against it:
 
 ```bash
-ogquery ld clump STORE hits.tsv out/bmi --r2 0.001 --kb 8000 [--p1 5e-8 --p2 5e-8]
+ogquery clump -s STORE hits.tsv [--r2 R2] [--window 8000kb] [--p1 5e-8 --p2 5e-8]
 ```
 
-`hits.tsv` is tab-separated with a header: a key column named `alid` or `cpra`, `p`, and
-optionally `z`. `|z|` ranks the hits, or `-log10(p)` without a `z` column. `--r2` and `--kb`
-have no default; `--p1` and `--p2` go together, as `LDStore.clump`'s `p1` and `p2`, and without
-them every present hit is clumped. A key may have a `chr` prefix, `23` for X, lower-case alleles
-and either allele order: the store is asked by the key as given, and where it refuses the key as
-the other spelling of a variant it spells (`ReversedSnv`, `ReferenceFirstIndel`) the spelling it
-names is used. Each change is recorded in the hit's `normalised` column. It writes four files:
+`hits.tsv` (`-` is stdin) is tab-separated with a header: a key column named `alid` or `cpra`,
+`p` or `log10_p`, and optionally `z`, so `top-hits --unclumped` output is read as it is. `|z|`
+ranks the hits, or else log10 p. The defaults are the stored Clumps' configuration: r² = the
+store's `t_far`, 8,000 kb, and p1 = p2 = 5e-8. `--window` takes `kb` or `mb`; a bare number is a
+usage error (exit 2). A key may have a `chr` prefix, `23` for X, lower-case alleles and either
+allele order: the store is asked by the key as given, and where it refuses the key as the other
+spelling of a variant it spells (`ReversedSnv`, `ReferenceFirstIndel`) the spelling it names is
+used. Each change is recorded in the hit's `normalised` column.
 
-| file | contents |
-|---|---|
-| `out/bmi.leads.tsv` | each lead, strongest first, with the size of its clump |
-| `out/bmi.clumped.tsv` | each clumped hit with its lead and its r with that lead, and the allele each r is signed for: the stored A1 in a sorted store, ALT in a CPRA store |
-| `out/bmi.absent.tsv` | each hit the store does not hold, with its reason: `variant_not_in_store`, `chromosome_<c>_not_in_store` (an alt contig, Y, MT, X where the store has none) or `chromosome_<c>_unsupported` |
-| `out/bmi.unclumped.tsv` | each hit `--p2` left out (`above_p2`) or no lead reached (`unled`) |
+It prints one row per hit, in input order, under `alid` (or `cpra`, as the store names its keys),
+`input_key`, `p`, `score`, `status`, `lead`, `r_with_lead`, `signed_for` (the allele the r is
+signed for: the stored A1 in a sorted store, ALT in a CPRA store), `lead_signed_for`, `reason` and
+`normalised`. `status` is `lead`, `clumped`, `below_p2` (p at or above p2: left out), `unled`
+(p1 <= p < p2 and no lead reached it) or `absent`, with its `reason`: `variant_not_in_store`,
+`chromosome_<c>_not_in_store` (an alt contig, Y, MT, X where the store has none) or
+`chromosome_<c>_unsupported`. The counts go to stderr. An absent hit's LD is unknown: it has not
+been shown independent. It exits 1 when every hit is absent, and 3 when it refuses: a column named
+twice, a malformed value, or a p of 0 with no `z` or `log10_p` (naming its line and column); two
+lines naming one variant the store is asked for (naming both); keys the store refuses otherwise
+(naming every affected line); and a request the store's limits refuse (r² below the store's
+`t_far`, a window beyond its `far_bp`), with the library's refusal naming the limit. `ogquery info
+-s STORE` lists every limit.
 
-An absent hit's LD is unknown: it has not been shown independent. Nothing is written when the
-run is refused (exit 3): a column named twice exits naming the column; a malformed value, or a p of 0 with
-no `z`, naming its line and column; two lines naming one variant the store is asked for, naming
-both lines; keys the store refuses otherwise, naming every affected line; and a request the
-store's limits refuse, with the refusal. Each output's key column is named as the store names
-its keys, `alid` or `cpra`.
-
-Proxies and an LD matrix take the same input, with only the key column read (`p` and `z`, if
-present, are ignored), and the same key handling, absent hits and `normalised` column:
+Proxies and r between variants take variants as arguments, or by `--variants-from FILE` (`-` is
+stdin), with the same key handling and absent variants:
 
 ```bash
-ogquery ld proxies STORE hits.tsv out/bmi --r2 0.8 --kb 10000
-ogquery ld matrix STORE hits.tsv out/bmi
+ogquery proxies -s STORE 21:14000167:A:T --r2 0.8 --window 500kb
+ogquery ld -s STORE 21:14000167:A:T 21:14300055:A:G
+ogquery ld -s STORE --region 21:14,000,000-14,500,000 [--square]
 ```
 
-| file | contents |
-|---|---|
-| `out/bmi.proxies.tsv` | each query, its `input_key`, each proxy (`proxy_alid` or `proxy_cpra`), the signed r, r², the distance in bp and the allele each of the two r's is signed for (`signed_for`, `proxy_signed_for`) |
-| `out/bmi.matrix.tsv` | the signed r of the held variants, in input order, their keys as header row and first column; `nan` where the store does not hold the pair, never filled |
-| `out/bmi.keys.tsv` | each held key, as asked (`input_key`), and the allele its r is signed for (`signed_for`) and what changed in it (`normalised`): every r in either file is signed for its key's allele, and a held key with no proxy still shows its record |
-| `out/bmi.absent.tsv` | each variant not held, as for `ld clump` but without `p`: `input_key`, the key, `reason`, `normalised` |
-
-`--r2` and `--kb` have no default, and a request the store's limits refuse exits 3 with the
-refusal. Each run prints one line to stderr naming each file and its count.
+`proxies` prints one row per pair: the variant, its `input_key`, `proxy_alid` (or `proxy_cpra`),
+the signed `r`, `r2`, the `distance` in bp, `signed_for`, `proxy_signed_for` and `normalised`;
+`--r2` and `--window` default to the library's, 0.8 and 10,000 kb. `ld` prints one row per pair,
+each once: `a`, `b`, `r`, `a_signed_for`, `b_signed_for`; an `r` the store does not hold is NA,
+never filled. `--square` prints the labelled matrix instead. A region is `CHR:START-END`. Variants
+the store lacks are named on stderr, with the counts; both commands exit 1 when every variant
+asked for is absent.
 
 Top Hits come as a TSV on stdout, in genomic order:
 
