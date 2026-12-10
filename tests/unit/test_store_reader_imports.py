@@ -192,7 +192,9 @@ def test_importing_ogquery_loads_no_heavy_dependency():
         for path in package_sources()
         if not path.startswith(GENOTYPE_PACKAGE)
     )
-    assert {"ogquery.facade", "ogquery.digests", "ogquery.release", "ogquery.ld"} <= set(modules)
+    assert {
+        "ogquery.facade", "ogquery.digests", "ogquery.release", "ogquery.ld", "ogquery.cli"
+    } <= set(modules)
     statements = f"for name in {modules!r}:\n    importlib.import_module(name)\n"
     statements += "import ogquery\nogquery.__version__\n"
     assert _loaded_after(statements) == []
@@ -207,6 +209,19 @@ def test_querying_a_gwas_release_loads_no_heavy_dependency():
         "from ogquery.release import open_release\n"
         f"with query_release(open_release({str(release)!r})) as q:\n"
         "    assert len(q.variants_table())\n"
+    )
+    assert _loaded_after(statements) == []
+
+
+def test_the_command_line_s_ld_info_loads_no_heavy_dependency():
+    """`ogquery ld info` on the LD Test Store, run as the entry point runs it, loads nothing
+    beyond the package's three dependencies (opengwas/ogquery#42; ADR 0004)."""
+    store = ROOT / "tests" / "ld" / "data" / "test-panel" / "store"
+    statements = (
+        "import contextlib, io\n"
+        "from ogquery.cli import main\n"
+        "with contextlib.redirect_stdout(io.StringIO()):\n"
+        f"    assert main(['ld', 'info', {str(store)!r}, '--json']) == 0\n"
     )
     assert _loaded_after(statements) == []
 
