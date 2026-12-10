@@ -51,6 +51,7 @@ SURFACE: dict[str, tuple[Callable[..., Any], str]] = {
     "ogquery.ld.LDStore.clump": (
         ogquery.ld.LDStore.clump,
         "(self, alids: 'Sequence[str]', score: 'npt.ArrayLike', *, r2: 'float', kb: 'float', "
+        "p: 'npt.ArrayLike | None' = None, p1: 'float | None' = None, p2: 'float | None' = None, "
         "release: 'FormHolder | None' = None) -> 'Clumps'",
     ),
     "ogquery.ld.LDMatrix": (
@@ -74,7 +75,8 @@ SURFACE: dict[str, tuple[Callable[..., Any], str]] = {
         "(alid: 'npt.NDArray[np.str_]', chrom: 'npt.NDArray[np.str_]', "
         "position: 'npt.NDArray[np.int64]', score: 'npt.NDArray[np.float64]', "
         "lead: 'npt.NDArray[np.str_]', r: 'npt.NDArray[np.float64]', absent: 'tuple[str, ...]', "
-        "r2: 'float', window_bp: 'float') -> None",
+        "r2: 'float', window_bp: 'float', above_p2: 'tuple[str, ...]' = (), "
+        "unled: 'tuple[str, ...]' = ()) -> None",
     ),
     "ogquery.ld.Clumps.leads": (ogquery.ld.Clumps.leads, "(self) -> 'npt.NDArray[np.str_]'"),
     "ogquery.ld.Variants": (
@@ -108,6 +110,8 @@ SURFACE: dict[str, tuple[Callable[..., Any], str]] = {
         "(self, alids: 'Sequence[str]') -> 'npt.NDArray[np.bool_]'",
     ),
 }
+
+
 @pytest.mark.parametrize("name", sorted(SURFACE))
 def test_the_signature_is_the_recorded_one(name: str) -> None:
     function, signature = SURFACE[name]

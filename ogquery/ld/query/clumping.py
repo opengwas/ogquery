@@ -30,7 +30,15 @@ from ogquery.ld.query.results import Clumps
 
 
 def clump(
-    reader: Reader, alids: Sequence[str], score: npt.ArrayLike, *, r2: float, kb: float
+    reader: Reader,
+    alids: Sequence[str],
+    score: npt.ArrayLike,
+    *,
+    r2: float,
+    kb: float,
+    p: npt.ArrayLike | None = None,
+    p1: float | None = None,
+    p2: float | None = None,
 ) -> Clumps:
     """Clump the present `alids` by `score`, strongest first (ogld#6).
 
@@ -50,9 +58,21 @@ def clump(
     the window (distance < W) with r̂² > r2 of it joins it, as `plink2 --clump` does (ld-store
     §9). Because leads are taken strongest first, a member joins the strongest lead it
     reaches. Ties go to genomic order, then ALID.
+
+    `p`, `p1` and `p2` are plink2's `--clump-p1` and `--clump-p2` (all three or none): `p` is each
+    ALID's p-value, one per ALID, in [0, 1] (0 is accepted: `score` ranks); `score` stays the
+    ranking. Only a hit with p < p1 may lead; a hit with p < p2 may join a lead but not lead; a hit
+    with p >= p2 is left out of the answer and named in `Clumps.above_p2`, apart from `absent`. A
+    hit with p1 <= p < p2 that no lead reaches is named in `Clumps.unled`. An ALID requested
+    more than once must give the same p each time. Given none of the three, nothing here differs
+    from a clump that never heard of p.
     """
     early = window_before_lookup(reader, r2=r2, kb=kb)
     scores = _checked_score(score, len(alids))
+    with_p = not (p is None and p1 is None and p2 is None)
+    p_values = _checked_p_values(p, p1, p2, len(alids)) if with_p else None
+    if p_values is not None:
+        _refuse_differing_p(alids, p_values)
 
     found = reader.rows_of(alids)
     present = found >= 0
@@ -71,8 +91,15 @@ def clump(
     chrom, position = reader.loci_of(hits)
     # Judged by every chromosome the request names, its Absent keys' too; in a masked Store before
     # the Store's own t_far, so a masked chromosome's refusal names its t_far (opengwasdb#538).
+    # Before any p filter: a hit the p filter drops still names its chromosome.
     judge_chromosomes(reader, [*chrom.tolist(), *absent_chromosomes(reader, absent)], r2=r2, kb=kb)
     window = window_of(reader, r2=r2, kb=kb) if early is None else early
+    if p_values is not None:
+        assert p1 is not None and p2 is not None
+        return _clump_with_p(
+            reader, names, scores, p_values[present], absent, hits, first, back, strength,
+            chrom, position, p1=p1, p2=p2, r2=r2, window=window,
+        )  # fmt: skip
     lead, r_lead = _components(reader, hits, strength, chrom, position, r2=r2, window=window)
     return Clumps(
         alid=names,
@@ -84,6 +111,62 @@ def clump(
         absent=absent,
         r2=r2,
         window_bp=window,
+    )
+
+
+def _clump_with_p(
+    reader: Reader,
+    names: npt.NDArray[np.str_],
+    scores: npt.NDArray[np.float64],
+    p_values: npt.NDArray[np.float64],
+    absent: tuple[str, ...],
+    hits: npt.NDArray[np.int64],
+    first: npt.NDArray[np.int64],
+    back: npt.NDArray[np.int64],
+    strength: npt.NDArray[np.float64],
+    chrom: npt.NDArray[np.str_],
+    position: npt.NDArray[np.int64],
+    *,
+    p1: float,
+    p2: float,
+    r2: float,
+    window: float,
+) -> Clumps:
+    """`clump` given p-values: each hit has one p, only p < p1 may lead, p < p2 may join, p >= p2
+    is `above_p2`, and a hit no lead reaches is `unled`. Rows are only the clumped requests."""
+    hit_p = np.empty(len(hits))
+    hit_p[back] = p_values
+    kept = np.flatnonzero(hit_p < p2)
+    above_p2 = tuple(names[hit_p[back] >= p2].tolist())
+    lead_of_kept, r_of_kept = _components(
+        reader,
+        hits[kept],
+        strength[kept],
+        chrom[kept],
+        position[kept],
+        r2=r2,
+        window=window,
+        may_lead=hit_p[kept] < p1,
+    )
+    lead = np.full(len(hits), -1, dtype=np.int64)
+    r_lead = np.full(len(hits), np.nan)
+    lead[kept] = np.where(lead_of_kept >= 0, kept[lead_of_kept], -1)
+    r_lead[kept] = r_of_kept
+    led = lead[back] >= 0
+    # A hit at or above p2 is in neither list below; one below p2 with no lead is `unled`.
+    unled = tuple(names[~led & (hit_p[back] < p2)].tolist())
+    return Clumps(
+        alid=names[led],
+        chrom=chrom[back][led],
+        position=position[back][led],
+        score=scores[led],
+        lead=names[first[lead[back]]][led],
+        r=r_lead[back][led],
+        absent=absent,
+        r2=r2,
+        window_bp=window,
+        above_p2=above_p2,
+        unled=unled,
     )
 
 
@@ -105,6 +188,7 @@ class _Component:
     local: npt.NDArray[np.int64]
     position: npt.NDArray[np.int64]
     score: npt.NDArray[np.float64]
+    may_lead: npt.NDArray[np.bool_] | None = None
 
 
 def _components(
@@ -116,8 +200,10 @@ def _components(
     *,
     r2: float,
     window: float,
+    may_lead: npt.NDArray[np.bool_] | None = None,
 ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64]]:
-    """Each hit's lead, as an index into `rows`, and its signed r with it.
+    """Each hit's lead, as an index into `rows`, and its signed r with it; -1 for a hit that
+    may not lead and that no lead reaches.
 
     A clump cannot cross chromosomes (ADR 0095), and inside one it cannot reach across a gap of W
     or more (partner-rows §8.2), so the hits are split there and each part clumped on its own. The
@@ -143,6 +229,7 @@ def _components(
                 local_rows(rows[part], start),
                 position[part],
                 scores[part],
+                None if may_lead is None else may_lead[part],
             )
             for part in np.split(members, cuts)
         )
@@ -152,7 +239,9 @@ def _components(
     else:
         results = _pooled(reader, tasks, workers, r2=r2, window=window)
     for part, local, values in results:
-        lead[part], r_lead[part] = part[local], values
+        # With may_lead, a hit may be left with no lead (-1), which indexes nothing.
+        lead[part] = part[local] if may_lead is None else np.where(local >= 0, part[local], -1)
+        r_lead[part] = values
     return lead, r_lead
 
 
@@ -199,7 +288,10 @@ def _component(
     lead = np.full(len(task.rows), -1, dtype=np.int64)
     r_lead = np.full(len(task.rows), np.nan)
     with reader.clump_rows(task.chrom, task.local, window) as partner_row:
-        for i in np.lexsort((task.rows, -task.score)).tolist():
+        order = np.lexsort((task.rows, -task.score))
+        if task.may_lead is not None:
+            order = order[task.may_lead[order]]  # only p < p1 leads
+        for i in order.tolist():
             if lead[i] >= 0:
                 continue
             lead[i], r_lead[i] = i, 1.0
@@ -234,3 +326,55 @@ def _checked_score(score: npt.ArrayLike, expected: int) -> npt.NDArray[np.float6
     if not (np.isfinite(values).all() and (values >= 0).all()):
         raise Refusal(RefusalReason.INVALID, "a score must be finite and ≥ 0 (|z| or −log10 p)")
     return values
+
+
+def _checked_p_values(
+    p: npt.ArrayLike | None, p1: float | None, p2: float | None, expected: int
+) -> npt.NDArray[np.float64] | None:
+    """`p` as floats, one per ALID in [0, 1], if given with 0 < p1 <= p2 <= 1; None if none of the
+    three is given; any other combination refused, naming what is missing (plink2's
+    `--clump-p1` and `--clump-p2`)."""
+    given = {"p": p, "p1": p1, "p2": p2}
+    if all(v is None for v in given.values()):
+        return None
+    missing = [name for name, v in given.items() if v is None]
+    if missing:
+        raise Refusal(
+            RefusalReason.INVALID,
+            f"p, p1 and p2 are given together or not at all: {', '.join(missing)} missing",
+        )
+    assert p is not None and p1 is not None and p2 is not None
+    for name, value in (("p1", p1), ("p2", p2)):
+        if not 0 < value <= 1:  # also refuses NaN
+            raise Refusal(RefusalReason.INVALID, f"{name} must be in (0, 1], not {value!r}")
+    if p2 < p1:
+        raise Refusal(RefusalReason.INVALID, f"p2 must be at least p1, not p1 {p1!r}, p2 {p2!r}")
+    try:
+        values = np.asarray(p, dtype=np.float64)
+    except (TypeError, ValueError) as error:
+        raise Refusal(RefusalReason.INVALID, f"p must be numbers: {error}") from error
+    if values.ndim != 1 or len(values) != expected:
+        raise Refusal(
+            RefusalReason.INVALID,
+            f"p is one number per ALID: {expected} ALIDs, p of shape {values.shape}",
+        )
+    bad = ~((values >= 0) & (values <= 1))  # also catches NaN
+    if bad.any():
+        raise Refusal(
+            RefusalReason.INVALID,
+            f"p must be in [0, 1], not {values[bad][0]!r} (ALID {int(np.flatnonzero(bad)[0])})",
+        )
+    return values
+
+
+def _refuse_differing_p(alids: Sequence[str], p_values: npt.NDArray[np.float64]) -> None:
+    """Refuse an ALID requested more than once with different p, present or absent: a request's p
+    and score belong together, so one request's p is never read with another's score."""
+    seen: dict[str, float] = {}
+    for alid, value in zip(alids, p_values.tolist(), strict=True):
+        if seen.setdefault(alid, value) != value:
+            raise Refusal(
+                RefusalReason.INVALID,
+                f"{alid} is requested more than once with different p: {seen[alid]!r} and "
+                f"{value!r}",
+            )
