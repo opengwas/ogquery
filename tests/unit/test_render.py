@@ -111,11 +111,10 @@ def test_a_short_table_on_a_terminal_still_counts_its_rows() -> None:
     assert lines == ["a", "1", "1 row"]
 
 
-def test_rows_written_in_parts_share_one_header_and_one_50_row_cap() -> None:
+def test_rows_written_in_parts_are_one_table_with_one_50_row_cap() -> None:
     out = io.StringIO()
     stream = RowStream(out, ("a",), format=None, terminal=True)
     stream.write({"a": str(i)} for i in range(30))
-    assert out.getvalue().splitlines()[:2] == ["a", "0"]  # printed as the part is written
     stream.write([])
     stream.write({"a": str(i)} for i in range(30, 60))
     assert stream.close() == 60
@@ -124,9 +123,17 @@ def test_rows_written_in_parts_share_one_header_and_one_50_row_cap() -> None:
         "a", *(str(i) for i in range(50)),
         "60 rows; the first 50 shown. To see them all: --format tsv, or pipe the output.",
     ]  # fmt: skip
+    # one aligned table, however wide a later part's values
+    out = io.StringIO()
+    stream = RowStream(out, ("a", "b"), format=None, terminal=True)
+    stream.write([{"a": "1", "b": "x"}])
+    stream.write([{"a": "22222", "b": "y"}])
+    stream.close()
+    assert out.getvalue().splitlines() == ["a      b", "1      x", "22222  y", "2 rows"]
     piped = io.StringIO()
     stream = RowStream(piped, ("a",), format=None, terminal=False)
     stream.write([{"a": "1"}])
+    assert piped.getvalue() == "a\n1\n"  # through a pipe, a part prints as it is written
     stream.write([{"a": "2"}])
     assert stream.close() == 2 and piped.getvalue() == "a\n1\n2\n"
     empty = io.StringIO()

@@ -6,13 +6,15 @@ opengwas/ogquery#54).
 The roots are the test catalogue (`catalog_fixture`): OGS-90001 is `dense_ranges`, OGS-90002
 `hybrid_completed` and OGS-90003 `ragged_observed`. `overlapping_root` places `dense_rho` at
 OGS-90001 and `hybrid_observed` at OGS-90003, so all three hold `trait_a` and `trait_b` and none
-is Ragged. What one Store answers is the single-Store verb's answer, which
+is Ragged, and gives each manifest its OGS ID as its `store_id`, as the Artifact Root's do.
+What one Store answers is the single-Store verb's answer, which
 `tests/unit/test_cli_gwas_verbs.py` checks against the library.
 """
 
 from __future__ import annotations
 
 import io
+import json
 import shutil
 from pathlib import Path
 
@@ -59,6 +61,10 @@ def overlapping_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
     for store_id, release in (("OGS-90001", "dense_rho"), ("OGS-90003", "hybrid_observed")):
         shutil.rmtree(root / store_id / "store.opengwasdb")
         shutil.copytree(RELEASES / release, root / store_id / "store.opengwasdb")
+    for store_id in ("OGS-90001", "OGS-90002", "OGS-90003"):
+        manifest = root / store_id / "store.opengwasdb" / "manifest.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        manifest.write_text(json.dumps({**data, "store_id": store_id}), encoding="utf-8")
     return root
 
 
@@ -160,7 +166,7 @@ def test_cis_and_rho_answer_from_the_stores_that_can(
     "argv",
     [
         ["cis", "-s", "OGS-90001", "1:1-2000000"],
-        ["cis", "-s", "OGS-90003", "-s", "OGS-90002", "1:1-2000000"],
+        ["cis", "-s", "OGS-90002", "-s", "OGS-90003", "1:1-2000000"],
         ["rho", "-s", "OGS-90003", "a", "b"],
     ],
 )
@@ -237,3 +243,52 @@ def test_exit_1_only_when_every_identifier_missed_in_every_store(
                   status=NOTHING_FOUND)  # fmt: skip
     assert err.count("reason=absent") == 3
     _run(capsys, "variants", "22:1:A:T", "--root", root, "--format", "tsv", status=NOTHING_FOUND)
+
+
+def test_a_qualified_analysis_id_names_a_store_named_by_its_path(
+    capsys: pytest.CaptureFixture[str], overlapping_root: Path
+) -> None:
+    first, second = (
+        str(overlapping_root / store_id / "store.opengwasdb") for store_id in ("OGS-90001",
+                                                                               "OGS-90002")
+    )
+    alone, _ = _run(capsys, "gwas", "-s", second, "trait_a", "--format", "tsv")
+    assert len(alone.splitlines()) > 1
+    out, _ = _run(capsys, "gwas", "-s", second, "OGS-90002:trait_a", "--format", "tsv")
+    assert out == alone
+    out, _ = _run(capsys, "gwas", "-s", first, "-s", second, "OGS-90002:trait_a",
+                  "--format", "tsv")  # fmt: skip
+    assert out == alone
+    _, err = _run(capsys, "gwas", "-s", first, "-s", second, "trait_a", status=REFUSED)
+    assert f"{first}, {second}" in err
+
+
+def test_rho_matrix_without_s_skips_a_store_with_no_rho_matrix(
+    capsys: pytest.CaptureFixture[str], bare_root: Path
+) -> None:
+    root = str(bare_root)
+    alone, _ = _run(capsys, "rho", "-s", "OGS-90002", "--root", root, "--matrix",
+                    "--format", "tsv")  # fmt: skip
+    out, err = _run(capsys, "rho", "--matrix", "--root", root, "--format", "tsv")
+    assert out == alone and len(out.splitlines()) == 2
+    assert err == (
+        "ogquery: skipped 2 Stores that cannot answer rho, which answers a Dense or Hybrid "
+        "Store: OGS-90003 (Ragged), OGS-90001 (no Rho Matrix)\n"
+    )
+    out, err = _run(capsys, "rho", "-s", "OGS-90001", "--root", root, "--matrix", status=REFUSED)
+    assert out == "" and err.endswith("OGS-90001/store.opengwasdb holds no Rho Matrix\n")
+
+
+def test_analyses_without_s_come_in_catalogue_store_order(
+    capsys: pytest.CaptureFixture[str], root: Path
+) -> None:
+    out, _ = _run(capsys, "analyses", "BMI", "--root", str(root), "--format", "tsv")
+    stores = [line.split("\t")[1] for line in out.splitlines()[1:]]
+    assert len(set(stores)) > 1 and stores == sorted(stores)
+
+
+def test_a_root_with_no_catalogue_is_refused_naming_s_path(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    out, err = _run(capsys, "phewas", SHARED, "--root", str(tmp_path), status=REFUSED)
+    assert out == "" and err.count("\n") == 1 and "-s PATH" in err and "no catalogue" in err

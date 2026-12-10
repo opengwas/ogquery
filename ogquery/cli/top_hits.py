@@ -39,7 +39,6 @@ from ogquery.clumped_top_hits import (
     stored_clumps_of,
     with_stored_leads,
 )
-from ogquery.enums import PrimaryStorageLayout
 from ogquery.render import TOP_HIT_COLUMNS, write_error
 from ogquery.top_hits import CLUMPS_THRESHOLD
 
@@ -47,6 +46,8 @@ if TYPE_CHECKING:
     from ogquery.facade import _StoreQueryBase
 
 STORED = f"{CLUMPS_THRESHOLD:g}"
+#: What to do where no Clumps are stored.
+UNCLUMPED = "use --unclumped for every hit, or `ogquery clump` to clump them against an LD Store"
 
 
 def add_parser(
@@ -139,8 +140,8 @@ def _named(arguments: argparse.Namespace) -> list[str] | None:
 
 def run(arguments: argparse.Namespace) -> int:
     """Each Store's Top Hits (`ogquery.cli.across`): of the Analyses named, in the Store that
-    holds each, or of every Analysis of each Store. A Ragged Store stores no Clumps, so only
-    `--unclumped` asks it."""
+    holds each, or of every Analysis of each Store. Without `--unclumped`, a Store whose manifest
+    declares no stored Clumps is refused where `-s` named it and skipped otherwise."""
     threshold: float = arguments.threshold
     named = _named(arguments)
 
@@ -165,10 +166,16 @@ def run(arguments: argparse.Namespace) -> int:
 
     if arguments.unclumped:
         return ask_each(arguments, "top-hits", ask, analyses=named)
-    layouts = {PrimaryStorageLayout.DENSE, PrimaryStorageLayout.HYBRID}
     return ask_each(
-        arguments, "top-hits without --unclumped", ask, layouts=layouts, analyses=named
+        arguments, "top-hits", ask, cannot=_no_clumps, fix=UNCLUMPED, analyses=named
     )
+
+
+def _no_clumps(target: Target) -> str | None:
+    """What a Store lacks to answer the clumped default: stored Clumps, which its manifest
+    declares where it holds them (spec §18.1)."""
+    assert target.release is not None
+    return None if target.release.manifest.clumps else "no stored Clumps"
 
 
 def _clumped(
@@ -182,7 +189,7 @@ def _clumped(
     """The stored Clumps' answer for the Analyses asked for. An Analysis named and holding none
     is refused by name; with none named, those holding none are skipped, one stderr line naming
     them, and a Store where none holds any is refused."""
-    how = "use --unclumped for every hit, or `ogquery clump` to clump them against an LD Store"
+    how = UNCLUMPED
     ids = named or every
     # Above the Clumps' tier there are none to read; a Dense or Hybrid Store above its highest
     # tier refuses naming its tiers (`UnstoredThresholdError`), asked of one Analysis.

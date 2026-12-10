@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import ogquery.ld
-from ogquery.catalog import GWAS, IEU_ROOT, ROOT_VARIABLE, is_catalog_id
+from ogquery.catalog import GWAS, IEU_ROOT, ROOT_VARIABLE, CatalogRefusal, is_catalog_id
 from ogquery.encoding.plan import UnsupportedEncoding
 from ogquery.format import UnsupportedFormatVersion
 from ogquery.guard import ReleaseIdUnknown
@@ -259,7 +259,13 @@ def _resolve_several(arguments: argparse.Namespace) -> None:
                 "-s OGS-… (repeat -s for several), or ask every served GWAS Store of a "
                 f"catalogue with --root ROOT or {ROOT_VARIABLE} (on IEU hosts {IEU_ROOT})"
             )
-        with open_catalog(arguments, "every served GWAS Store is asked") as catalog:
+        try:
+            catalog = open_catalog(arguments, "every served GWAS Store is asked")
+        except CatalogRefusal as error:
+            raise Refused(
+                f"{error}; or name a Store with -s PATH (repeat -s for several)"
+            ) from error
+        with catalog:
             arguments.stores = [
                 NamedStore(catalog.location(row["id"]), row["id"])
                 for row in catalog.resources(kind=GWAS)

@@ -7,7 +7,7 @@ It imports no argparse, so a caller with its own command line uses it as it is. 
   `TERMINAL_ROWS` rows, then a line with the row count and how to see them all; through a pipe
   every row as TSV with a header. `format` (`table`, `tsv` or `json`) overrides either, and
   `json` is JSON Lines, one object per row. `RowStream` writes the same in parts, as several
-  Stores answer.
+  Stores answer: TSV and JSON stream, and a table is one table.
 - `render_record`: one record, such as `ogquery info`'s, a field per line (a table or TSV) or one
   JSON object.
 - `write_diagnostics`: the Variant Misses and Rsid Aliases of an answer, on stderr, one line
@@ -162,10 +162,11 @@ def render_rows(
 
 
 class RowStream:
-    """`render_rows` written in parts, each printed as it is written, as several Stores answer
-    one call (ADR 0005, decision 6): one header, and on a terminal a table of the first
-    `TERMINAL_ROWS` rows of every part together, then, at `close`, one count line. A table
-    aligns each part with the header on its own."""
+    """`render_rows` written in parts, as several Stores answer one call (ADR 0005, decisions 6
+    and 16): one header, and the rows of every part under it. TSV and JSON print each part as it
+    is written. A table is one table, aligned over every row it shows: on a terminal its first
+    `TERMINAL_ROWS` rows, printed once that many are held or at `close`, then the count line;
+    elsewhere every row, at `close`."""
 
     def __init__(
         self, out: TextIO, columns: Sequence[str], *, format: str | None, terminal: bool
@@ -176,22 +177,20 @@ class RowStream:
         self._terminal = terminal
         self._limit = TERMINAL_ROWS if terminal and self._chosen == "table" else None
         self._started = False
-        self._shown = 0
+        self._shown: list[list[str]] = []
         self.n = 0
 
     def write(self, part: Iterable[Mapping[str, object]]) -> None:
-        """Print the rows of `part`, and the header before the first part."""
+        """Take the rows of `part`: printed now in TSV or JSON, the header before the first."""
         iterator = iter(part)
         if self._chosen == "table":
-            room = None if self._limit is None else self._limit - self._shown
-            shown = [[_text(v) for v in _cells(self.columns, row).values()]
-                     for row in islice(iterator, room)]  # fmt: skip
-            lines = list(_aligned([list(self.columns), *shown]))
-            for line in lines[1:] if self._started else lines:
-                self._out.write(line + "\n")
-            self._started = True
-            self._shown += len(shown)
-            self.n += len(shown) + sum(1 for _ in iterator)
+            room = None if self._limit is None else self._limit - len(self._shown)
+            held = [[_text(v) for v in _cells(self.columns, row).values()]
+                    for row in islice(iterator, room)]  # fmt: skip
+            self._shown += held
+            self.n += len(held) + sum(1 for _ in iterator)
+            if held and self._limit is not None and len(self._shown) == self._limit:
+                self._table()  # no later row is shown: print the table now
             return
         if not self._started and self._chosen == "tsv":
             self._out.write("\t".join(self.columns) + "\n")
@@ -204,13 +203,21 @@ class RowStream:
                 self._out.write(json.dumps(_jsonable(cells), allow_nan=False) + "\n")
             self.n += 1
 
-    def close(self) -> int:
-        """Print the header if no part was written, and on a terminal the count line; return how
-        many rows every part held."""
+    def _table(self) -> None:
         if not self._started:
+            for line in _aligned([list(self.columns), *self._shown]):
+                self._out.write(line + "\n")
+            self._started = True
+
+    def close(self) -> int:
+        """Print the header if nothing printed it, a table's rows, and on a terminal the count
+        line; return how many rows every part held."""
+        if self._chosen == "table":
+            self._table()
+            if self._terminal:
+                self._out.write(_count_line(self.n, len(self._shown)) + "\n")
+        elif not self._started:
             self.write(())
-        if self._chosen == "table" and self._terminal:
-            self._out.write(_count_line(self.n, self._shown) + "\n")
         return self.n
 
 

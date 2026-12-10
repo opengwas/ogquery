@@ -3,7 +3,9 @@ and 12; opengwas/ogquery#52).
 
 With a catalogue, it searches its full-text index for every word of TEXT, filtered by
 `--ancestry` and `--trait` (`ogquery.catalog.reader.Catalog.analyses`), and by `-s`, a GWAS
-Store's ID, each Store named in turn (`ogquery.cli.across`). With `-s PATH`, it lists that
+Store's ID, each Store named in turn (`ogquery.cli.across`). Without `-s` it is one search of
+the catalogue, which opens no Store, its rows in catalogue Store order and the best match first
+within each Store. With `-s PATH`, it lists that
 Store's own `analyses.tsv` under the same columns, `ancestry` being its `assigned_ancestry`; a
 search of it is a usage error.
 """
@@ -64,6 +66,8 @@ def run(arguments: argparse.Namespace) -> int:
             rows = every.analyses(
                 arguments.text, ancestry=arguments.ancestry, trait=arguments.trait
             )
+        # catalogue Store order, as `ask_each` asks Stores; the best match first within each
+        rows.sort(key=lambda row: str(row["store_id"]))
         render_rows(
             sys.stdout, ANALYSIS_COLUMNS, rows,
             format=arguments.format, terminal=is_terminal(sys.stdout),

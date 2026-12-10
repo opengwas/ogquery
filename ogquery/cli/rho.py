@@ -4,9 +4,9 @@ Analysis's row, or the matrix (ADR 0005, decisions 3 and 26; opengwas/ogquery#51
 Rho is within one Store: the one `-s` names, or the one that holds the Analyses asked
 (`ogquery.cli.across`). Pairs, and a row, print `store_id, a, b, rho, support` (`rho`,
 `rho_row`'s `n_null`); `--square` the labelled matrix of `rho_matrix` over the Analyses named,
-or all of them. A Ragged Store named with `-s` is refused by name (skipped where the catalogue
-lists it), as is a Dense or Hybrid Store with no Rho Matrix: an empty answer would read as no
-Rho.
+or all of them. A Ragged Store, and a Dense or Hybrid Store with no Rho Matrix, are refused by
+name where `-s` named them, and skipped where the catalogue lists them, before any Store is
+asked: an empty answer would read as no Rho.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import Any
 
 from ogquery.cli.across import Emit, Target, ask_each
 from ogquery.cli.answers import add_inputs, asked, query_of
-from ogquery.cli.common import Refused, UsageError, add_format, add_store, example
+from ogquery.cli.common import UsageError, add_format, add_store, example
 from ogquery.cli.inputs import ANALYSIS_HEADERS
 from ogquery.enums import PrimaryStorageLayout
 from ogquery.facade import HybridStoreQuery, StoreQuery
@@ -66,8 +66,16 @@ def run(arguments: argparse.Namespace) -> int:
     named = [arguments.row] if arguments.row is not None else ids
     return ask_each(
         arguments, "rho", lambda target, emit: _ask(arguments, target, emit), layouts=layouts,
-        analyses=named or None, one_store=True,
+        cannot=_no_rho, analyses=named or None, one_store=True,
     )  # fmt: skip
+
+
+def _no_rho(target: Target) -> str | None:
+    """What a Dense or Hybrid Store lacks to answer Rho: a Rho Matrix (an empty answer would
+    read as no Rho)."""
+    with query_of(target) as query:
+        assert isinstance(query, StoreQuery | HybridStoreQuery)
+        return None if query.rho_reader() is not None else "no Rho Matrix"
 
 
 def _ask(arguments: argparse.Namespace, target: Target, emit: Emit) -> list[str]:
@@ -75,8 +83,6 @@ def _ask(arguments: argparse.Namespace, target: Target, emit: Emit) -> list[str]
     ids = list(target.analyses)
     with query_of(target) as query:
         assert isinstance(query, StoreQuery | HybridStoreQuery)
-        if query.rho_reader() is None:
-            raise Refused(f"{target.store.location} holds no Rho Matrix")
         columns: tuple[str, ...] = PAIR_COLUMNS
         rows: Iterator[dict[str, Any]]
         if arguments.square or arguments.matrix:
