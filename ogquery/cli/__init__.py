@@ -25,18 +25,20 @@ import traceback
 from collections.abc import Sequence
 
 from ogquery.analyses import UnknownAnalysisError
-from ogquery.cli import info, ld, top_hits
+from ogquery.cli import cis, gwas, info, ld, lookup, phewas, region, rho, top_hits, variants
 from ogquery.cli.common import Refused, UsageError, example
 from ogquery.clumped_top_hits import ClumpUnavailable
 from ogquery.format import CpraNormalFormMismatch
 from ogquery.identity import VariantNormalisationError
+from ogquery.indexed import IndexedSubsetError
 from ogquery.ld.format import InputError, Refusal
 from ogquery.opening import GenotypeExtraMissing, HttpExtraMissing
 from ogquery.render import ANSWERED, INTERNAL_ERROR, REFUSED, USAGE_ERROR, write_error
+from ogquery.rho import OverflowOnlyAnalysisError
 from ogquery.top_hits import MalformedClumps, UnstoredThresholdError
 
 #: Every verb, in the order `--help` lists them.
-VERBS = (info, top_hits, ld)
+VERBS = (info, variants, phewas, region, gwas, lookup, top_hits, cis, rho, ld)
 
 #: What the library refuses a request with: each exits `REFUSED`. They share no base class.
 REFUSALS: tuple[type[Exception], ...] = (
@@ -51,6 +53,8 @@ REFUSALS: tuple[type[Exception], ...] = (
     ClumpUnavailable,
     MalformedClumps,
     CpraNormalFormMismatch,
+    IndexedSubsetError,
+    OverflowOnlyAnalysisError,
 )
 
 def _parser() -> argparse.ArgumentParser:
