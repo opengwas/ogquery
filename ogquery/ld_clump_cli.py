@@ -72,9 +72,9 @@ class Hit:
     input_key: str
     key: str
     changes: tuple[str, ...]
-    p_text: str
-    p: float
-    score: float
+    p_text: str = ""
+    p: float = math.nan
+    score: float = math.nan
     unsupported: bool = False
 
 
@@ -84,10 +84,12 @@ class Hits:
     hits: tuple[Hit, ...]
 
 
-def read_hits(path: str | Path) -> Hits:
+def read_hits(path: str | Path, *, ranked: bool = True) -> Hits:
     """The hits of the TSV at `path`, each key normalised and each value checked; an `InputError`
     naming the physical line (the reader's own count, so a blank line or a quoted field spanning
-    lines is counted) and column of the first value that is not one, or a column named twice."""
+    lines is counted) and column of the first value that is not one, or a column named twice.
+    Unless `ranked`, only the key column is read (`ld proxies` and `ld matrix`): `p` and `z`, if
+    present, are ignored, and a hit has no p or score."""
     where = str(path)
     try:
         handle = Path(path).open(newline="", encoding="utf-8")
@@ -104,7 +106,7 @@ def read_hits(path: str | Path) -> Hits:
             raise InputError(
                 f"{where} needs one key column, named alid or cpra; it has {list(columns)}"
             )
-        if "p" not in columns:
+        if ranked and "p" not in columns:
             raise InputError(f"{where} has no p column; it has {list(columns)}")
         key_column, has_z = keyed[0], "z" in columns
         hits = []
@@ -114,13 +116,19 @@ def read_hits(path: str | Path) -> Hits:
             if row:  # not a blank line
                 # A short row lacks its last columns, which are then refused as missing values.
                 fields = dict(zip(columns, row, strict=False))
-                hits.append(_hit(fields, start, where, key_column, has_z))
+                hits.append(_hit(fields, start, where, key_column, has_z, ranked))
             start = reader.line_num + 1
     return Hits(where, tuple(hits))
 
 
-def _hit(row: dict[str, str], line: int, where: str, key_column: str, has_z: bool) -> Hit:
+def _hit(
+    row: dict[str, str], line: int, where: str, key_column: str, has_z: bool, ranked: bool
+) -> Hit:
     at = f"{where} line {line}"
+    if not ranked:
+        input_key = row.get(key_column) or ""
+        key, changes, unsupported = _normalised(input_key, f"{at}, column {key_column}")
+        return Hit(line, input_key, key, changes, unsupported=unsupported)
     p = _number(row, "p", at)
     if not 0 <= p <= 1:
         raise InputError(f"{at}, column p: {p!r} is not a p-value in [0, 1]")
@@ -231,19 +239,7 @@ def clump_hits(
     """Clump `hits` against `store` with `LDStore.clump` and write its answer to
     `<prefix>.leads.tsv`, `.clumped.tsv`, `.absent.tsv` and `.unclumped.tsv` (module docstring).
     Nothing is written when a key or the request is refused."""
-    held = set(store.chromosomes)
-    asked: list[Hit] = []
-    unheld: list[tuple[Hit, str]] = []
-    for hit in hits.hits:
-        chrom = hit.key.split(":", 1)[0]
-        if hit.unsupported:
-            unheld.append((hit, _unsupported(chrom)))
-        elif chrom not in held:
-            unheld.append((hit, _unheld(chrom)))
-        else:
-            asked.append(hit)
-    spelt = _store_spellings(store, asked, hits.path)
-    _refuse_repeats(spelt, hits.path)
+    spelt, unheld = resolve_hits(store, hits)
     keys = [hit.key for hit in spelt]
     with_p = p1 is not None or p2 is not None
     got = store.clump(
@@ -255,35 +251,35 @@ def clump_hits(
         p1=p1,
         p2=p2,
     )
-    signed = _signed_for(store)
+    signed = signed_for(store)
     key_column = key_columns(store.cpra_normal_form).key
     by_key = {hit.key: hit for hit in spelt}
     sizes = dict(zip(*np.unique(got.lead, return_counts=True), strict=True))
 
     leads = [
         [lead, by_key[lead].input_key, by_key[lead].p_text, repr(_score(got, lead)),
-         int(sizes[lead]), signed(lead), _changes(by_key[lead])]
+         int(sizes[lead]), signed(lead), changes_of(by_key[lead])]
         for lead in got.leads().tolist()
     ]  # fmt: skip
     clumped = [
         [key, by_key[key].input_key, by_key[key].p_text, repr(score), lead, repr(r),
-         signed(key), signed(lead), int(key == lead), _changes(by_key[key])]
+         signed(key), signed(lead), int(key == lead), changes_of(by_key[key])]
         for key, score, lead, r in zip(
             got.alid.tolist(), got.score.tolist(), got.lead.tolist(), got.r.tolist(), strict=True
         )
     ]  # fmt: skip
     absent_keys = set(got.absent)
     absent = [
-        [hit.input_key, hit.key, hit.p_text, NOT_IN_STORE, _changes(hit)]
+        [hit.input_key, hit.key, hit.p_text, NOT_IN_STORE, changes_of(hit)]
         for hit in spelt
         if hit.key in absent_keys
     ] + [
-        [hit.input_key, hit.key, hit.p_text, reason, _changes(hit)]
+        [hit.input_key, hit.key, hit.p_text, reason, changes_of(hit)]
         for hit, reason in unheld
     ]
     left_out = {**{key: ABOVE_P2 for key in got.above_p2}, **{key: UNLED for key in got.unled}}
     unclumped = [
-        [hit.input_key, hit.key, hit.p_text, repr(hit.score), left_out[hit.key], _changes(hit)]
+        [hit.input_key, hit.key, hit.p_text, repr(hit.score), left_out[hit.key], changes_of(hit)]
         for hit in spelt
         if hit.key in left_out
     ]
@@ -301,9 +297,43 @@ def clump_hits(
         "unclumped": (["input_key", key_column, "p", "score", "reason", "normalised"], unclumped),
     }
     for name, (header, rows) in tables.items():
-        _write(f"{prefix}.{name}.tsv", header, rows)
-    n_normalised = sum(1 for hit in [*spelt, *(hit for hit, _ in unheld)] if hit.changes)
-    return Written({name: len(rows) for name, (_, rows) in tables.items()}, prefix, n_normalised)
+        write_table(f"{prefix}.{name}.tsv", header, rows)
+    return Written(
+        {name: len(rows) for name, (_, rows) in tables.items()}, prefix, n_normalised(spelt, unheld)
+    )
+
+
+def resolve_hits(store: LDStore, hits: Hits) -> tuple[list[Hit], list[tuple[Hit, str]]]:
+    """The hits the store is asked about, each keyed as it spells it (`_store_spellings`) and no
+    variant named twice, and the hits on a chromosome it does not hold, each with its reason: the
+    one step of input handling `ld clump`, `ld proxies` and `ld matrix` share."""
+    held = set(store.chromosomes)
+    asked: list[Hit] = []
+    unheld: list[tuple[Hit, str]] = []
+    for hit in hits.hits:
+        chrom = hit.key.split(":", 1)[0]
+        if hit.unsupported:
+            unheld.append((hit, _unsupported(chrom)))
+        elif chrom not in held:
+            unheld.append((hit, _unheld(chrom)))
+        else:
+            asked.append(hit)
+    spelt = _store_spellings(store, asked, hits.path)
+    _refuse_repeats(spelt, hits.path)
+    return spelt, unheld
+
+
+def absent_rows(
+    spelt: Sequence[Hit], unheld: Sequence[tuple[Hit, str]], absent: Sequence[str]
+) -> list[list[object]]:
+    """`<prefix>.absent.tsv` of `ld proxies` and `ld matrix`: each hit the library answers absent
+    (`variant_not_in_store`), then each on an unheld chromosome, with its reason."""
+    gone = set(absent)
+    rows: list[list[object]] = [
+        [hit.input_key, hit.key, NOT_IN_STORE, changes_of(hit)] for hit in spelt if hit.key in gone
+    ]
+    rows += [[hit.input_key, hit.key, reason, changes_of(hit)] for hit, reason in unheld]
+    return rows
 
 
 def _store_spellings(store: LDStore, hits: list[Hit], where: str) -> list[Hit]:
@@ -367,7 +397,7 @@ def _refuse_repeats(hits: Sequence[Hit], where: str) -> None:
         first[name] = hit.line
 
 
-def _signed_for(store: LDStore) -> Callable[[str], str]:
+def signed_for(store: LDStore) -> Callable[[str], str]:
     """The allele of a stored key its r is signed for: A1 in a sorted store, ALT in a CPRA one.
     The store's form says which allele (`CpraNormalForm.signed_for`), and its `key_columns` the
     order of the key's two alleles; a form signing for neither is refused (ValueError)."""
@@ -381,12 +411,17 @@ def _score(got: Clumps, key: str) -> float:
     return float(got.score[got.alid == key][0])
 
 
-def _changes(hit: Hit) -> str:
+def n_normalised(spelt: Sequence[Hit], unheld: Sequence[tuple[Hit, str]]) -> int:
+    """How many hits had their key changed."""
+    return sum(1 for hit in [*spelt, *(hit for hit, _ in unheld)] if hit.changes)
+
+
+def changes_of(hit: Hit) -> str:
     """What changed in `hit`'s key, comma-separated."""
     return ",".join(hit.changes)
 
 
-def _write(path: str, header: list[str], rows: list[list[object]]) -> None:
+def write_table(path: str, header: list[str], rows: list[list[object]]) -> None:
     with open(path, "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(header)
