@@ -28,7 +28,15 @@ from ogquery.ld_clump_cli import (
     resolve_hits,
     signed_for,
 )
-from ogquery.render import ANSWERED, NOTHING_FOUND, is_terminal, render_rows
+from ogquery.render import (
+    ANSWERED,
+    NOTHING_FOUND,
+    is_terminal,
+    render_rows,
+    write_absent,
+    write_summary,
+)
+from ogquery.top_hits import CLUMPS_KB, CLUMPS_THRESHOLD
 
 STATUSES = ("lead", "clumped", "below_p2", "unled", "absent")
 
@@ -58,20 +66,14 @@ def add_parser(
         "--r2", type=float, help="join at r² above this (default: the store's t_far)"
     )
     parser.add_argument(
-        "--window", default="8000kb", help="join within this, in kb or mb (default 8000kb)"
-    )
-    parser.add_argument(
-        "--p1",
-        type=float,
-        default=5e-8,
-        help="only a hit with p below this may lead (default 5e-8)",
-    )
-    parser.add_argument(
-        "--p2",
-        type=float,
-        default=5e-8,
-        help="only a hit with p below this may join (default 5e-8)",
-    )
+        "--window", default=f"{CLUMPS_KB}kb",
+        help=f"join within this, in kb or mb (default {CLUMPS_KB}kb)",
+    )  # fmt: skip
+    for name, what in (("--p1", "lead"), ("--p2", "join")):
+        parser.add_argument(
+            name, type=float, default=CLUMPS_THRESHOLD,
+            help=f"only a hit with p below this may {what} (default {CLUMPS_THRESHOLD:g})",
+        )  # fmt: skip
     return parser
 
 
@@ -133,7 +135,14 @@ def run(arguments: argparse.Namespace) -> int:
     )  # fmt: skip
     counts = {s: sum(1 for row in rows if row["status"] == s) for s in STATUSES}
     summary = ", ".join(f"{n} {'leads' if s == 'lead' else s}" for s, n in counts.items())
-    print(
-        f"ogquery clump: {summary}; {n_normalised(spelt, unheld)} keys normalised", file=sys.stderr
+    write_absent(
+        sys.stderr,
+        [(h.input_key, why) for h, why in absent_hits(spelt, unheld, got.absent)],
+        format=arguments.format,
     )
+    normalised = n_normalised(spelt, unheld)
+    write_summary(
+        sys.stderr, "clump", {**counts, "normalised": normalised},
+        f"{summary}; {normalised} keys normalised", format=arguments.format,
+    )  # fmt: skip
     return NOTHING_FOUND if rows and counts["absent"] == len(rows) else ANSWERED

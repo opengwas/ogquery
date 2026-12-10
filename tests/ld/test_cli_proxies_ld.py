@@ -85,7 +85,7 @@ def test_proxies_default_to_the_librarys_r2_and_window(
     key = _hits(1)[0][0]
     assert main(["proxies", "-s", str(TEST_STORE), key]) == 0
     assert main(["proxies", "-s", str(TEST_STORE), key, "--r2", "0.5", "--window", "2mb"]) == 0
-    assert seen == [{}, {"r2": 0.5, "kb": 2000.0}]
+    assert seen == [{"r2": 0.8, "kb": 500.0}, {"r2": 0.5, "kb": 2000.0}]
 
 
 @pytest.mark.parametrize("window", ["500", "10000"])
@@ -100,9 +100,10 @@ def test_a_setting_the_store_cannot_answer_is_refused_naming_its_limits(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     key = _hits(1)[0][0]
-    status, rows, err = _run(capsys, "proxies", "-s", str(TEST_STORE), key, "--r2", "0.001")
+    args = ("proxies", "-s", str(TEST_STORE), key)
+    status, rows, err = _run(capsys, *args, "--r2", "0.001", "--window", "10mb")
     assert (status, rows) == (3, []) and "t_far=0.027" in err
-    status, rows, err = _run(capsys, "proxies", "-s", str(TEST_STORE), key, "--window", "20mb")
+    status, rows, err = _run(capsys, *args, "--window", "20mb")
     assert (status, rows) == (3, []) and "10,000,000 bp" in err
 
 
@@ -265,3 +266,14 @@ def test_variants_and_a_region_are_not_asked_together_or_neither(
     key = _keys()[0]
     assert main(["ld", "-s", str(TEST_STORE), key, "--region", "21:1-100"]) == 2
     assert capsys.readouterr().err.count("name variants, or a --region") == 2
+
+
+def test_square_names_the_allele_each_r_is_signed_for(capsys: pytest.CaptureFixture[str]) -> None:
+    status, rows, _ = _run(
+        capsys, "ld", "-s", str(TEST_STORE), "21:14899559:C:A", "21:30694908:CA:C", "--square"
+    )
+    assert status == 0
+    assert [(r["alid"], r["signed_for"]) for r in rows] == [
+        ("21:14899559:A:C", "A"),
+        ("21:30694908:C:CA", "C"),
+    ]

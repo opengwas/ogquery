@@ -27,13 +27,11 @@ from __future__ import annotations
 
 import csv
 import dataclasses
-import json
 import math
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
 
 from ogquery.alid import ReferenceFirstIndel, ReversedSnv, cpra_locus
 from ogquery.cpra_query import ParsedCpra
@@ -151,18 +149,23 @@ def _hit(
 
 def _ranking(row: dict[str, str], at: str, columns: set[str]) -> tuple[str, float, float]:
     """A hit's p as written, as a number, and its score: `|z|` with a z column, else
-    `-log10(p)`, from `log10_p` where there is a column of it. With no `p` column, p is
-    `10**log10_p`. A short row lacks its last columns: each is read, and refused as missing."""
+    `-log10(p)`, from `log10_p` where there is a column of it. With a `log10_p` column p is
+    `10**log10_p`, never the rounded text; the text is the `p` column's, else written from it.
+    A short row lacks its last columns: each is read, and refused as missing."""
     log10_p = _number(row, "log10_p", at) if "log10_p" in columns else None
+    if log10_p is not None and log10_p > 0:
+        raise InputError(f"{at}, column log10_p: {log10_p!r} is not a log10 p-value, <= 0")
+    text = p_text_from_log10(log10_p) if log10_p is not None else ""
     if "p" in columns:
-        text, p = row["p"], _number(row, "p", at)
-        if not 0 <= p <= 1:
-            raise InputError(f"{at}, column p: {p!r} is not a p-value in [0, 1]")
+        written = _number(row, "p", at)
+        if not 0 <= written <= 1:
+            raise InputError(f"{at}, column p: {written!r} is not a p-value in [0, 1]")
+        text, p = row["p"], written
     else:
         assert log10_p is not None
-        if log10_p > 0:
-            raise InputError(f"{at}, column log10_p: {log10_p!r} is not a log10 p-value, <= 0")
-        text, p = p_text_from_log10(log10_p), 10.0**log10_p
+        p = 10.0**log10_p
+    if log10_p is not None:
+        p = 10.0**log10_p  # the exact value, not the rounded text's
     if "z" in columns:
         score = abs(_number(row, "z", at))
     elif log10_p is not None:
@@ -267,20 +270,6 @@ def absent_hits[H: Hit](
     chromosome, with its reason: the absent hits of all three commands."""
     gone = set(absent)
     return [(hit, NOT_IN_STORE) for hit in spelt if hit.key in gone] + list(unheld)
-
-
-def write_absent(
-    err: TextIO, absent: Sequence[tuple[Hit, str]], *, key_column: str, format: str | None
-) -> None:
-    """Each absent hit and its reason on `err`, one line each (`ogquery: absent: ...`), or one
-    JSON object each under `json` (`diagnostic` `absent`): the variants an answer lacks."""
-    for hit, reason in absent:
-        if format == "json":
-            record = {"diagnostic": "absent", "input_key": hit.input_key, key_column: hit.key,
-                      "reason": reason}  # fmt: skip
-            err.write(json.dumps(record) + "\n")
-        else:
-            err.write(f"ogquery: absent: {hit.input_key} ({reason})\n")
 
 
 def _store_spellings[H: Hit](store: LDStore, hits: list[H], where: str, unit: str) -> list[H]:

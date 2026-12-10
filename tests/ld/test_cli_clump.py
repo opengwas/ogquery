@@ -488,3 +488,51 @@ def test_every_refused_line_is_named(tmp_path: Path, capsys: pytest.CaptureFixtu
     named = re.search(r"on lines ([0-9, ]+):", err)
     assert named is not None
     assert [int(n) for n in named.group(1).split(", ")] == list(range(2, 27))
+
+
+def test_a_hit_whose_printed_p_rounds_across_p1_is_judged_by_log10_p(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """p = 5.00001e-8 prints as `5e-08` at six digits, and 4.99999447e-8 as `4.99999e-08`: the
+    rounded text must not decide who may lead; log10_p does."""
+    keys, z, _ = _hits(3)
+    p = [4.99999447e-8, 5.0000049e-8, 1e-9]  # the first passes 4.999995e-8's p1? no: it is below
+    p1 = 4.999993e-8  # above 4.99999447e-8? no: below it, though its text 4.99999e-08 is under p1
+    rows = [
+        [k, repr(float(zi)), f"{pi:.5e}", repr(math.log10(pi))]
+        for k, zi, pi in zip(keys, z, p, strict=True)
+    ]
+    hits = _write(tmp_path / "hits.tsv", ["alid", "z", "p", "log10_p"], rows)
+    status, out, _ = _clump(capsys, TEST_STORE, hits, "--p1", str(p1), "--p2", str(p1))
+    assert status == 0
+    assert [r["status"] for r in out] == ["below_p2", "below_p2", out[2]["status"]]
+    assert out[2]["status"] in ("lead", "clumped")
+
+
+def test_a_json_run_reports_absent_hits_and_the_counts_as_json_on_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    keys, z, p = _hits(5)
+    hits = _input(tmp_path / "hits.tsv", [*keys, "21:1:A:T"], np.append(z, 5.0), np.append(p, 1e-9))
+    status, _, err = _clump(capsys, TEST_STORE, hits, *OPEN, "--format", "json")
+    assert status == 0
+    records = [json.loads(line) for line in err.splitlines()]
+    assert {
+        "diagnostic": "absent",
+        "identifier": "21:1:A:T",
+        "reason": "variant_not_in_store",
+    } in records
+    summary = next(r for r in records if r["diagnostic"] == "summary")
+    assert summary["absent"] == 1 and summary["command"] == "clump"
+
+
+def test_the_defaults_are_the_stored_clumps_constants() -> None:
+    import ogquery.cli.clump as verb
+    from ogquery.top_hits import CLUMPS_KB, CLUMPS_THRESHOLD
+
+    assert (CLUMPS_KB, CLUMPS_THRESHOLD) == (8000, 5e-8)
+    parser = verb.add_parser(__import__("argparse").ArgumentParser().add_subparsers())
+    defaults = parser.parse_args(["-s", "x", "f"])
+    assert (defaults.window, defaults.p1, defaults.p2) == ("8000kb", 5e-8, 5e-8)

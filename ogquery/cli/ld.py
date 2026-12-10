@@ -4,7 +4,8 @@
 `LDStore.matrix` answers for the variants named, `LDStore.region` for a region. One row per pair
 `a, b, r` (each pair once, in the order asked, or genomic order for a region), with the allele
 each variant's r is signed for; a pair the store does not hold is NA, never filled. `--square`
-prints the labelled matrix instead. The variants the store lacks go to stderr. A region is
+prints the labelled matrix instead, each row with the allele its r is signed for. The variants
+the store lacks go to stderr. A region is
 `LDStore.region` of its centre, with the variants outside it dropped.
 """
 
@@ -28,8 +29,15 @@ from ogquery.cli.common import (
 from ogquery.cli.inputs import parse_region
 from ogquery.cli.ldinputs import add_variants, given_hits
 from ogquery.ld.format.identity import key_columns
-from ogquery.ld_clump_cli import absent_hits, n_normalised, resolve_hits, signed_for, write_absent
-from ogquery.render import ANSWERED, NOTHING_FOUND, is_terminal, render_rows
+from ogquery.ld_clump_cli import absent_hits, n_normalised, resolve_hits, signed_for
+from ogquery.render import (
+    ANSWERED,
+    NOTHING_FOUND,
+    is_terminal,
+    render_rows,
+    write_absent,
+    write_summary,
+)
 
 
 def add_parser(
@@ -52,7 +60,7 @@ def add_parser(
 
 
 def _pairs(
-    key: str, labels: Sequence[str], signed_for_: Sequence[str], r: npt.NDArray[np.float64]
+    labels: Sequence[str], signed_for_: Sequence[str], r: npt.NDArray[np.float64]
 ) -> Iterator[dict[str, object]]:
     first, second = np.triu_indices(len(labels), 1)
     for i, j in zip(first.tolist(), second.tolist(), strict=True):
@@ -83,22 +91,24 @@ def run(arguments: argparse.Namespace) -> int:
         signed = signed_for(store)
         key = key_columns(store.cpra_normal_form).key
     if arguments.square:
-        columns = [key, *labels]
+        columns = [key, "signed_for", *labels]
         rows: Iterator[dict[str, object]] | list[dict[str, object]] = [
-            {key: label, **dict(zip(labels, row, strict=True))}
+            {key: label, "signed_for": signed(label), **dict(zip(labels, row, strict=True))}
             for label, row in zip(labels, r.tolist(), strict=True)
         ]
     else:
         columns = ["a", "b", "r", "a_signed_for", "b_signed_for"]
-        rows = _pairs(key, labels, [signed(label) for label in labels], r)
+        rows = _pairs(labels, [signed(label) for label in labels], r)
     n = render_rows(
         sys.stdout, columns, rows, format=arguments.format, terminal=is_terminal(sys.stdout)
     )
     absent = absent_hits(spelt, unheld, got.absent)
-    write_absent(sys.stderr, absent, key_column=key, format=arguments.format)
-    print(
-        f"ogquery ld: {len(labels)} variants, {n} rows; {len(absent)} absent; "
-        f"{n_normalised(spelt, unheld)} keys normalised",
-        file=sys.stderr,
-    )
+    write_absent(sys.stderr, [(h.input_key, why) for h, why in absent], format=arguments.format)
+    normalised = n_normalised(spelt, unheld)
+    write_summary(
+        sys.stderr, "ld",
+        {"variants": len(labels), "rows": n, "absent": len(absent), "normalised": normalised},
+        f"{len(labels)} variants, {n} rows; {len(absent)} absent; {normalised} keys normalised",
+        format=arguments.format,
+    )  # fmt: skip
     return NOTHING_FOUND if hits is not None and len(absent) == len(hits.hits) else ANSWERED

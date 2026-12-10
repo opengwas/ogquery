@@ -4,8 +4,7 @@ opengwas/ogquery#45, #49).
 `LDStore.proxies` answers, one row per pair: the variant as the store names it (`alid` or `cpra`),
 as written (`input_key`), its proxy, the signed r, r², the distance in bp, the allele each of the
 two keys' r is signed for, and what changed in the variant's key (`normalised`). The variants the
-store lacks, and the counts, go to stderr. `--r2` and `--window` default to the library's, 0.8
-and 10,000 kb.
+store lacks, and the counts, go to stderr. `--r2` and `--window` default to 0.8 and 500 kb.
 """
 
 from __future__ import annotations
@@ -22,9 +21,15 @@ from ogquery.ld_clump_cli import (
     n_normalised,
     resolve_hits,
     signed_for,
-    write_absent,
 )
-from ogquery.render import ANSWERED, NOTHING_FOUND, is_terminal, render_rows
+from ogquery.render import (
+    ANSWERED,
+    NOTHING_FOUND,
+    is_terminal,
+    render_rows,
+    write_absent,
+    write_summary,
+)
 
 
 def add_parser(
@@ -38,17 +43,17 @@ def add_parser(
     add_store(parser)
     add_format(parser)
     add_variants(parser)
-    parser.add_argument("--r2", type=float, help="proxies at r² of at least this (default 0.8)")
     parser.add_argument(
-        "--window", help="within this, in kb or mb (default 10000kb, the library's)"
+        "--r2", type=float, default=0.8, help="proxies at r² of at least this (default 0.8)"
+    )
+    parser.add_argument(
+        "--window", default="500kb", help="within this, in kb or mb (default 500kb)"
     )
     return parser
 
 
 def run(arguments: argparse.Namespace) -> int:
-    options = {} if arguments.r2 is None else {"r2": arguments.r2}
-    if arguments.window is not None:
-        options["kb"] = parse_window(arguments.window)
+    options = {"r2": arguments.r2, "kb": parse_window(arguments.window)}
     require_kind("proxies", arguments.store, "ld")
     hits = given_hits(arguments)
     with open_ld(arguments.store) as store:
@@ -72,10 +77,13 @@ def run(arguments: argparse.Namespace) -> int:
         sys.stdout, columns, rows, format=arguments.format, terminal=is_terminal(sys.stdout)
     )
     absent = absent_hits(spelt, unheld, got.absent)
-    write_absent(sys.stderr, absent, key_column=key, format=arguments.format)
-    print(
-        f"ogquery proxies: {len(rows)} proxies of {len(spelt) - len(got.absent)} variants; "
-        f"{len(absent)} absent; {n_normalised(spelt, unheld)} keys normalised",
-        file=sys.stderr,
-    )
+    write_absent(sys.stderr, [(h.input_key, why) for h, why in absent], format=arguments.format)
+    held, normalised = len(spelt) - len(got.absent), n_normalised(spelt, unheld)
+    write_summary(
+        sys.stderr, "proxies",
+        {"proxies": len(rows), "variants": held, "absent": len(absent), "normalised": normalised},
+        f"{len(rows)} proxies of {held} variants; {len(absent)} absent; "
+        f"{normalised} keys normalised",
+        format=arguments.format,
+    )  # fmt: skip
     return NOTHING_FOUND if len(absent) == len(hits.hits) else ANSWERED
