@@ -34,12 +34,14 @@ from ogquery.top_hits import (
 if TYPE_CHECKING:
     from ogquery.ld import LDStore
 
-# The lead markers of a clump, as opengwasdb's `clumps.py` stores them (ADR 0106): a row with
-# none of these has a lead index >= 0. `CLUMP_MARKERS` names each as opengwasdb and ogdb-api do.
-ABSENT = -1  # the row is not in the LD Store
-IMPUTED = -2  # the row is imputed, so not clumped
-AMBIGUOUS = -3  # the row's variant matches more than one LD Store variant
-NOT_CLUMPED = -4  # the row was never clumped
+# The lead markers of a clump, as opengwasdb's `clumps.py` stores them (opengwasdb ADR 0106): a
+# row with none of these has a lead index >= 0. `CLUMP_MARKERS` names each as opengwasdb and
+# ogdb-api do, and is the one owner of the labels `_result` gives the three a row can carry.
+ABSENT = -1  # the row's variant is not in the LD Store
+IMPUTED = -2  # the row is imputed, so it is not clumped
+AMBIGUOUS = -3  # an observed reference-first indel whose reverse on the Store Release's Variant
+#                 Axis shares its sorted key (§6)
+NOT_CLUMPED = -4  # every row of an Analysis that was not clumped (§7)
 CLUMP_MARKERS: Mapping[int, str] = MappingProxyType(
     {ABSENT: "absent", IMPUTED: "imputed", AMBIGUOUS: "ambiguous", NOT_CLUMPED: "not_clumped"}
 )
@@ -155,9 +157,8 @@ def _result(
     public_lead[clumped] = associations.variant_index[lead[clumped]]
     labels = np.full(len(lead), "member", dtype=object)
     labels[lead == np.arange(len(lead))] = "lead"
-    labels[lead == ABSENT] = "absent"
-    labels[lead == IMPUTED] = "imputed"
-    labels[lead == AMBIGUOUS] = "ambiguous"
+    for marker in (ABSENT, IMPUTED, AMBIGUOUS):
+        labels[lead == marker] = CLUMP_MARKERS[marker]
     return ClumpedTopHits(
         associations, public_lead, r, labels, np.full(len(lead), source, dtype=object),
         configurations,

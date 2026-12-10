@@ -79,6 +79,8 @@ PUBLIC_NAMES: dict[str, tuple[str, ...]] = {
     "ogquery.assembly": (
         "normalise_build",
     ),
+    # ogquery's own additions (#40), not from the opengwasdb-generated list: keep them when
+    # `scripts/public_names.py` regenerates it. `ogquery.clumped_top_hits` and `ogquery.ld.format`.
     "ogquery.clumped_top_hits": (
         "ABSENT",
         "AMBIGUOUS",

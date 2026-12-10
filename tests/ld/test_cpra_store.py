@@ -273,24 +273,34 @@ def test_the_join_guard_pairs_each_release_with_its_own_kind_of_store(built: Pat
         require_ld_joinable(elsewhere, cpra)
 
 
-def test_a_release_form_and_an_opened_release_pass_the_clump_join_guard(built: Path) -> None:
+def test_a_release_form_and_an_opened_release_pass_the_clump_join_guard(
+    built: Path, tmp_path: Path
+) -> None:
+    from contract_reader import RELEASES
+    from format_0_4 import copy_as_0_4
+
     from ogquery.ld.format import ReleaseForm
-    from ogquery.release import StoreRelease
+    from ogquery.release import open_release
 
     cpra, old = ogquery.ld.open(built), ogquery.ld.open(TEST_STORE)
     variants = cpra.variants_in("22", 1, 60_000_000)
     assert isinstance(variants, CpraVariants)
     names = list(variants.cpra[:5])
-    right = ReleaseForm(RELEASE_0_4.release_id, RELEASE_0_4.cpra_normal_form)
+    score = np.arange(5, dtype=float)
+    release = open_release(copy_as_0_4(RELEASES / "dense_observed", tmp_path))
+    form = ReleaseForm(release.release_id, release.cpra_normal_form)
+    assert release.cpra_normal_form == RELEASE_0_4.cpra_normal_form
+    # An opened StoreRelease is a FormHolder as it stands, and answers as its form does.
+    by_release = cpra.clump(names, score, r2=0.5, kb=1000, release=release)
+    by_form = cpra.clump(names, score, r2=0.5, kb=1000, release=form)
+    assert repr(by_release) == repr(by_form)
     wrong = ReleaseForm(RELEASE_0_3.release_id, RELEASE_0_3.cpra_normal_form)
-    cpra.clump(names, np.ones(5), r2=0.5, kb=1000, release=right)
     with pytest.raises(CpraNormalFormMismatch, match="r3"):
-        cpra.clump(names, np.ones(5), r2=0.5, kb=1000, release=wrong)
-    with pytest.raises(CpraNormalFormMismatch, match="r4"):
-        old.clump(names, np.ones(5), r2=0.5, kb=1000, release=right)
-    # An opened StoreRelease is a FormHolder as it stands: no adapter between it and the guard.
-    assert isinstance(StoreRelease.release_id, property)
-    assert isinstance(StoreRelease.cpra_normal_form, property)
+        cpra.clump(names, score, r2=0.5, kb=1000, release=wrong)
+    with pytest.raises(CpraNormalFormMismatch, match=release.release_id):
+        old.clump(names, score, r2=0.5, kb=1000, release=release)
+    with pytest.raises(CpraNormalFormMismatch, match=release.release_id):
+        old.clump(names, score, r2=0.5, kb=1000, release=form)
 
 
 def test_opening_a_cpra_store_beside_a_sorted_form_warns(built: Path) -> None:
