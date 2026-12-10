@@ -181,7 +181,9 @@ class LDStore:
         True exactly where `matrix`, `proxies` and `clump` find the ALID present, and False where
         they report it absent, a malformed ALID included. An indel spelt reference first is
         refused (`ogquery.alid.ReferenceFirstIndel`), as those queries refuse it, rather than
-        answered False: the store would hold that variant under its sorted ALID.
+        answered False: the store would hold that variant under its sorted ALID. So is an SNV
+        spelt with its alleles reversed (`ogquery.alid.ReversedSnv`), and in a CPRA store a CPRA
+        whose REF and ALT swapped the store holds.
         """
         with self._reader.request():
             found: npt.NDArray[np.bool_] = self._reader.rows_of(alids) >= 0

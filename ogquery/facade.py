@@ -531,7 +531,14 @@ class _StoreQueryBase:
         self, result: Mapping[str, np.ndarray], *, include_variant_info: bool = False
     ) -> Iterator[dict[str, object]]:
         """Resolve a raw (index-keyed) result to human-readable rows (issue #104);
-        see `ogquery.resolve.resolve_rows`."""
+        see `ogquery.resolve.resolve_rows`.
+
+        This is how a Top Hit gets its public identity. `result` is one this query returned
+        (stamped with this release's spaces); any other is refused. Each row carries
+        `chromosome`, `position` and a key whose column name states the convention: `alid`
+        with `effect_allele` and `other_allele` at 0.3.0, `cpra` with `ref` and `alt` at
+        0.4.0. `include_variant_info=True` adds `rsid` and `source_alid` (`source_cpra` at
+        0.4.0). A variant index outside the release's space is refused."""
         return resolve_rows(
             self._analyses, self._variant_axis, result, include_variant_info=include_variant_info
         )

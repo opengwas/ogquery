@@ -31,9 +31,15 @@ import numpy as np
 import numpy.typing as npt
 import zarr
 
-from ogquery.alid import cpra_locus, refuse_reference_first_indel, sorted_alid_locus
+from ogquery.alid import (
+    ReversedSnv,
+    cpra_locus,
+    refuse_reference_first_indel,
+    refuse_reversed_snv,
+    sorted_alid_locus,
+)
 from ogquery.cpra import trim_alleles
-from ogquery.cpra_query import NotNormalCpra
+from ogquery.cpra_query import NotNormalCpra, parse_cpra
 from ogquery.format import CpraNormalForm
 from ogquery.ld.format import InputError, Provenance
 from ogquery.ld.format.geometry import (
@@ -308,8 +314,10 @@ class VariantTable:
         instead (`_judge_miss`), so Absent never reads as "not in the panel": in a sorted store a
         deletion's ALID spelt reference first, as a GWAS Store of format 0.2.2 to 0.3.x spells it
         (ADR 0079), raises `ogquery.alid.ReferenceFirstIndel`, since the store holds it under the
-        swapped ALID; in a CPRA store a CPRA that is not normal by shape raises
-        `ogquery.cpra_query.NotNormalCpra`, naming the trimmed one. Only a miss is judged, so a
+        swapped ALID, and an SNV's ALID spelt with its alleles reversed raises
+        `ogquery.alid.ReversedSnv`; in a CPRA store a CPRA that is not normal by shape raises
+        `ogquery.cpra_query.NotNormalCpra`, naming the trimmed one, and a CPRA whose swapped
+        REF and ALT the store holds raises `ReversedSnv`. Only a miss is judged, so a
         hit costs nothing.
 
         In a sorted store the reverse is silent, and no reader can refuse it: an insertion's
@@ -336,11 +344,14 @@ class VariantTable:
 
     def _judge_miss(self, key: str) -> None:
         """Refuse a key a store of this form could never hold under that spelling, rather than
-        call it Absent. A sorted store refuses a reference-first indel ALID; a CPRA store refuses
-        a CPRA that is not normal by shape, naming the trimmed one (ADR 0108 §9, item 5), since
-        Absent would read as "not in the panel"."""
+        call it Absent. A sorted store refuses a reference-first indel ALID and an SNV ALID spelt
+        with its alleles reversed; a CPRA store refuses a CPRA that is not normal by shape,
+        naming the trimmed one (ADR 0108 §9, item 5), and one whose REF and ALT swapped the store
+        holds (`ReversedSnv`), since Absent would read as "not in the panel"."""
         if self._form == SORTED_FORM:
-            refuse_reference_first_indel(key, f"the Store at {self.location}")
+            where = f"the Store at {self.location}"
+            refuse_reference_first_indel(key, where)
+            refuse_reversed_snv(key, where)
             return
         locus = cpra_locus(key)
         if locus is None:
@@ -350,6 +361,13 @@ class VariantTable:
         if (position, trimmed_ref, trimmed_alt) != (locus[1], ref, alt):
             raise NotNormalCpra(
                 key, f"{locus[0]}:{position}:{trimmed_ref}:{trimmed_alt}"
+            )
+        swapped = parse_cpra(key).swapped()
+        if self._found_rows([swapped])[0] >= 0:
+            raise ReversedSnv(
+                f"{key} spells a CPRA with REF and ALT reversed, but the Store at "
+                f"{self.location} holds {swapped}, and r there is signed for {ref}, the "
+                f"stored ALT, not {alt}"
             )
 
     def _found_rows(self, alids: Sequence[str]) -> npt.NDArray[np.int64]:
