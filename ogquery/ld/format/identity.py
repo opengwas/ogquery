@@ -170,6 +170,18 @@ class FormHolder(Protocol):
     def release_id(self) -> str: ...
 
 
+@dataclass(frozen=True)
+class ReleaseForm:
+    """A release's id and key form, for `LDStore.clump(release=)` when no `StoreRelease` is open.
+
+    An opened `StoreRelease` is already a `FormHolder`; build the form with
+    `ogquery.format.parse_cpra_normal_form`.
+    """
+
+    release_id: str
+    cpra_normal_form: CpraNormalForm
+
+
 def require_ld_joinable(release: FormHolder, store: FormHolder) -> None:
     """Raise `CpraNormalFormMismatch` unless `release`'s variants may be looked up in `store`.
 
@@ -202,6 +214,7 @@ __all__ = [
     "SORTED_COLUMNS",
     "SORTED_FORM",
     "KeyColumns",
+    "ReleaseForm",
     "carries_cpra",
     "cpra_entry",
     "form_of_root",

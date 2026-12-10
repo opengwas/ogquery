@@ -264,16 +264,23 @@ def test_the_threshold_is_passed_only_when_given(
 
 
 def test_the_output_is_accepted_unchanged_by_ld_clump(
-    layout_release: ClumpedFixture,  # noqa: F811 -- the imported fixture
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    pytest.importorskip("ogquery.ld_clump_cli", reason="#43 has not merged into this branch")
-    status = main(["top-hits", str(layout_release.path), "--analysis", ANALYSIS])
-    assert status == 0
+    """On the LD Test Store, whose chromosome 21 the bundle's variants are named on. The clumped
+    fixtures name one indel in both spellings, which `ld clump` refuses as two lines naming one
+    variant, so a bundle release is used."""
+    path = RELEASES / "dense_observed"
+    assert main(["top-hits", str(path), "--analysis", _first_analysis(path)]) == 0
     hits = tmp_path / "hits.tsv"
     hits.write_text(capsys.readouterr().out, encoding="utf-8")
     prefix = tmp_path / "out"
     argv = ["ld", "clump", str(LD_STORE), str(hits), str(prefix), "--r2", "0.5", "--kb", "5000"]
     assert main(argv) == 0
-    assert list(tmp_path.glob("out*"))
+    assert sorted(p.name for p in tmp_path.glob("out*")) == [
+        f"out.{kind}.tsv" for kind in ("absent", "clumped", "leads", "unclumped")
+    ]
+    written = sum(
+        len((tmp_path / f"out.{kind}.tsv").read_text(encoding="utf-8").splitlines()) - 1
+        for kind in ("absent", "clumped", "unclumped")
+    )
+    assert written == len(hits.read_text(encoding="utf-8").splitlines()) - 1 > 0
