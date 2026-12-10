@@ -79,6 +79,16 @@ PUBLIC_NAMES: dict[str, tuple[str, ...]] = {
     "ogquery.assembly": (
         "normalise_build",
     ),
+    # ogquery's own additions (#40), not from the opengwasdb-generated list: keep them when
+    # `scripts/public_names.py` regenerates it. `ogquery.clumped_top_hits` and `ogquery.ld.format`.
+    "ogquery.clumped_top_hits": (
+        "ABSENT",
+        "AMBIGUOUS",
+        "CLUMP_MARKERS",
+        "IMPUTED",
+        "NOT_CLUMPED",
+    ),
+    "ogquery.ld.format": ("ReleaseForm",),
     "ogquery.associations": (
         "Associations",
         "Cells",
@@ -577,3 +587,13 @@ def test_the_clumps_and_range_names_this_catch_up_added_are_listed() -> None:
     assert "declares_clumps_of" in PUBLIC_NAMES["ogquery.top_hits"]
     assert "narrowed_range_question" in PUBLIC_NAMES["ogquery.digests"]
     assert "RANGE_ROWS_ASKED" in PUBLIC_NAMES["ogquery.digests"]
+
+
+def test_the_clump_markers_keep_opengwasdb_s_values_and_names() -> None:
+    # Literal, as opengwasdb/clumps.py has them: ogquery cannot import opengwasdb.
+    from ogquery.clumped_top_hits import ABSENT, AMBIGUOUS, CLUMP_MARKERS, IMPUTED, NOT_CLUMPED
+
+    assert (ABSENT, IMPUTED, AMBIGUOUS, NOT_CLUMPED) == (-1, -2, -3, -4)
+    assert dict(CLUMP_MARKERS) == {
+        -1: "absent", -2: "imputed", -3: "ambiguous", -4: "not_clumped",
+    }
