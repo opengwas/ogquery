@@ -13,7 +13,7 @@ import json
 import math
 import shutil
 import subprocess
-import sys
+import sysconfig
 from pathlib import Path
 from typing import Any
 
@@ -126,8 +126,9 @@ def test_json_maps_nan_to_null(
 
 
 def test_the_installed_script_runs_ld_info() -> None:
-    script = shutil.which("ogquery", path=str(Path(sys.executable).parent))
-    assert script is not None, "the `ogquery` entry point is installed beside the interpreter"
+    # The interpreter's scripts directory: beside it on POSIX, its `Scripts` folder on Windows.
+    script = shutil.which("ogquery", path=sysconfig.get_path("scripts"))
+    assert script is not None, "the `ogquery` entry point is installed with the package"
     done = subprocess.run(
         [script, "ld", "info", str(TEST_STORE), "--json"],
         capture_output=True, text=True, check=False,
