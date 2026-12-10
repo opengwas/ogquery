@@ -29,6 +29,7 @@ from collections.abc import Sequence
 
 import ogquery.ld
 from ogquery import top_hits_cli
+from ogquery.identity import VariantNormalisationError
 from ogquery.ld.format import InputError, Refusal
 from ogquery.ld.store.reader import PartnerRowsMissing
 from ogquery.ld_clump_cli import clump_hits, read_hits
@@ -215,6 +216,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     try:
         status: int = arguments.run(arguments)
-    except (Refusal, InputError, GenotypeExtraMissing, HttpExtraMissing) as error:
+    except (
+        Refusal, InputError, VariantNormalisationError, GenotypeExtraMissing, HttpExtraMissing,
+    ) as error:
         return _refused(str(error))
     return status

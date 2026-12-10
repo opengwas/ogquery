@@ -180,6 +180,9 @@ release refuses a tier it does not store, and a Ragged release scans for it. An 
 refused or unopenable release or LD Store, or `--ld-store`, `--r2` or `--kb` without `--clump`
 exits 2 with the reason on stderr.
 
+A Top Hit whose `p` is missing is written as `nan`, and `ogquery ld clump` refuses that line,
+naming it, so such output does not feed `ld clump` unchanged.
+
 ## Develop
 
 ```bash
