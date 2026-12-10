@@ -138,11 +138,12 @@ names is used. Each change is recorded in the hit's `normalised` column. It writ
 | `out/bmi.absent.tsv` | each hit the store does not hold, with its reason: `variant_not_in_store`, `chromosome_<c>_not_in_store` (an alt contig, Y, MT, X where the store has none) or `chromosome_<c>_unsupported` |
 | `out/bmi.unclumped.tsv` | each hit `--p2` left out (`above_p2`) or no lead reached (`unled`) |
 
-An absent hit's LD is unknown: it has not been shown independent. A malformed value, a p of 0
-with no `z`, a column named twice, two lines naming one variant the store is asked for, or a
-key the store refuses otherwise exits 2 naming every such line, and nothing is written; so does a
-request the store's limits refuse. Each output's key column is named as the store names its keys,
-`alid` or `cpra`.
+An absent hit's LD is unknown: it has not been shown independent. Nothing is written when the
+run exits 2: a column named twice exits naming the column; a malformed value, or a p of 0 with
+no `z`, naming its line and column; two lines naming one variant the store is asked for, naming
+both lines; keys the store refuses otherwise, naming every affected line; and a request the
+store's limits refuse, with the refusal. Each output's key column is named as the store names
+its keys, `alid` or `cpra`.
 
 ## Develop
 

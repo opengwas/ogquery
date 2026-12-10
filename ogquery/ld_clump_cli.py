@@ -107,13 +107,16 @@ def read_hits(path: str | Path) -> Hits:
         if "p" not in columns:
             raise InputError(f"{where} has no p column; it has {list(columns)}")
         key_column, has_z = keyed[0], "z" in columns
-        # A short row lacks its last columns, which are then refused as missing values.
-        hits = tuple(
-            _hit(dict(zip(columns, row, strict=False)), reader.line_num, where, key_column, has_z)
-            for row in reader
-            if row  # a blank line
-        )
-    return Hits(where, hits)
+        hits = []
+        # A record's line is the one it starts on: the line after the previous record ended.
+        start = reader.line_num + 1
+        for row in reader:
+            if row:  # not a blank line
+                # A short row lacks its last columns, which are then refused as missing values.
+                fields = dict(zip(columns, row, strict=False))
+                hits.append(_hit(fields, start, where, key_column, has_z))
+            start = reader.line_num + 1
+    return Hits(where, tuple(hits))
 
 
 def _hit(row: dict[str, str], line: int, where: str, key_column: str, has_z: bool) -> Hit:
@@ -154,10 +157,10 @@ def _normalised(written: str, at: str) -> tuple[str, tuple[str, ...], bool]:
         alleles = normalise_allele(first), normalise_allele(second)
     except VariantNormalisationError as error:
         raise InputError(f"{at}: {written!r}: {error}") from None
-    if not _well_formed(position, *alleles):
+    if not _position_and_alleles_well_formed(position, *alleles):
         raise InputError(
-            f"{at}: {written!r} needs a whole-number position from 1 to 2147483647, unpadded, "
-            "and two different alleles"
+            f"{at}: {written!r} needs a whole-number position (a positive int32, unpadded) and "
+            "two different alleles"
         )
     unsupported = False
     try:
@@ -174,10 +177,10 @@ def _normalised(written: str, at: str) -> tuple[str, tuple[str, ...], bool]:
     return f"{chrom}:{position}:{alleles[0]}:{alleles[1]}", tuple(changes), unsupported
 
 
-def _well_formed(position: str, first: str, second: str) -> bool:
-    """Whether a key's position and alleles are as the owner of that rule, `cpra_locus`, accepts
-    them: a position of at most 10 digits, unpadded, from 1 to int32's largest, and two different
-    alleles over A, C, G and T. Chromosome 1 stands in for the key's own, which is
+def _position_and_alleles_well_formed(position: str, first: str, second: str) -> bool:
+    """Whether a key's position and alleles, and nothing else of it, are as the owner of that
+    rule, `cpra_locus`, accepts them: a position of at most 10 digits, unpadded, from 1 to int32's
+    largest, and two different alleles over A, C, G and T. Chromosome 1 stands in for the key's own, which is
     `normalise_chromosome`'s question: an input may name a chromosome no store holds, and that
     hit is absent, not malformed."""
     return cpra_locus(f"1:{position}:{first}:{second}") is not None
@@ -235,7 +238,7 @@ def clump_hits(
         chrom = hit.key.split(":", 1)[0]
         if hit.unsupported:
             unheld.append((hit, _unsupported(chrom)))
-        elif (chrom := hit.key.split(":", 1)[0]) not in held:
+        elif chrom not in held:
             unheld.append((hit, _unheld(chrom)))
         else:
             asked.append(hit)
@@ -366,12 +369,11 @@ def _refuse_repeats(hits: Sequence[Hit], where: str) -> None:
 
 def _signed_for(store: LDStore) -> Callable[[str], str]:
     """The allele of a stored key its r is signed for: A1 in a sorted store, ALT in a CPRA one.
-    The store's `key_columns` give its key's two alleles in order and the allele whose frequency
-    it holds, which is the one r is signed for; a form whose frequency names neither is refused
-    (ValueError)."""
-    columns = key_columns(store.cpra_normal_form)
-    alleles = (columns.first, columns.second)
-    field = 2 + alleles.index(columns.frequency.removesuffix("_frequency"))
+    The store's form says which allele (`CpraNormalForm.signed_for`), and its `key_columns` the
+    order of the key's two alleles; a form signing for neither is refused (ValueError)."""
+    form = store.cpra_normal_form
+    columns = key_columns(form)
+    field = 2 + (columns.first, columns.second).index(form.signed_for)
     return lambda key: key.split(":")[field]
 
 

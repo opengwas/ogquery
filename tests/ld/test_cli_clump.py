@@ -369,6 +369,8 @@ def test_a_cpra_store_s_other_refusals_stop_the_run_naming_each_row(
             'alid\tnote\tp\n21:14000167:A:T\t"two\nlines"\t0.1\n21:14300055:A:G\tx\tabc\n',
             "line 4, column p",
         ),
+        # A record spanning lines is named by the line it starts on.
+        ('alid\tp\tnote\n21:14300055:A:G\toops\t"two\nlines"\n', "line 2, column p"),
     ],
 )
 def test_a_refused_value_names_its_physical_line(

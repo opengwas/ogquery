@@ -6,6 +6,6 @@
   keys, `alid` or `cpra`. Keys are read in an `alid` or a `cpra` column with a
   `chr` prefix, `23` for X, lower-case alleles and either allele order; the store's refusal of a
   reversed key names the spelling used, and each change is recorded on the hit's row. A hit on a
-  chromosome the store does not hold is absent and the run goes on; a malformed value, a column
-  named twice or any other refused key exits 2 naming every such line. `--r2` and `--kb` have no default, nor do `--p1`
-  and `--p2`. It replaces the stopgap of opengwas/ogquery#33 (opengwas/ogquery#43; ADR 0004).**
+  chromosome the store does not hold is absent and the run goes on. A column named twice exits
+  2 naming the column, a malformed value naming its line and column, and keys the store refuses
+  naming every affected line. `--r2` and `--kb` have no default, nor do `--p1` and `--p2`. It replaces the stopgap of opengwas/ogquery#33 (opengwas/ogquery#43; ADR 0004).**
