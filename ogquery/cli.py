@@ -24,6 +24,7 @@ import sys
 from collections.abc import Sequence
 
 import ogquery.ld
+from ogquery import top_hits_cli
 from ogquery.ld.format import InputError, Refusal
 from ogquery.ld.store.reader import PartnerRowsMissing
 from ogquery.ld_clump_cli import clump_hits, read_hits
@@ -161,6 +162,7 @@ def _parser() -> argparse.ArgumentParser:
     clump.add_argument("--p1", type=float, help="only a hit with p below this may lead (with --p2)")
     clump.add_argument("--p2", type=float, help="only a hit with p below this may join (with --p1)")
     clump.set_defaults(run=_ld_clump)
+    top_hits_cli.add_parser(commands).set_defaults(run=top_hits_cli.run)
     return parser
 
 
