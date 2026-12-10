@@ -44,6 +44,11 @@ ASSOCIATION_COLUMNS: tuple[str, ...] = (
     "ref", "alt", "z", "se", "beta", "p", "log10_p", "eaf", "n", "r2_pred", "effective_n",
     "association_status",
 )  # fmt: skip
+#: What `top-hits` prints: the association schema and, after it, the row's stored clump (ADR 0005,
+#: decision 23). `clump` reads the same columns back.
+TOP_HIT_COLUMNS: tuple[str, ...] = (
+    *ASSOCIATION_COLUMNS, "lead_cpra", "r_with_lead", "n_in_clump", "ld_store",
+)
 #: What a value a Store lacks prints as in a table or TSV; JSON writes null.
 NA = "NA"
 #: The rows a terminal is shown before the count line.

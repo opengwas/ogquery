@@ -175,6 +175,37 @@ def concatenate(parts: Sequence[ClumpedTopHits], empty: Associations) -> Clumped
     )
 
 
+def with_stored_leads(hits: Associations, stored: ClumpedTopHits | None) -> ClumpedTopHits:
+    """Every row of `hits` with the lead the `stored` Clumps give it, a hit no stored clump holds
+    (one `stored` does not hold, or all of them with no `stored`) in no clump: no lead, no r,
+    no LD Store. `stored` is the Clumps' answer at the Clumps' tier or a stricter one, so it
+    holds every hit `hits` has at or below that tier."""
+    n = hits.count
+    lead = np.full(n, NOT_CLUMPED, dtype=np.int32)
+    r = np.full(n, np.nan)
+    configurations: list[ClumpConfiguration | None] = [None] * n
+    if stored is not None and stored.associations.count:
+        def key(a: Associations) -> np.ndarray:
+            return (a.analysis_index.astype(np.int64) << 32) | a.variant_index.astype(np.int64)
+
+        held = key(stored.associations)
+        order = np.argsort(held)
+        at = np.searchsorted(held[order], key(hits)).clip(max=len(held) - 1)
+        row = order[at]
+        found = held[row] == key(hits)
+        lead[found] = stored.lead_variant_index[row[found]]
+        r[found] = stored.r[row[found]]
+        for i in np.flatnonzero(found):
+            configurations[i] = stored.ld_store[row[i]]
+    public = np.where(lead >= 0, lead, -1).astype(np.int32)
+    labels = np.full(n, CLUMP_MARKERS[NOT_CLUMPED], dtype=object)
+    if stored is not None and stored.associations.count:
+        labels[found] = stored.clump_status[row[found]]
+    return ClumpedTopHits(
+        hits, public, r, labels, np.full(n, "stored", dtype=object), tuple(configurations),
+    )
+
+
 def _result(
     associations: Associations,
     lead: np.ndarray,
