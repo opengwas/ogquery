@@ -10,14 +10,16 @@ dependency. Four checks hold that:
   what it names -- outside numpy, zarr, numcodecs, the standard library less `sqlite3`,
   and `ogquery` itself; under `ogquery/ld/genotypes/` alone it also allows pgenlib and
   threadpoolctl, the `genotype` extra, which a Genotype Store's reader needs (ADR 0002,
-  amended);
+  amended), and under `ogquery/catalog/` alone `sqlite3`, because a catalogue is SQLite (ADR
+  0005, decision 32);
 - the declared one requires `pyproject.toml`'s runtime dependencies to be exactly
   numpy, zarr and numcodecs, and the `genotype` extra exactly what that package
   imports, so the static check and what pip installs agree;
-- the run-time one imports every module but the genotype package's in a fresh
-  interpreter, and queries a GWAS release, and requires that pysam, sqlite3, scipy,
-  pandas, pgenlib and threadpoolctl were never loaded, which the static check cannot
-  see through a dependency's own imports;
+- the run-time one imports every module but the genotype package's and the catalogue
+  reader in a fresh interpreter, queries a GWAS release, and runs `ogquery info` on one
+  named by its path, and requires that pysam, sqlite3, scipy, pandas, pgenlib and
+  threadpoolctl were never loaded, which the static check cannot see through a
+  dependency's own imports;
 - and the probe is shown to see a heavy import when one happens.
 
 Asking every query shape of a release in a fresh interpreter is the contract's
@@ -48,6 +50,10 @@ REFUSED_STDLIB = frozenset({"sqlite3"})
 #: The `genotype` extra, and the one package that may import it: a Genotype Store's reader.
 GENOTYPE_EXTRA = frozenset({"pgenlib", "threadpoolctl"})
 GENOTYPE_PACKAGE = f"{PACKAGE}/ld/genotypes/"
+#: The one package that may import `sqlite3`: the catalogue's reader (ADR 0005, decision 32).
+CATALOG_PACKAGE = f"{PACKAGE}/catalog/"
+#: The catalogue's module that imports it, which the run-time check leaves out.
+CATALOG_READER = f"{CATALOG_PACKAGE}reader.py"
 HEAVY = ("pandas", "scipy", "pysam", "sqlite3", "pgenlib", "threadpoolctl")
 
 
@@ -87,6 +93,8 @@ def foreign_imports(path: str, source: str) -> list[str]:
         if top in GENOTYPE_EXTRA and path.startswith(GENOTYPE_PACKAGE):
             continue
         if top in sys.stdlib_module_names and top not in REFUSED_STDLIB:
+            continue
+        if top in REFUSED_STDLIB and path.startswith(CATALOG_PACKAGE):
             continue
         refused.append(name)
     return refused
@@ -134,6 +142,24 @@ def test_the_check_allows_the_genotype_extra_only_in_the_genotype_package():
         "threadpoolctl.threadpool_limits",
     ]
     assert foreign_imports(f"{PACKAGE}/ld/genotypes.py", source) != [], "a module beside it"
+
+
+def test_the_check_allows_sqlite3_only_in_the_catalog_package():
+    source = "import sqlite3\n"
+    assert foreign_imports(f"{CATALOG_PACKAGE}reader.py", source) == []
+    assert foreign_imports(f"{PACKAGE}/cli/stores.py", source) == ["sqlite3"]
+    assert foreign_imports(f"{PACKAGE}/catalog.py", source) == ["sqlite3"], "a module beside it"
+
+
+def test_only_the_catalogue_reader_imports_sqlite3():
+    """The package `ogquery.catalog` itself imports none, so the command line names its refusal
+    without loading it; the run-time check below leaves out the reader alone."""
+    importers = {
+        path
+        for path, source in package_sources().items()
+        if any(name.split(".")[0] == "sqlite3" for name in imports_in_source(path, source))
+    }
+    assert importers == {CATALOG_READER}
 
 
 def test_ogquery_imports_only_numpy_zarr_numcodecs_stdlib_and_itself():
@@ -190,10 +216,15 @@ def test_importing_ogquery_loads_no_heavy_dependency():
     modules = sorted(
         path[: -len(".py")].replace("/", ".").removesuffix(".__init__")
         for path in package_sources()
-        if not path.startswith(GENOTYPE_PACKAGE)
+        if not path.startswith(GENOTYPE_PACKAGE) and path != CATALOG_READER
     )
     assert {
-        "ogquery.facade", "ogquery.digests", "ogquery.release", "ogquery.ld", "ogquery.cli"
+        "ogquery.facade",
+        "ogquery.digests",
+        "ogquery.release",
+        "ogquery.ld",
+        "ogquery.cli",
+        "ogquery.catalog",
     } <= set(modules)
     statements = f"for name in {modules!r}:\n    importlib.import_module(name)\n"
     statements += "import ogquery\nogquery.__version__\n"
@@ -209,6 +240,19 @@ def test_querying_a_gwas_release_loads_no_heavy_dependency():
         "from ogquery.release import open_release\n"
         f"with query_release(open_release({str(release)!r})) as q:\n"
         "    assert len(q.variants_table())\n"
+    )
+    assert _loaded_after(statements) == []
+
+
+def test_the_command_line_on_a_store_named_by_its_path_loads_no_sqlite3():
+    """`ogquery info -s PATH` opens and reads a Store Release without the catalogue: only a
+    command that reads a catalogue loads `sqlite3`."""
+    release = ROOT / "tests" / "contract" / "releases" / "dense_ranges"
+    statements = (
+        "import contextlib, io\n"
+        "from ogquery.cli import main\n"
+        "with contextlib.redirect_stdout(io.StringIO()):\n"
+        f"    assert main(['info', '-s', {str(release)!r}]) == 0\n"
     )
     assert _loaded_after(statements) == []
 

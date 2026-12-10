@@ -25,18 +25,40 @@ import traceback
 from collections.abc import Sequence
 
 from ogquery.analyses import UnknownAnalysisError
-from ogquery.cli import clump, info, ld, proxies, top_hits
-from ogquery.cli.common import Refused, UsageError, example
+from ogquery.catalog import CatalogRefusal
+from ogquery.cli import (
+    analyses,
+    catalog,
+    cis,
+    clump,
+    gwas,
+    info,
+    ld,
+    lookup,
+    phewas,
+    proxies,
+    region,
+    rho,
+    stores,
+    top_hits,
+    variants,
+)
+from ogquery.cli.common import Refused, UsageError, example, resolve_store
 from ogquery.clumped_top_hits import ClumpUnavailable
 from ogquery.format import CpraNormalFormMismatch
 from ogquery.identity import VariantNormalisationError
+from ogquery.indexed import IndexedSubsetError
 from ogquery.ld.format import InputError, Refusal
 from ogquery.opening import GenotypeExtraMissing, HttpExtraMissing
 from ogquery.render import ANSWERED, INTERNAL_ERROR, REFUSED, USAGE_ERROR, write_error
+from ogquery.rho import OverflowOnlyAnalysisError
 from ogquery.top_hits import MalformedClumps, UnstoredThresholdError
 
 #: Every verb, in the order `--help` lists them.
-VERBS = (info, top_hits, clump, proxies, ld)
+VERBS = (
+    stores, catalog, info, analyses, variants, phewas, region, gwas, lookup, top_hits, cis, rho,
+    clump, proxies, ld,
+)
 
 #: What the library refuses a request with: each exits `REFUSED`. They share no base class.
 REFUSALS: tuple[type[Exception], ...] = (
@@ -51,7 +73,17 @@ REFUSALS: tuple[type[Exception], ...] = (
     ClumpUnavailable,
     MalformedClumps,
     CpraNormalFormMismatch,
+    CatalogRefusal,
+    IndexedSubsetError,
+    OverflowOnlyAnalysisError,
 )
+
+#: The fix a library refusal's own message cannot name, because it is the command line's
+#: (ADR 0005, decision 27).
+FIXES: dict[type[Exception], str] = {
+    UnknownAnalysisError: "list them with `ogquery analyses -s STORE`",
+}
+
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -74,12 +106,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     format_ = getattr(arguments, "format", None)
     try:
+        resolve_store(arguments)
         status: int = arguments.run(arguments)
     except UsageError as error:
         print(f"ogquery {arguments.command}: error: {error}", file=sys.stderr)
         return USAGE_ERROR
     except REFUSALS as error:
-        write_error(sys.stderr, str(error), format=format_)
+        fix = FIXES.get(type(error))
+        write_error(sys.stderr, str(error) + (f"; {fix}" if fix else ""), format=format_)
         return REFUSED
     except BrokenPipeError:  # stdout closed early, as by `| head`: the reader has what it wanted
         _quiet_stdout()

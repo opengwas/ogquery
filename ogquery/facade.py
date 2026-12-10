@@ -499,6 +499,16 @@ class _StoreQueryBase:
         found = resolved.indices
         return (int(found.min()) if len(found) else None), resolved
 
+    def _joined(
+        self, read: Callable[..., Associations], items: Iterable[str], **options: Any
+    ) -> Associations:
+        """`read(item, **options)` for each of `items`, the answers joined in the order asked:
+        what `phewas` over several variants and `analysis` over several Analyses return."""
+        parts = [read(item, **options) for item in items]
+        return Associations.concat(
+            parts, with_n=bool(parts) and all(part.n is not None for part in parts)
+        )
+
     def variant_count(self) -> int:
         """The number of variants in the release (the Variant Axis's length)."""
         return int(self._variant_axis.n_variants)
@@ -805,7 +815,7 @@ class StoreQuery(_StoreQueryBase):
     @_stamped
     def analysis(
         self,
-        analysis_id: str,
+        analysis_id: str | Sequence[str],
         *,
         observed_only: bool = False,
         # Dense may carry one; decode it instead of the primary planes (#265).
@@ -818,7 +828,14 @@ class StoreQuery(_StoreQueryBase):
         primary planes. The result is identical to filtering the ordinary
         result to the subset's Variant Indices; an unknown, incomplete, stale or
         invalid subset raises rather than falling back to the slow path.
+
+        Given several Analysis IDs, the answers joined in the order asked.
         """
+        if not isinstance(analysis_id, str):
+            return self._joined(
+                self.analysis, analysis_id,
+                observed_only=observed_only, indexed_subset=indexed_subset,
+            )
         if indexed_subset is not None:
             return self._indexed_analysis(analysis_id, indexed_subset, observed_only=observed_only)
         col = self._analysis_index(analysis_id)
@@ -852,8 +869,13 @@ class StoreQuery(_StoreQueryBase):
         )
 
     @_stamped
-    def phewas(self, identifier: str, *, observed_only: bool = False) -> Associations:
-        """Return one variant across all analyses."""
+    def phewas(
+        self, identifier: str | Sequence[str], *, observed_only: bool = False
+    ) -> Associations:
+        """Return one variant across all analyses, or each of several variants, joined in the
+        order asked."""
+        if not isinstance(identifier, str):
+            return self._joined(self.phewas, identifier, observed_only=observed_only)
         index, resolved = self._phewas_target(identifier)
         if index is None:
             return replace(
@@ -1062,7 +1084,7 @@ class RaggedStoreQuery(_StoreQueryBase):
     @_stamped
     def analysis(
         self,
-        analysis_id: str,
+        analysis_id: str | Sequence[str],
         *,
         observed_only: bool = False,
         # Ragged carries no Indexed Variant Subsets; a selector is refused (#265).
@@ -1071,8 +1093,14 @@ class RaggedStoreQuery(_StoreQueryBase):
         """All associations for one analysis (analysis_id lookup).
 
         Indexed Variant Subsets are Dense-only (ADR 0061), so a
-        selector naming one is refused rather than ignored (#265).
+        selector naming one is refused rather than ignored (#265). Given several Analysis IDs,
+        the answers joined in the order asked.
         """
+        if not isinstance(analysis_id, str):
+            return self._joined(
+                self.analysis, analysis_id,
+                observed_only=observed_only, indexed_subset=indexed_subset,
+            )
         if indexed_subset is not None:
             _refuse_indexed_subset(self.store.path, "Ragged", indexed_subset)
         idx = self._analysis_index(analysis_id)
@@ -1126,8 +1154,13 @@ class RaggedStoreQuery(_StoreQueryBase):
         )
 
     @_stamped
-    def phewas(self, identifier: str, *, observed_only: bool = False) -> Associations:
-        """All analyses that have an association for a given variant identifier."""
+    def phewas(
+        self, identifier: str | Sequence[str], *, observed_only: bool = False
+    ) -> Associations:
+        """All analyses that have an association for a given variant identifier, or for each of
+        several, joined in the order asked."""
+        if not isinstance(identifier, str):
+            return self._joined(self.phewas, identifier, observed_only=observed_only)
         index, resolved = self._phewas_target(identifier)
         if index is None:
             return replace(self._empty(), misses=resolved.misses, aliases=resolved.aliases)
@@ -1329,7 +1362,7 @@ class HybridStoreQuery(_StoreQueryBase):
     @_stamped
     def analysis(
         self,
-        analysis_id: str,
+        analysis_id: str | Sequence[str],
         *,
         observed_only: bool = False,
         # Delegated to the nested Dense Component's index; never the overflow (#271).
@@ -1345,8 +1378,14 @@ class HybridStoreQuery(_StoreQueryBase):
         stale, incomplete, corrupt or unsupported selector raises rather than
         falling back to either ordinary path, and the failure names the Hybrid
         root the caller passed -- not the internal `<root>/dense` -- while
-        preserving the exception subclass.
+        preserving the exception subclass. Given several Analysis IDs, the answers joined in
+        the order asked.
         """
+        if not isinstance(analysis_id, str):
+            return self._joined(
+                self.analysis, analysis_id,
+                observed_only=observed_only, indexed_subset=indexed_subset,
+            )
         if indexed_subset is not None:
             try:
                 return self._remap_dense(
@@ -1368,7 +1407,11 @@ class HybridStoreQuery(_StoreQueryBase):
         return Associations.concat([dense, overflow])
 
     @_stamped
-    def phewas(self, identifier: str, *, observed_only: bool = False) -> Associations:
+    def phewas(
+        self, identifier: str | Sequence[str], *, observed_only: bool = False
+    ) -> Associations:
+        if not isinstance(identifier, str):
+            return self._joined(self.phewas, identifier, observed_only=observed_only)
         index, resolved = self._phewas_target(identifier)
         if index is None:
             return replace(

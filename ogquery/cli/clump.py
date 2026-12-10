@@ -55,7 +55,7 @@ def add_parser(
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip
-    add_store(parser)
+    add_store(parser, ancestry=True)
     add_format(parser)
     parser.add_argument(
         "hits", metavar="FILE",

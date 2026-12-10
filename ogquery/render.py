@@ -202,10 +202,19 @@ def write_diagnostics(
     aliases: Iterable[RsidAlias],
     *,
     format: str | None,
+    absent: Iterable[str] = (),
 ) -> None:
     """Write each Variant Miss and Rsid Alias to `err`: under `json` one object each, with
     `diagnostic` `miss` or `rsid_alias`; otherwise one `ogquery: ` line each, as the library
-    describes it."""
+    describes it. `absent` are identifiers a Store does not hold that the library gives no
+    `VariantMiss` for (plain absence): each a miss with `reason` `absent`."""
+    for identifier in absent:
+        if format == "json":
+            err.write(json.dumps({
+                "diagnostic": "miss", "identifier": identifier, "reason": "absent",
+            }) + "\n")  # fmt: skip
+        else:
+            err.write(f"ogquery: miss: identifier={identifier} reason=absent\n")
     for miss in misses:
         if format == "json":
             err.write(json.dumps({

@@ -122,7 +122,7 @@ markers = [
 ]
 # Each test directory imports its own helpers (`contract_reader`, the unit tests'
 # siblings) by name, as opengwasdb's suite does.
-pythonpath = ["tests/contract", "tests/unit", "tests/tooling", "scripts"]
+pythonpath = ["tests/contract", "tests/unit", "tests/ld", "tests/tooling", "scripts"]
 # tests/ld puts its own helper directories on the path (tests/ld/conftest.py).
 
 [tool.ruff]

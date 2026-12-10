@@ -40,7 +40,7 @@ def add_parser(
         epilog=example("ogquery proxies -s LD-STORE 21:14000167:A:T --r2 0.8 --window 500kb"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip
-    add_store(parser)
+    add_store(parser, ancestry=True)
     add_format(parser)
     add_variants(parser)
     parser.add_argument(

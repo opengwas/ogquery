@@ -3,16 +3,26 @@ options every answer is printed with (ADR 0005; opengwas/ogquery#48).
 
 A verb raises `Refused` for what it refuses itself, and `UsageError` for arguments that do not go
 together; `ogquery.cli.main` turns each into its exit code and one stderr line.
+
+A store is named by its path, or by a catalogue ID (`OGS-…`, `OGL-…`) looked up in the catalogue
+of the root `--root` or `OGQUERY_ROOT` gives, or, for an LD verb, by `--ancestry` (ADR 0005,
+decisions 4 and 5 and the amendment; opengwas/ogquery#52). `add_store` adds the options, and
+`resolve_store`, which `main` calls before every verb, replaces an ID by the location it names:
+a verb reads `arguments.store` as a location either way, and `arguments.store_id` is the ID, or
+None for a path. The catalogue is read through `ogquery.catalog.reader`, imported only when one
+is, so a store named by its path loads no `sqlite3` (decision 32).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import ogquery.ld
+from ogquery.catalog import IEU_ROOT, ROOT_VARIABLE, is_catalog_id
 from ogquery.encoding.plan import UnsupportedEncoding
 from ogquery.format import UnsupportedFormatVersion
 from ogquery.guard import ReleaseIdUnknown
@@ -21,6 +31,9 @@ from ogquery.opening import is_http
 from ogquery.release import StoreRelease, open_release
 from ogquery.render import FORMATS
 from ogquery.rsid_index import MalformedRsidIndex
+
+if TYPE_CHECKING:
+    from ogquery.catalog.reader import Catalog
 
 #: The two kinds a store named on the command line is: a GWAS Store, or an LD Store (which
 #: includes a Genotype Store, read through the same `LDStore`).
@@ -98,13 +111,87 @@ def open_gwas(location: str) -> StoreRelease:
         raise Refused(f"cannot open {location}: {error}") from error
 
 
-def add_store(parser: argparse.ArgumentParser) -> None:
-    """`-s/--store PATH` (ADR 0005, decision 5)."""
+def add_root(parser: argparse.ArgumentParser) -> None:
+    """`--root ROOT`: the Artifact Root whose catalogue is read (ADR 0005, decision 4)."""
     parser.add_argument(
-        "-s", "--store", required=True, metavar="PATH",
-        help="the store: a GWAS Store's directory, an LD Store's path or http(s) URL, or a "
-        "Genotype Store's path",
+        "--root", metavar="ROOT",
+        help=f"the Artifact Root whose catalogue names stores by ID; ${ROOT_VARIABLE} if not "
+        f"given (on IEU hosts {IEU_ROOT})",
     )  # fmt: skip
+
+
+def add_store(
+    parser: argparse.ArgumentParser, *, ancestry: bool = False, required: bool = True
+) -> None:
+    """`-s/--store STORE`, a path or a catalogue ID, and `--root` (ADR 0005, decisions 4 and 5).
+    An LD verb passes `ancestry`, adding `--ancestry CODE`, which names the catalogue's LD Store
+    for that ancestry where `-s` is not given (the amendment); a verb `-s` filters passes
+    `required=False`."""
+    parser.add_argument(
+        "-s", "--store", required=required and not ancestry, metavar="STORE",
+        help="the store: a GWAS Store's directory, an LD Store's path or http(s) URL, a "
+        "Genotype Store's path, or a catalogue ID (OGS-…, OGL-…)",
+    )  # fmt: skip
+    add_root(parser)
+    if ancestry:
+        parser.add_argument(
+            "--ancestry", dest="ld_ancestry", metavar="CODE",
+            help="without -s, the catalogue's LD Store for this ancestry (e.g. EUR)",
+        )  # fmt: skip
+
+
+def root_of(arguments: argparse.Namespace) -> str | None:
+    """The root `--root` gives, or else `OGQUERY_ROOT`; None with neither."""
+    root: str | None = getattr(arguments, "root", None) or os.environ.get(ROOT_VARIABLE)
+    return root or None
+
+
+def open_catalog(arguments: argparse.Namespace, needs: str) -> Catalog:
+    """The catalogue of `arguments`' root, or `Refused` saying how to give one, after `needs`,
+    which says what needs it."""
+    root = root_of(arguments)
+    if root is None:
+        raise Refused(
+            f"{needs}, and no root is given: pass --root ROOT or set "
+            f"{ROOT_VARIABLE} (on IEU hosts {IEU_ROOT})"
+        )
+    from ogquery.catalog.reader import Catalog  # loads sqlite3: only when a catalogue is read
+
+    return Catalog(root)
+
+
+def resolve_store(arguments: argparse.Namespace) -> None:
+    """Replace a store named by a catalogue ID, or by `--ancestry`, with the location it names,
+    keeping the ID in `arguments.store_id` (None for a path). A verb without `-s` is left alone.
+    An ID with no root, or one the catalogue does not hold, is refused; so is an LD verb with
+    neither `-s` nor `--ancestry`, and `--ancestry` that names no one LD Store."""
+    if not hasattr(arguments, "store"):
+        return
+    arguments.store_id = None
+    named: str | None = arguments.store
+    ancestry: str | None = getattr(arguments, "ld_ancestry", None)
+    if named is not None and ancestry is not None:
+        raise UsageError("give -s or --ancestry, not both")
+    if named is None:
+        if not hasattr(arguments, "ld_ancestry"):
+            return
+        if ancestry is None:
+            raise Refused(
+                "name the LD Store: -s PATH, -s OGL-…, or --ancestry CODE for the catalogue's "
+                "LD Store for that ancestry"
+            )
+        with open_catalog(
+            arguments, f"--ancestry {ancestry} picks an LD Store from a catalogue"
+        ) as catalog:
+            ld_id = catalog.ld_store_for(ancestry)
+            arguments.store = catalog.location(ld_id)
+        arguments.store_id = ld_id
+        return
+    if not is_catalog_id(named):
+        return
+    with open_catalog(arguments, f"{named} is a catalogue ID") as catalog:
+        arguments.store = catalog.location(named)
+    arguments.store_id = named
 
 
 def add_format(parser: argparse.ArgumentParser) -> None:

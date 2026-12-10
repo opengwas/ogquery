@@ -51,7 +51,7 @@ def add_parser(
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip
-    add_store(parser)
+    add_store(parser, ancestry=True)
     add_format(parser)
     add_variants(parser)
     parser.add_argument("--region", metavar="CHR:START-END", help="every variant in a region")
