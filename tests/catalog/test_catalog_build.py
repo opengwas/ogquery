@@ -523,6 +523,12 @@ def test_an_ld_store_is_named_by_its_label(
     by_path = capsys.readouterr()
     assert (by_label.out, by_label.err) == (by_path.out, by_path.err)
     assert len(by_label.out.splitlines()) == 4
+    # `variants`, which takes several Stores' `-s`, names an LD Store by its label too (#54)
+    assert main(["variants", "--root", str(built), "-s", "ld/test-EUR", *keys]) == ANSWERED
+    by_label = capsys.readouterr()
+    assert main(["variants", "-s", str(LD_TEST_STORE), *keys]) == ANSWERED
+    assert by_label.out == capsys.readouterr().out
+    assert by_label.out.splitlines()[1:] == [f"{key}\ttrue" for key in keys]
 
 
 @pytest.mark.genotype

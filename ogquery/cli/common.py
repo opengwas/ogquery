@@ -224,16 +224,23 @@ def resolve_store(arguments: argparse.Namespace) -> None:
         arguments.store_id = ld_id
         return
     if not is_catalog_id(named):
-        root = root_of(arguments)
-        if root is not None and not is_http(named) and not Path(named).exists():
-            from ogquery.catalog.reader import label_location  # an LD Store's label (#55)
-
-            if (location := label_location(root, named)) is not None:
-                arguments.store, arguments.store_id = location, named
+        if (location := _labelled(arguments, named)) is not None:
+            arguments.store, arguments.store_id = location, named
         return
     with open_catalog(arguments, f"{named} is a catalogue ID") as catalog:
         arguments.store = catalog.location(named)
     arguments.store_id = named
+
+
+def _labelled(arguments: argparse.Namespace, named: str) -> str | None:
+    """Where the LD Store labelled `named` is, in a catalogue built without the registry; None
+    where `named` is a path that exists, or names no such store (#55)."""
+    root = root_of(arguments)
+    if root is None or is_http(named) or Path(named).exists():
+        return None
+    from ogquery.catalog.reader import label_location  # an LD Store's label (#55)
+
+    return label_location(root, named)
 
 
 def _resolve_several(arguments: argparse.Namespace) -> None:
@@ -264,9 +271,10 @@ def _resolve_several(arguments: argparse.Namespace) -> None:
         with open_catalog(arguments, f"{ids[0]} is a catalogue ID") as catalog:
             located = {name: catalog.location(name) for name in ids}
     arguments.stores = [
-        NamedStore(located[name], name) if name in located else NamedStore(name)
+        NamedStore(located[name], name) if name in located
+        else NamedStore(_labelled(arguments, name) or name)
         for name in names
-    ]
+    ]  # fmt: skip
 
 
 def add_format(parser: argparse.ArgumentParser) -> None:
