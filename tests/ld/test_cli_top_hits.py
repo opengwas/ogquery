@@ -354,3 +354,24 @@ def test_without_s_a_store_with_no_stored_clumps_is_skipped(
     )
     status, rows, err = run("--root", str(root), "-s", "OGS-90001")
     assert (status, rows) == (3, []) and "--unclumped" in err
+
+
+def test_the_common_fields_are_the_gwas_verbs_rows_exactly(
+    capsys: pytest.CaptureFixture[str], native: Path
+) -> None:
+    """One association projection (decision 18): the same Analysis through `gwas` and through
+    `top-hits --unclumped` prints identical common fields in JSON, a missing label and a `.`
+    included."""
+    assert main(["gwas", "-s", str(native), "a", "--format", "json"]) == 0
+    asked = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert main(["top-hits", "-s", str(native), "a", "--unclumped", "--format", "json"]) == 0
+    got = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    # the fixture's Top Hit tiers hold other values than its data for the lead: compare the fields
+    # that name a hit, which the projection owns
+    common = [c for c in HEADER[:-4] if c not in ("z", "se", "beta", "p", "log10_p")]
+    by_cpra = {row["cpra"]: {k: row[k] for k in common} for row in asked}
+    assert len(got) == 6
+    assert {row["cpra"]: {k: row[k] for k in common} for row in got} == {
+        row["cpra"]: by_cpra[row["cpra"]] for row in got
+    }
+    assert {row["analysis_label"] for row in got} == {None}  # NA in both, never ""

@@ -63,9 +63,8 @@ from ogquery.catalog import (
     gwas_location,
     is_gwas_id,
 )  # fmt: skip
-from ogquery.cli.common import OPENING_REFUSALS
 from ogquery.ld.store.reader import PartnerRowsMissing
-from ogquery.release import StoreRelease, open_release
+from ogquery.release import OPENING_REFUSALS, StoreRelease, open_release
 
 #: The Artifact Root's DDL, verbatim (`sqlite_master` of catalogue version 9d839832983a0a34):
 #: its tables, then the search index over the rows, then its indexes and the listing view.

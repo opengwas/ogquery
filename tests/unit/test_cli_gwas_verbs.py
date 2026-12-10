@@ -368,3 +368,15 @@ def test_a_miss_is_one_stderr_line_on_every_verb_that_resolves_variants(
     for verb in ("variants", "phewas"):
         _, err = _run(capsys, verb, "-s", path, "rs1", "--format", "tsv", status=1)
         assert err.count("\n") == 1 and "reason=rsid_absent" in err
+
+
+def test_an_ld_swapped_key_whose_counterpart_is_absent_is_a_plain_absence(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`22:1:T:A` is refused as the swap of `22:1:A:T`, which the store does not hold: the miss
+    names no variant, as `ld` does."""
+    out, err = _run(
+        capsys, "variants", "-s", str(TEST_STORE), "22:1:T:A", "--format", "tsv", status=1
+    )
+    assert out.splitlines() == ["variant\theld", "22:1:T:A\tfalse"]
+    assert err == "ogquery: miss: identifier=22:1:T:A reason=absent\n"

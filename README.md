@@ -120,78 +120,54 @@ as NA, with `t_partner_absent` saying why. For a GWAS Store it prints the manife
 layout and completion, the Top-Hit tiers, the tier whose Clumps it declares, its Indexed
 Variant Subsets and whether it holds a Rho Matrix.
 
-Every command prints through one renderer (`ogquery.render`): an aligned table of 50 rows on a
-terminal, then a count; every row as TSV through a pipe; `--format json` is JSON Lines. It exits
-0 when it answers, 1 when every identifier asked for missed, 2 on a usage error and 3 when it
-refuses, with one stderr line naming the problem and the fix and no traceback
-([ADR 0005](./docs/adr/0005-the-ogquery-command-line.md)). Anything else is a bug: one line, exit
-70, and its traceback under `ogquery --debug ...`.
+## Command line
 
-Then clump a list of hits against it:
+`ogquery VERB [OPTIONS]` reads a Store without writing Python. A verb is named once; the full
+design, and each verb's columns, are in [ADR 0005](./docs/adr/0005-the-ogquery-command-line.md),
+and every `--help` ends with a worked example.
 
-```bash
-ogquery clump -s STORE hits.tsv [--r2 R2] [--window 8000kb] [--p1 5e-8 --p2 5e-8]
-```
+| Verb | Store | Answers |
+|---|---|---|
+| `stores` | catalogue | every GWAS and LD resource |
+| `catalog` | catalogue | the catalogue's version and counts; `catalog build DIR` makes one from the Stores under `DIR` |
+| `info` | either | the catalogue's row joined with the Store's manifest, tiers, Rho, Clumps; an LD Store's limits |
+| `analyses [TEXT]` | GWAS | list or search Analyses across Stores |
+| `variants` | either | the variants a Store holds, by identifier or region |
+| `phewas` | GWAS | variants × all Analyses |
+| `region` | GWAS | a region's variants × all Analyses |
+| `gwas` | GWAS | Analyses × all variants (`--subset NAME`: an Indexed Variant Subset) |
+| `lookup` | GWAS | variants × Analyses |
+| `top-hits` | GWAS | hits at a threshold; Clump Leads by default, `--unclumped` for every hit |
+| `cis` | GWAS, Ragged | Analyses whose probe or TSS lies in a region |
+| `rho` | GWAS, Dense or Hybrid | Rho for pairs, one Analysis's row, or the matrix |
+| `clump` | LD | clump a list of hits (a TSV; `-` is stdin) |
+| `proxies` | LD | proxies for variants (`--r2` 0.8, `--window` 500kb) |
+| `ld` | LD | r between variants, or across a region |
 
-`hits.tsv` (`-` is stdin) is tab-separated with a header: a key column named `alid` or `cpra`,
-`p` or `log10_p`, and optionally `z`, so `top-hits --unclumped` output is read as it is. `|z|`
-ranks the hits, or else log10 p. The defaults are the stored Clumps' configuration: r² = the
-store's `t_far`, 8,000 kb, and p1 = p2 = 5e-8. `--window` takes `kb` or `mb`; a bare number is a
-usage error (exit 2). A key may have a `chr` prefix, `23` for X, lower-case alleles and either
-allele order: the store is asked by the key as given, and where it refuses the key as the other
-spelling of a variant it spells (`ReversedSnv`, `ReferenceFirstIndel`) the spelling it names is
-used. Each change is recorded in the hit's `normalised` column.
+**Options.** `-s STORE` names a Store (repeatable on the GWAS verbs): by path, by catalogue ID
+(`OGS-…`, `OGL-…`) or, in a catalogue built without the registry, an LD Store's label. With no `-s`
+a GWAS verb asks every served GWAS Store. `--root DIR` (or `OGQUERY_ROOT`) is the Artifact Root
+whose catalogue names the IDs: `/data/opengwasdb/stores-0.4.0` on IEU hosts. `--format
+table|tsv|json` picks the output: an aligned table of 50 rows on a terminal, every row as TSV
+through a pipe, JSON Lines for `json`. `--debug`, before the verb, prints a bug's traceback.
 
-It prints one row per hit, in input order, under `alid` (or `cpra`, as the store names its keys),
-`input_key`, `p`, `score`, `status`, `lead`, `r_with_lead`, `signed_for` (the allele the r is
-signed for: the stored A1 in a sorted store, ALT in a CPRA store), `lead_signed_for`, `reason` and
-`normalised`. `status` is `lead`, `clumped`, `below_p2` (p at or above p2: left out), `unled`
-(p1 <= p < p2 and no lead reached it) or `absent`, with its `reason`: `variant_not_in_store`,
-`chromosome_<c>_not_in_store` (an alt contig, Y, MT, X where the store has none) or
-`chromosome_<c>_unsupported`. The counts go to stderr. An absent hit's LD is unknown: it has not
-been shown independent. It exits 1 when every hit is absent, and 3 when it refuses: a column named
-twice, a malformed value, or a p of 0 with no `z` or `log10_p` (naming its line and column); two
-lines naming one variant the store is asked for (naming both); keys the store refuses otherwise
-(naming every affected line); and a request the store's limits refuse (r² below the store's
-`t_far`, a window beyond its `far_bp`), with the library's refusal naming the limit. `ogquery info
--s STORE` lists every limit.
-
-Proxies and r between variants take variants as arguments, or by `--variants-from FILE` (`-` is
-stdin), with the same key handling and absent variants:
+**Exit codes.** 0 answered; 1 every identifier asked for missed; 2 a usage error; 3 refused, with
+one stderr line naming the problem and the fix and no traceback. Anything else is a bug: exit 70.
 
 ```bash
-ogquery proxies -s STORE 21:14000167:A:T --r2 0.8 --window 500kb
-ogquery ld -s STORE 21:14000167:A:T 21:14300055:A:G
-ogquery ld -s STORE --region 21:14,000,000-14,500,000 [--square]
+R=/data/opengwasdb/stores-0.4.0
+ogquery stores --root $R
+ogquery analyses BMI --root $R
+ogquery phewas rs1234 --root $R
+ogquery top-hits --root $R -s OGS-00013 GCST90475105
+ogquery top-hits --root $R -s OGS-00013 GCST90475105 --unclumped | ogquery clump --root $R -s OGL-00008 -
 ```
 
-`proxies` prints one row per pair: the variant, its `input_key`, `proxy_alid` (or `proxy_cpra`),
-the signed `r`, `r2`, the `distance` in bp, `signed_for`, `proxy_signed_for` and `normalised`;
-`--r2` and `--window` default to the library's, 0.8 and 10,000 kb. `ld` prints one row per pair,
-each once: `a`, `b`, `r`, `a_signed_for`, `b_signed_for`; an `r` the store does not hold is NA,
-never filled. `--square` prints the labelled matrix instead. A region is `CHR:START-END`. Variants
-the store lacks are named on stderr, with the counts; both commands exit 1 when every variant
-asked for is absent.
-
-Top Hits come as a TSV on stdout, in genomic order:
-
-```bash
-ogquery top-hits RELEASE --analysis ID [--threshold 5e-8]
-ogquery top-hits RELEASE --analysis ID --clump [--ld-store STORE] [--r2 R2] [--kb KB]
-```
-
-Each row has its key (`alid` or `cpra`, as the release spells it), `z`, `se`, `p` and
-`association_status`: the names `ogquery ld clump` reads, so the output can be piped into it
-unchanged. `--clump` adds `lead_<key>`, the signed `r`, `clump_status`, `source` (`stored` or
-`computed`) and `ld_store` (the LD Store's name, `r2` and `kb`); `lead_<key>` and `r` are empty
-outside a clump. With none of `--ld-store`, `--r2`, `--kb` the stored Clumps are read; an Analysis
-with none and no `--ld-store` is refused. `--threshold` is the library's default, the stored tier, if not given; a Dense or Hybrid
-release refuses a tier it does not store, and a Ragged release scans for it. An unknown Analysis,
-or a refused or unopenable release or LD Store, exits 3 with the reason on stderr; `--ld-store`,
-`--r2` or `--kb` without `--clump` is a usage error, exit 2.
-
-A Top Hit whose `p` is missing is written as `nan`, and `ogquery ld clump` refuses that line,
-naming it, so such output does not feed `ld clump` unchanged.
+The last line clumps every hit against the AFR Genotype Store the stored Clumps were made with,
+and reproduces the stored Clump Leads. `clump` reads `alid` or `cpra`, `p` or `log10_p` and
+optionally `z`, so `top-hits --unclumped` is read as it is; its defaults are the stored Clumps'
+configuration (r² the store's `t_far`, 8,000 kb, p1 = p2 = 5e-8). Hits of one Analysis at a time:
+a table with an `analysis_id` column holding several is refused.
 
 ## Develop
 

@@ -531,6 +531,17 @@ def test_an_ld_store_is_named_by_its_label(
     assert by_label.out.splitlines()[1:] == [f"{key}\ttrue" for key in keys]
 
 
+def test_info_names_an_ld_store_by_its_label(
+    capsys: pytest.CaptureFixture[str], built: Path
+) -> None:
+    """`Catalog.row` finds an LD Store by its label, as `Catalog.location` does, so `info -s
+    LABEL` prints the catalogue's row."""
+    with Catalog(str(built)) as catalog:
+        assert catalog.row("ld/test-EUR")["location"] == catalog.location("ld/test-EUR")
+    assert main(["info", "--root", str(built), "-s", "ld/test-EUR", "--format", "json"]) == ANSWERED
+    assert json.loads(capsys.readouterr().out)["catalog"]["ld_id"] == "ld/test-EUR"
+
+
 @pytest.mark.genotype
 def test_ancestry_passes_over_a_genotype_store(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]

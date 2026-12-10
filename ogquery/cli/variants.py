@@ -17,7 +17,6 @@ import warnings
 from collections.abc import Iterator
 from typing import Any
 
-from ogquery.alid import ReversedSnv
 from ogquery.cli.across import Emit, Target, ask_each
 from ogquery.cli.answers import (
     add_inputs,
@@ -30,6 +29,7 @@ from ogquery.cli.answers import (
 from ogquery.cli.common import UsageError, add_format, add_store, example, open_ld, store_kind
 from ogquery.cli.inputs import VARIANT_HEADERS, parse_region
 from ogquery.cpra_query import RsidAliasWarning, VariantMiss, VariantMissWarning
+from ogquery.ld_clump_cli import store_counterpart
 from ogquery.render import (
     ANSWERED,
     NOTHING_FOUND,
@@ -96,13 +96,6 @@ def run(arguments: argparse.Namespace) -> int:
     return ask_each(arguments, "variants", ask, identifiers=identifiers)
 
 
-def _swapped(identifier: str) -> str:
-    """`identifier`, a CPRA or an ALID, with its two alleles exchanged: the one a Store that
-    refuses it as `ReversedSnv` holds."""
-    *locus, first, second = identifier.split(":")
-    return ":".join([*locus, second, first])
-
-
 def _ld(
     arguments: argparse.Namespace,
     location: str,
@@ -120,15 +113,15 @@ def _ld(
             rows = ({k: columns[k][i] for k in names} for i in range(len(columns[names[0]])))
         else:
             for identifier in identifiers:
-                try:
-                    held = bool(store.has([identifier])[0])
-                except ReversedSnv:  # a miss naming the variant held, nothing flipped
-                    held = False
+                theirs = store_counterpart(store, identifier)
+                if theirs is not None and store.has([theirs])[0]:
+                    held = False  # a miss naming the variant held, nothing flipped
                     misses.append(VariantMiss(
-                        identifier, store.release_id, "swapped_alleles", _swapped(identifier),
+                        identifier, store.release_id, "swapped_alleles", theirs,
                         None, store.cpra_normal_form,
                     ))  # fmt: skip
                 else:
+                    held = theirs is None and bool(store.has([identifier])[0])
                     if not held:
                         absent.append(identifier)
                 held_all.append(held)
