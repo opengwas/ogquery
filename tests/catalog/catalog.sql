@@ -178,17 +178,20 @@ INSERT INTO analyses (id, store_id, analysis_id, status, listed, analysis_label,
     trait_class, ancestry_category, label_from_source) VALUES
     ('OGS-90001:bmi_irn', 'OGS-90001', 'bmi_irn', 'validated', 1, 'Body mass index (BMI)',
      'EFO_0004340', 'body mass index', 'EUR', 450000, NULL, NULL, 'sd', 'CC-BY-4.0', 'UKB',
-     'Smith', '12345', 'continuous', 'phenotype', 'EUR', 1),
+     'Smith', '12345', 'continuous', 'phenotype', 'EUR', 0),
     ('OGS-90002:trait_a', 'OGS-90002', 'trait_a', 'validated', 1, 'Trait A', NULL,
      'body mass index', 'AFR', 1000, 400, 600, 'log_or', NULL, NULL, NULL, NULL, 'binary',
-     'phenotype', 'AFR', 1),
+     'phenotype', 'AFR', 0),
     ('OGS-90002:trait_b', 'OGS-90002', 'trait_b', 'validated', 1, 'Trait B', NULL,
      'height', NULL, 2000, NULL, NULL, 'sd', NULL, NULL, NULL, NULL, 'continuous', 'phenotype',
-     'META', 1),
+     'META', 0),
     ('OGS-90003:a', 'OGS-90003', 'a', 'superseded', 1, 'Expression of A', NULL, NULL, 'EUR', 30,
      NULL, NULL, 'sd', NULL, NULL, NULL, NULL, 'continuous', 'molecular', 'EUR', 0),
     ('OGS-90003:b', 'OGS-90003', 'b', 'superseded', 1, 'Expression of BMI', NULL, NULL, 'EUR',
      30, NULL, NULL, 'sd', NULL, NULL, NULL, NULL, 'continuous', 'molecular', 'EUR', 0);
+-- OGS-90003:a's label is its Source Label: its release gives none (`label_from_source`).
+UPDATE analyses SET source_label = 'Expression of A', label_from_source = 1
+    WHERE id = 'OGS-90003:a';
 
 -- EUR: one served ld_store (OGL-90001), beside a reference ld_store and an ld_panel.
 -- AFR: one retired ld_store. AMR: two served ld_stores. EAS: one built genotype_store.

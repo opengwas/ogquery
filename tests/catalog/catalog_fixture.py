@@ -4,9 +4,11 @@ without the registry's tables and columns (ADR 0005, decision 10; opengwas/ogque
 `build` writes `ROOT/catalog/current/catalog.sqlite` from `catalog.sql`, copies each OGS ID's
 contract-bundle release to `ROOT/<OGS-ID>/store.opengwasdb`, and points OGL-90001 at the LD Test
 Store. Without the registry it drops `selection`, `ld_resources`, the registry-only columns of
-`stores`, `analyses.license` and `catalog_meta`'s `registry_commit`: what ogquery's own builder
-(opengwas/ogquery#55) writes. Tests use the standard library's `sqlite3` to build it; the package
-reads it only through `ogquery.catalog`.
+`stores`, `analyses.license` and `catalog_meta`'s `registry_commit`: a catalogue with the
+registry's tables absent, which the reader still reads (decision 10). What ogquery's own builder
+writes without the registry, the same DDL with NULLs, is `test_catalog_build.py`'s
+(opengwas/ogquery#55). Tests use the standard library's `sqlite3` to build it; the package reads
+it only through `ogquery.catalog`.
 """
 
 from __future__ import annotations

@@ -15,6 +15,11 @@ the registry's `selection`, `ld_resources` and registry-only columns, which may 
   panel's, and its `reason`, when it is retired, its `notes`. Without that table the catalogue
   holds no LD resource, so no `OGL` ID and no LD Store for `--ancestry`.
 
+A catalogue `ogquery catalog build` wrote without the registry's values carries `NO_REGISTRY` in
+`catalog_meta` (opengwas/ogquery#55): its registry columns are NULL, so NA, `selection` is empty,
+hiding nothing, and each LD Store is keyed by its label. `--ancestry` then picks the only LD
+Store or Genotype Store for that ancestry, whatever its status (decision 11).
+
 `resources()` hides what is not servable unless `every`: a GWAS Store whose `selection` decision
 is `excluded` or `refused`, and a `retired` LD resource. What is read from the catalogue can be out
 of date with the Stores (the amendment): nothing here reads a Store.
@@ -32,6 +37,7 @@ from ogquery.catalog import (
     ANALYSIS_COLUMNS,
     CATALOG_FILE,
     GWAS,
+    NO_REGISTRY,
     STORE_COLUMNS,
     CatalogRefusal,
 )  # fmt: skip
@@ -84,6 +90,13 @@ class Catalog:
             self._columns[table] = tuple(
                 row["name"] for row in self._db.execute(f"PRAGMA table_info({_quoted(table)})")
             )
+        #: Whether the catalogue was built without the registry's values (module docstring).
+        self.without_registry = self._has("catalog_meta") and (
+            self._db.execute(
+                "SELECT count(*) FROM catalog_meta WHERE key = ? AND value = ?", NO_REGISTRY
+            ).fetchone()[0]
+            == 1
+        )
 
     def __enter__(self) -> Catalog:
         return self
@@ -197,8 +210,10 @@ class Catalog:
 
     def ld_store_for(self, ancestry: str) -> str:
         """The `OGL` ID of the LD Store `--ancestry ancestry` names (the amendment): the one
-        marked default for it, or else the one `ld_store` that is `served`. With none or
-        several, refused, naming the candidates (its LD and Genotype Stores) and `-s`."""
+        marked default for it, or else the one `ld_store` that is `served`; in a catalogue built
+        without the registry, the label of its one LD Store or Genotype Store for that ancestry
+        (decision 11). With none or several, refused, naming the candidates (its LD and
+        Genotype Stores) and `-s`."""
         if not self._has("ld_resources"):
             raise CatalogRefusal(
                 f"the catalogue at {self.path} holds no LD resources, so none for --ancestry "
@@ -210,18 +225,25 @@ class Catalog:
         ))  # fmt: skip
         defaults = [row for row in rows if row["default"] == 1]
         served = [row for row in rows if row["kind"] == "ld_store" and row["status"] == "served"]
-        chosen = defaults if defaults else served
+        chosen = rows if self.without_registry else defaults if defaults else served
         if len(chosen) == 1:
             return str(chosen[0]["ld_id"])
-        if len(chosen) > 1:
+        if self.without_registry:
+            problem = f"{len(chosen)} LD Stores, and no registry," if chosen else "no LD Store"
+        elif len(chosen) > 1:
             problem = f"{len(chosen)} {'defaults' if defaults else 'served LD Stores'}"
         else:
             problem = "no default and no served LD Store"
-        candidates = ", ".join(f"{row['ld_id']} ({row['kind']}, {row['status']})" for row in rows)
+        candidates = ", ".join(
+            f"{row['ld_id']} ({row['kind']}"
+            + (f", {row['location']})" if self.without_registry else f", {row['status']})")
+            for row in rows
+        )
         held = f"candidates: {candidates}" if rows else "it holds none for that ancestry"
+        fix = "-s PATH" if self.without_registry else "-s OGL-… or -s PATH"
         raise CatalogRefusal(
             f"--ancestry {ancestry}: the catalogue at {self.path} has {problem} for {ancestry} "
-            f"({held}): name one with -s OGL-… or -s PATH"
+            f"({held}): name one with {fix}"
         )
 
     # -- the catalogue verbs ----------------------------------------------------------------

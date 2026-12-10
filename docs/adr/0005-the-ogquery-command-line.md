@@ -335,6 +335,28 @@ checked against `main` and the Artifact Root's catalogue. Each overrides the dec
   file atomically, so `--root DIR` reads what it built. Where `DIR/catalog/current` is a symbolic
   link, the root's catalogue is versioned by opengwasdb-stores, and `catalog build` refuses,
   naming `build_catalog`.
+- **What the builder writes, with the registry and without it (decisions 10 and 11; #55).** The
+  owner's condition is compatibility: the Artifact Root's catalogue, rebuilt through ogquery's
+  builder by opengwasdb-stores' `build_catalog` (opengwas/opengwasdb-stores#614), keeps today's
+  schema and rows, and #52's reader reads it unchanged.
+  1. The builder writes today's DDL verbatim: the six tables with every constraint, the two
+     views and the FTS5 index. A test pins it against a copy of the Artifact Root's
+     `sqlite_master`.
+  2. What only the registry knows is an input to the public `ogquery.catalog.build_catalog`,
+     never guessed: the `analyses` columns no `analyses.tsv` carries (`status`, `listed`,
+     `source_label` and nine more), the `stores` columns no manifest carries, `selection`,
+     `counts`, `ld_resources` and the registry's `catalog_meta`. The Store gives the rest, its
+     `reference_assembly` among them, and `id` and `store_id` follow from it.
+  3. `catalog build DIR` has no registry input, so it cannot fill `status`, `trait_class` or
+     `label_from_source` without inventing data (4,443 molecular Analyses have no `trait_chr`).
+     Its catalogue drops NOT NULL on those three and is otherwise the same DDL. It writes NULL
+     in every registry column but `listed`, which is 1, so nothing is hidden, and
+     `catalog_meta` marks it (`registry` = `none`).
+  4. Without the registry each LD Store or Genotype Store under `DIR` is an `ld_resources` row
+     keyed by its label, its directory's name less `.store`. Its `kind`, `ancestry`, `location`
+     and limits come from its provenance and `LDStore`; nothing is marked default. On the
+     marker, the reader applies decision 11: `--ancestry` picks the only LD Store or Genotype
+     Store for that ancestry, whatever its status.
 - **`n_in_clump` counts the hits that pass the threshold (decision 23).** Filtering the stored
   5e-8 Clumps to a stricter threshold then gives exactly what clumping from scratch at that
   threshold gives, with the stored Clumps' configuration. Under `--unclumped` at a threshold

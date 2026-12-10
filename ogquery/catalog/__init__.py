@@ -1,16 +1,21 @@
 """`ogquery.catalog`: an Artifact Root's catalogue, which names every GWAS Store and LD resource by
-its ID (ADR 0005, decisions 4, 8, 10-12 and the amendment; opengwas/ogquery#52).
+its ID (ADR 0005, decisions 4, 8, 10-12 and the amendment; opengwas/ogquery#52, #55).
 
-The catalogue is SQLite, `ROOT/catalog/current/catalog.sqlite`, and `ogquery.catalog.reader`
-reads it with the standard library's `sqlite3`: `ogquery/catalog/` is the one package that may
-import it (ADR 0005, decision 32). This module imports no `sqlite3`, so the command line names
-its refusal and recognises an ID without loading it; `import ogquery`, opening a Store Release and
-reading one load none.
+The catalogue is SQLite, `ROOT/catalog/current/catalog.sqlite`. `ogquery.catalog.reader` reads it
+and `ogquery.catalog.build` writes it (`build_catalog`), with the standard library's `sqlite3`:
+`ogquery/catalog/` is the one package that may import it (ADR 0005, decision 32). This module
+imports no `sqlite3`, so the command line names its refusal and recognises an ID without loading
+it; `import ogquery`, opening a Store Release and reading one load none.
 """
 
 from __future__ import annotations
 
 import re
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ogquery.catalog.build import Registry
 
 #: Where an Artifact Root holds its catalogue, under the root.
 CATALOG_FILE = "catalog/current/catalog.sqlite"
@@ -30,6 +35,8 @@ ANALYSIS_COLUMNS = (
     "trait_ontology_label", "ancestry", "sample_size", "n_cases", "n_controls",
     "stored_effect_scale", "consortium", "first_author", "publication_pmid",
 )  # fmt: skip
+#: The `catalog_meta` key and value of a catalogue built without the registry's values (#55).
+NO_REGISTRY = ("registry", "none")
 #: The `kind` of a GWAS Store; an LD resource's is its `ld_resources.kind`.
 GWAS = "gwas"
 #: The kinds an LD resource is (decision 12).
@@ -47,3 +54,13 @@ def is_catalog_id(name: str) -> bool:
     """Whether `name` is a catalogue ID, `OGS-…` for a GWAS Store or `OGL-…` for an LD
     resource, rather than a path."""
     return _ID.fullmatch(name) is not None
+
+
+def build_catalog(directory: str | Path, registry: Registry | None = None) -> Path:
+    """Write the catalogue of the Stores under `directory` to
+    `directory/catalog/current/catalog.sqlite`, with the registry's values or without them, and
+    return its path: `ogquery.catalog.build.build_catalog`, imported, with `sqlite3`, only when
+    called."""
+    from ogquery.catalog import build
+
+    return build.build_catalog(directory, registry)
