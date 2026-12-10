@@ -153,6 +153,10 @@ command line.
     `chr` stripped and `23` read as X. There is no case correction.
     - A CPRA with REF and ALT swapped is a miss. Its stderr line names the CPRA the Store
       holds, and nothing is flipped.
+    - **One exception: the hits `clump`, `proxies` and `ld` read.** They accept a key in either
+      allele order, as people write keys in summary statistics (the owner, 10 Dec 2026, keeping
+      what opengwas/ogquery#43 built). Reading those inputs is a declared step. The output names
+      the allele each r is signed for. The library still refuses a reversed key.
 15. **A region is one argument, `CHR:START-END`.** It is 1-based and inclusive, and allows
     `chr` and thousands commas. `--around VARIANT` is later.
 
@@ -246,16 +250,37 @@ command line.
     `tests/unit/test_store_reader_imports.py` keeps checking that. This is the second exception,
     after `ogquery/ld/genotypes/` (ADR 0002, amended).
 
+## Starting point: what opengwas/ogquery#46 built
+
+Epic opengwas/ogquery#37's PR, opengwas/ogquery#46, built the first commands before this record
+was written. It added:
+- clumped Top Hits in the library (#38);
+- `clump` with p1 and p2 (#41);
+- public names (#39, #40);
+- `ogquery ld info|clump|proxies|matrix` and `ogquery top-hits` (#42–#45).
+
+Its library work stands. Its commands are where the build starts, and these choices change
+to match this record:
+
+| | #46 | This record |
+|---|---|---|
+| Layout | `ogquery ld info`, `ld clump`, `ld proxies`, `ld matrix` | flat: `info`, `clump`, `proxies`, `ld` (decisions 1, 3) |
+| `clump`, `proxies`, `ld` output | files under `OUT_PREFIX.{…}.tsv` | one table on stdout, counts on stderr (decisions 16, 24) |
+| `--r2`, `--kb` | required | default to the stored Clumps' configuration (decision 24) |
+| `top-hits` | one `--analysis`; clumped only with `--clump`, on the spot against `--ld-store` | clumped by default from stored Clumps only; `--unclumped`; several Analyses and Stores; any threshold up to the highest tier (decisions 13, 21–23) |
+| Naming stores | a path | a path or a catalogue ID (decision 4) |
+| JSON | `--json` | `--format table\|tsv\|json` (decision 16) |
+
+Nobody uses those commands yet, so changing them now breaks no one. Decision 29's contract
+starts with the build of this record.
+
 ## Consequences
 
 - **The library gains what the verbs need (decision 2):**
   - `phewas` over several variants, and `gwas` over several Analyses;
   - `top_hits` over several Analyses, with any threshold up to the highest tier;
-  - the clumped Top-Hit Query, from stored Clumps. opengwas/opengwasdb#419's unmerged ogquery
-    branch, `orch/62/419-cpra`, is where to start, without its ALID translation and without
-    computing on the fly;
-  - `clump` with p1 and p2;
-  - an LD Store's limits as public API;
+  - clumped Top Hits over several Analyses, read from stored Clumps. #46 built the library
+    half (#38), and the command line reads only stored Clumps (decision 22);
   - exact p from log10;
   - `ogquery.catalog`.
 - **The boundary's wording changes with the code.** The pull request that adds
@@ -269,8 +294,8 @@ command line.
   so it carries the examples.
 - **Clumped is the default, so `top-hits` refuses on every Store without stored Clumps.** That
   is every 0.4.0 Store until opengwas/opengwasdb#570's milestone is met.
-- **ogquery#33's stopgap**, `/data/opengwasdb/ld-clump-panukb/clump_panukb.py`, gets a README
-  that points to `clump`.
+- **ogquery#33's stopgap**, `/data/opengwasdb/ld-clump-panukb/clump_panukb.py`, has a README
+  pointing to the command since #43. It moves to `ogquery clump` with the reshape.
 - **Acceptance:**
   - every verb works on a published 0.4.0 Store of each layout it serves;
   - each refusal in decision 27 is observed;
