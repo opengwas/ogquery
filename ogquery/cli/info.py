@@ -18,11 +18,12 @@ import sys
 import ogquery.ld
 from ogquery.cli.common import add_format, add_store, example, open_gwas, open_ld, store_kind
 from ogquery.enums import PrimaryStorageLayout
+from ogquery.facade import HybridStoreQuery, StoreQuery
 from ogquery.indexed import list_indexed_subsets
 from ogquery.ld.store.reader import PartnerRowsMissing
 from ogquery.release import StoreRelease
 from ogquery.render import ANSWERED, is_terminal, render_record
-from ogquery.top_hits import TopHitTiers, tier_threshold
+from ogquery.top_hits import tier_threshold
 
 #: Why a store has no `t_partner`: it holds no Partner Rows (every 0.1.0 LD Store).
 NO_PARTNER_ROWS = "the store has no Partner Rows"
@@ -55,36 +56,27 @@ def run(arguments: argparse.Namespace) -> int:
     return ANSWERED
 
 
-def _thresholds(tiers: TopHitTiers) -> set[float]:
-    found = set()
-    for key in tiers.keys():
-        tier = tiers.by_key(key)
-        if tier is not None:
-            found.add(tier_threshold(key, tier.group))
-    return found
-
-
 def gwas_info(release: StoreRelease) -> dict[str, object]:
     """What `ogquery info` prints of a GWAS Store Release (module docstring). A Hybrid's tiers
     are its Overflow's and its Dense Component's together, and its Rho Matrix its Dense
-    Component's; a Ragged release holds none. `clumps` is the threshold of the tier whose Clumps
-    the manifest declares, None where it declares none."""
+    Component's, each as its query opens it; a Ragged release holds none. `clumps` is the
+    threshold of the tier whose Clumps the manifest declares, None where it declares none."""
     manifest = release.manifest
     layout = manifest.primary_layout
     tiers = release.top_hit_tiers()
-    thresholds = _thresholds(tiers)
-    dense = release.dense_component() if layout is PrimaryStorageLayout.HYBRID else None
-    if dense is not None:
-        thresholds |= _thresholds(dense.top_hit_tiers())
+    thresholds = set(tiers.stored_thresholds())
+    if layout is PrimaryStorageLayout.HYBRID:
+        thresholds |= set(release.dense_component().top_hit_tiers().stored_thresholds())
     clumps = None
     if manifest.clumps is not None:
         tier = tiers.clumps_tier()  # checks the declaration, refusing a malformed one
         assert tier is not None
         clumps = tier_threshold(str(manifest.clumps["tier"]), tier.group)
-    if layout is PrimaryStorageLayout.RAGGED:
-        rho = False
-    else:
-        rho = "rho" in (release if dense is None else dense).arrays()
+    rho = False
+    if layout is not PrimaryStorageLayout.RAGGED:
+        with release.query() as query:
+            assert isinstance(query, StoreQuery | HybridStoreQuery)
+            rho = query.rho_reader() is not None
     return {
         "kind": "gwas",
         "store_id": manifest.store_id,

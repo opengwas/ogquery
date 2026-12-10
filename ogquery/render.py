@@ -11,14 +11,15 @@ It imports no argparse, so a caller with its own command line uses it as it is. 
   JSON object.
 - `write_diagnostics`: the Variant Misses and Rsid Aliases of an answer, on stderr, one line
   each, or one JSON object each under `json`.
-- `write_error`: a refusal's one stderr line, as JSON under `json`.
+- `write_error`: a refusal's or a bug's one stderr line, as JSON under `json`.
 - `ASSOCIATION_COLUMNS`, the one association schema, every column always printed; `NA`, what a
   value a Store lacks prints as (null in JSON); and the exit codes `ANSWERED`, `NOTHING_FOUND`,
-  `USAGE_ERROR` and `REFUSED`.
+  `USAGE_ERROR`, `REFUSED` and, for a bug, `INTERNAL_ERROR`.
 
 A `p` column beside `log10_p` is written from `log10_p` (`ogquery.stats.p_text_from_log10`), so a
 p below a double's range prints exactly: `3.2e-412`. It is text in JSON too, since a JSON reader
-would read that number as 0. A float prints as Python's shortest repr; NaN and None print as NA.
+would read that number as 0. A float prints as Python's shortest repr; NaN and None print as NA;
+an infinity (an infinite z's beta and log10_p) is `inf` or `-inf`, as text in JSON too.
 """
 
 from __future__ import annotations
@@ -56,6 +57,8 @@ ANSWERED = 0
 NOTHING_FOUND = 1
 USAGE_ERROR = 2
 REFUSED = 3
+#: The exit code of a bug, which is none of ADR 0005's four: sysexits' EX_SOFTWARE.
+INTERNAL_ERROR = 70
 
 _GAP = "  "
 
@@ -71,6 +74,8 @@ def _plain(value: object) -> object:
 
 def _jsonable(value: object) -> object:
     value = _plain(value)
+    if isinstance(value, float) and math.isinf(value):
+        return _text(value)  # JSON has no infinity: the text a table prints, `inf` or `-inf`
     if isinstance(value, Mapping):
         return {str(key): _jsonable(item) for key, item in value.items()}
     if isinstance(value, list | tuple | np.ndarray):
@@ -95,14 +100,15 @@ def _text(value: object) -> str:
 
 def _cells(columns: Sequence[str], row: Mapping[str, object]) -> dict[str, object]:
     """`row` under `columns`, absent ones None, with `p` written from `log10_p` where both are
-    columns: a row with a p and no log10_p is a `ValueError`, never a p printed as a float that
-    may have underflowed to 0."""
+    columns: a row with a p and no log10_p (absent, None or NaN) is a `ValueError`, never a p
+    printed as a float that may have underflowed to 0, nor NA beside a p the row holds."""
     cells = {column: row.get(column) for column in columns}
     if "p" in cells and "log10_p" in cells:
-        if "log10_p" not in row and _plain(row.get("p")) is not None:
-            raise ValueError("a row with a p and no log10_p: p is written from log10_p")
         log10_p = _plain(row.get("log10_p"))
-        if log10_p is not None and not isinstance(log10_p, int | float):
+        if log10_p is None:
+            if _plain(row.get("p")) is not None:
+                raise ValueError("a row with a p and no log10_p: p is written from log10_p")
+        elif not isinstance(log10_p, int | float):
             raise TypeError(f"log10_p is a number, not {log10_p!r}")
         cells["p"] = None if log10_p is None else p_text_from_log10(float(log10_p))
     return cells
@@ -213,11 +219,11 @@ def write_diagnostics(
             err.write(f"ogquery: rsid merged: {alias.describe()}\n")
 
 
-def write_error(err: TextIO, message: str, *, format: str | None) -> None:
-    """Write a refusal to `err` as one line: `ogquery: <message>`, or under `json` one object,
-    `{"error": "refused", "message": ...}`."""
+def write_error(err: TextIO, message: str, *, format: str | None, error: str = "refused") -> None:
+    """Write a refusal, or with `error="bug"` a bug, to `err` as one line: `ogquery: <message>`,
+    or under `json` one object, `{"error": error, "message": message}`."""
     if format == "json":
-        err.write(json.dumps({"error": "refused", "message": message}) + "\n")
+        err.write(json.dumps({"error": error, "message": message}) + "\n")
     else:
         err.write(f"ogquery: {message}\n")
 

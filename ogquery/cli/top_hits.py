@@ -1,9 +1,9 @@
 """`ogquery top-hits RELEASE --analysis ID`: #46's command, as it was built (opengwas/ogquery#44),
 until opengwas/ogquery#50 reshapes it. Its rows are `ogquery.top_hits_cli.top_hit_rows`'.
 
-It refuses an LD Store by name. A release it cannot open, and every refusal of the request
-(`ogquery.top_hits_cli.REQUEST_REFUSALS`), exits 3 (`ogquery.cli.main`); an `OSError` after
-opening is not a refusal.
+It refuses an LD Store by name. A release it cannot open, and every refusal of the request (an
+unknown Analysis, an unstored threshold, no Clumps: `ogquery.cli.REFUSALS`), exits 3
+(`ogquery.cli.main`); an `OSError` after opening is not a refusal.
 """
 
 from __future__ import annotations

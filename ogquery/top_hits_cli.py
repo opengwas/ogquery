@@ -23,30 +23,12 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ogquery.analyses import UnknownAnalysisError
-from ogquery.clumped_top_hits import (
-    ClumpConfiguration,
-    ClumpedTopHits,
-    ClumpUnavailable,
-    TopHitClumpOptions,
-)
-from ogquery.format import CpraNormalFormMismatch
-from ogquery.top_hits import MalformedClumps, UnstoredThresholdError
+from ogquery.clumped_top_hits import ClumpConfiguration, ClumpedTopHits, TopHitClumpOptions
 
 if TYPE_CHECKING:
     from ogquery.facade import _StoreQueryBase
     from ogquery.ld import LDStore
 
-#: What the library refuses a Top-Hit request with, beyond `Refusal` and `InputError`; they share
-#: no base class. `CpraNormalFormMismatch` is computed clumping's. `ogquery.cli.main` exits 3 on
-#: each.
-REQUEST_REFUSALS = (
-    UnstoredThresholdError,
-    UnknownAnalysisError,
-    ClumpUnavailable,
-    MalformedClumps,
-    CpraNormalFormMismatch,
-)
 _PLAIN = ("z", "se", "p", "association_status")
 
 

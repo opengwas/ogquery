@@ -6,20 +6,26 @@ under an optional header naming the column, or a TSV or CSV (a tab, else a comma
 line) whose column is found from its header: the first of `VARIANT_HEADERS` or `ANALYSIS_HEADERS`
 there, in that order, so `top-hits` output gives its `cpra` or its `analysis_id`. `--column NAME`
 names any other. Identifiers are returned as written: the library takes them as it takes any.
+
+`parse_region` reads a region, one argument `CHR:START-END` (ADR 0005, decision 15).
 """
 
 from __future__ import annotations
 
 import csv
+import re
 import sys
 from collections.abc import Sequence
 
 from ogquery.cli.common import Refused
+from ogquery.identity import normalise_chromosome
 
 #: The headers a variant column is found by, in the order they are looked for.
 VARIANT_HEADERS = ("variant", "cpra", "rsid", "snp")
 #: The header an Analysis column is found by.
 ANALYSIS_HEADERS = ("analysis_id",)
+
+_REGION = re.compile(r"([^:\s]+):(\d{1,3}(?:,\d{3})+|\d+)-(\d{1,3}(?:,\d{3})+|\d+)")
 
 
 def _lines(source: str) -> list[str]:
@@ -68,3 +74,24 @@ def read_identifiers(
             raise Refused(f"{source}, line {n}: no {name} column")
         found.append(row[at].strip())
     return found
+
+
+def parse_region(text: str) -> tuple[str, int, int]:
+    """A region given as `CHR:START-END`, 1-based and inclusive, as `(chromosome, start, end)`:
+    the chromosome normalised as the library normalises one (`chr` stripped, `23` read as X), and
+    START and END with or without thousands commas. A region not of that form, or with START
+    below 1 or above END, is `Refused`, naming the form; a chromosome the library does not
+    support is its own refusal."""
+    match = _REGION.fullmatch(text.strip())
+    if match is None:
+        raise Refused(
+            f"region {text!r} is not CHR:START-END "
+            "(1-based, inclusive; e.g. 7:1,000,000-1,250,000)"
+        )
+    chromosome = match[1]
+    start, end = (int(match[i].replace(",", "")) for i in (2, 3))
+    if not 1 <= start <= end:
+        raise Refused(
+            f"region {text!r}: CHR:START-END needs 1 <= START <= END (1-based, inclusive)"
+        )
+    return normalise_chromosome(chromosome), start, end

@@ -8,16 +8,19 @@ together; `ogquery.cli.main` turns each into its exit code and one stderr line.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 from typing import Literal
 
 import ogquery.ld
 from ogquery.encoding.plan import UnsupportedEncoding
 from ogquery.format import UnsupportedFormatVersion
+from ogquery.guard import ReleaseIdUnknown
 from ogquery.ld.format import InputError
 from ogquery.opening import is_http
 from ogquery.release import StoreRelease, open_release
 from ogquery.render import FORMATS
+from ogquery.rsid_index import MalformedRsidIndex
 
 #: The two kinds a store named on the command line is: a GWAS Store, or an LD Store (which
 #: includes a Genotype Store, read through the same `LDStore`).
@@ -25,11 +28,20 @@ StoreKind = Literal["gwas", "ld"]
 #: How each kind is named in a refusal.
 KIND_NAMES: dict[StoreKind, str] = {"gwas": "a GWAS Store", "ld": "an LD Store or a Genotype Store"}
 
-#: What refuses `open_release`: a path the system cannot open, a format this build cannot read
-#: (`UnsupportedFormatVersion`), a manifest with no `encoding` block (`UnsupportedEncoding`), and
-#: every `ValueError` or `KeyError` of a malformed manifest or release (`ReleaseIdUnknown`,
-#: `MalformedRsidIndex`, an unreadable manifest). Caught around `open_release` alone.
-OPENING_REFUSALS = (OSError, UnsupportedFormatVersion, UnsupportedEncoding, ValueError, KeyError)
+#: What refuses `open_release`: a path the system cannot open (`OSError`, `MissingRsidIndex`
+#: among them), a manifest that is not JSON, a format this build cannot read
+#: (`UnsupportedFormatVersion`, and its `UnsupportedCpraNormalForm` and
+#: `MalformedDbsnpProvenance`), a manifest with no `encoding` block (`UnsupportedEncoding`), a
+#: release whose identity cannot be read (`ReleaseIdUnknown`) and a malformed rsid index
+#: (`MalformedRsidIndex`). Caught around `open_release` alone; anything else is a bug.
+OPENING_REFUSALS = (
+    OSError,
+    json.JSONDecodeError,
+    UnsupportedFormatVersion,
+    UnsupportedEncoding,
+    ReleaseIdUnknown,
+    MalformedRsidIndex,
+)
 
 
 class Refused(Exception):

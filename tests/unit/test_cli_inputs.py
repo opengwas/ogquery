@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from ogquery.cli.common import Refused
-from ogquery.cli.inputs import ANALYSIS_HEADERS, VARIANT_HEADERS, read_identifiers
+from ogquery.cli.inputs import ANALYSIS_HEADERS, VARIANT_HEADERS, parse_region, read_identifiers
 
 
 def _file(tmp_path: Path, text: str) -> str:
@@ -76,3 +76,26 @@ def test_a_missing_file_is_refused_naming_it(tmp_path: Path) -> None:
 def test_dash_reads_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.stdin", io.StringIO("analysis_id\tcpra\nukb-b-1\t1:1:A:G\n"))
     assert read_identifiers("-", ANALYSIS_HEADERS) == ["ukb-b-1"]
+
+
+@pytest.mark.parametrize(
+    ("text", "region"),
+    [
+        ("1:100-200", ("1", 100, 200)),
+        ("chr7:1,000,000-1,250,000", ("7", 1_000_000, 1_250_000)),
+        ("23:5-5", ("X", 5, 5)),
+        ("chrX:1-10", ("X", 1, 10)),
+    ],
+)
+def test_a_region_is_chr_start_end_one_based_inclusive(
+    text: str, region: tuple[str, int, int]
+) -> None:
+    assert parse_region(text) == region
+
+
+@pytest.mark.parametrize(
+    "text", ["1:100", "1-100-200", "1:200-100", "1:0-10", "1:a-10", ":1-10", "1:1,0-10", "1:-5-10"]
+)
+def test_a_malformed_region_is_refused_naming_the_form(text: str) -> None:
+    with pytest.raises(Refused, match="CHR:START-END"):
+        parse_region(text)

@@ -13,7 +13,15 @@ import math
 
 import pytest
 
-from ogquery.render import ASSOCIATION_COLUMNS, NA, render_record, render_rows, write_diagnostics
+from ogquery.render import (
+    ASSOCIATION_COLUMNS,
+    INTERNAL_ERROR,
+    NA,
+    render_record,
+    render_rows,
+    write_diagnostics,
+    write_error,
+)
 from ogquery.stats import p_text_from_log10
 
 HEADER = (
@@ -33,12 +41,14 @@ def _rendered(rows: list[dict[str, object]], fmt: str | None, *, terminal: bool,
     ("log10_p", "text"),
     [
         (-411.49485, "3.2e-412"),
-        (-7.30103, "5.0e-08"),
-        (-1.0, "1.0e-01"),
-        (0.0, "1.0e+00"),
-        (-2.000001, "1.0e-02"),  # 9.99998e-03 rounds up into the next decade
-        (-1000.0, "1.0e-1000"),
-        (-math.inf, "0.0e+00"),
+        (-7.30103, "5e-08"),
+        (-7.29929628285498, "5.02e-08"),  # log10(5.02e-8): it does not read as 5e-8
+        (-7.301020441290477, "5.00011e-08"),  # log10(5.00011e-8): six significant digits
+        (-1.0, "1e-01"),
+        (0.0, "1e+00"),
+        (-2.0000001, "1e-02"),  # 9.9999977e-03 rounds up into the next decade
+        (-1000.0, "1e-1000"),
+        (-math.inf, "0e+00"),
     ],
 )
 def test_p_is_written_exactly_from_log10(log10_p: float, text: str) -> None:
@@ -75,7 +85,7 @@ def test_json_lines_one_object_per_row_with_null_for_na_and_p_as_text() -> None:
     lines = _rendered(rows, "json", terminal=True).splitlines()
     assert len(lines) == 2
     first = json.loads(lines[0])
-    assert list(first) == list(ASSOCIATION_COLUMNS)
+    assert list(first) == HEADER.split("\t")
     assert first["p"] == "3.2e-412" and first["log10_p"] == -411.49485 and first["n"] == 1000
     assert first["z"] is None and first["store_id"] is None
     second = json.loads(lines[1])
@@ -164,3 +174,28 @@ def test_na_is_the_literal_na() -> None:
 def test_a_p_without_log10_p_is_refused_not_printed_as_a_float() -> None:
     with pytest.raises(ValueError, match="no log10_p"):
         _rendered([{"cpra": "1:100:A:G", "p": 0.0}], "tsv", terminal=False)
+
+
+@pytest.mark.parametrize("log10_p", [None, math.nan])
+def test_a_p_whose_log10_p_is_absent_is_refused_not_printed_na(log10_p: float | None) -> None:
+    with pytest.raises(ValueError, match="no log10_p"):
+        _rendered([{"cpra": "1:100:A:G", "p": 0.03, "log10_p": log10_p}], "tsv", terminal=False)
+
+
+def test_an_infinite_z_s_row_is_json_with_the_text_the_table_prints() -> None:
+    row = {"cpra": "1:100:A:G", "z": math.inf, "beta": -math.inf, "log10_p": -math.inf}
+    tsv = dict(zip(HEADER.split("\t"),
+                   _rendered([row], "tsv", terminal=False).splitlines()[1].split("\t"),
+                   strict=True))  # fmt: skip
+    assert (tsv["z"], tsv["beta"], tsv["p"], tsv["log10_p"]) == ("inf", "-inf", "0e+00", "-inf")
+    found = json.loads(_rendered([row], "json", terminal=False))
+    assert (found["z"], found["beta"], found["p"], found["log10_p"]) == (
+        "inf", "-inf", "0e+00", "-inf"
+    )
+
+
+def test_a_bug_under_json_is_one_json_object() -> None:
+    err = io.StringIO()
+    write_error(err, "a bug: KeyError", format="json", error="bug")
+    assert json.loads(err.getvalue()) == {"error": "bug", "message": "a bug: KeyError"}
+    assert INTERNAL_ERROR == 70

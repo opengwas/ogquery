@@ -9,6 +9,7 @@ and its traceback only under `--debug`.
 
 from __future__ import annotations
 
+import io
 import json
 import re
 from pathlib import Path
@@ -115,6 +116,41 @@ def test_a_bug_is_one_line_without_debug(
     assert err.count("\n") == 1 and "Traceback" not in err
     assert err.startswith("ogquery: a bug, not a refusal: RuntimeError: planted bug.")
     assert "--debug" in err
+
+
+def test_a_bug_under_json_is_one_json_object_on_stderr(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ogquery.cli.info.gwas_info", _planted)
+    assert main(["info", "-s", DENSE, "--format", "json"]) == INTERNAL_ERROR
+    found = json.loads(capsys.readouterr().err)
+    assert found["error"] == "bug" and "RuntimeError: planted bug" in found["message"]
+
+
+def test_a_keyerror_while_opening_a_release_is_a_bug_not_a_refusal(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(path: object) -> None:
+        raise KeyError("planted")
+
+    monkeypatch.setattr("ogquery.cli.common.open_release", fail)
+    assert main(["info", "-s", DENSE]) == INTERNAL_ERROR
+    assert "a bug" in capsys.readouterr().err
+    assert main(["--debug", "info", "-s", DENSE]) == INTERNAL_ERROR
+    assert "Traceback" in capsys.readouterr().err
+
+
+class _ClosedPipe(io.StringIO):
+    def write(self, text: str) -> int:
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def test_a_closed_stdout_ends_quietly(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.stdout", _ClosedPipe())
+    assert main(["info", "-s", DENSE]) == 0
+    assert capsys.readouterr().err == ""
 
 
 def test_debug_shows_a_bug_s_traceback(
