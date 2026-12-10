@@ -132,7 +132,7 @@ def run(arguments: argparse.Namespace) -> int:
         format=arguments.format, terminal=is_terminal(sys.stdout),
     )  # fmt: skip
     counts = {s: sum(1 for row in rows if row["status"] == s) for s in STATUSES}
-    summary = ", ".join(f"{n} {status}" for status, n in counts.items())
+    summary = ", ".join(f"{n} {'leads' if s == 'lead' else s}" for s, n in counts.items())
     print(
         f"ogquery clump: {summary}; {n_normalised(spelt, unheld)} keys normalised", file=sys.stderr
     )

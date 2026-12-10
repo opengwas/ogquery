@@ -106,7 +106,7 @@ def test_the_rows_are_ldstore_clump_s_answer(
     assert all(row["reason"] == "NA" and row["normalised"] == "NA" for row in rows)
     n_leads = len(got.leads())
     assert err.strip().splitlines() == [
-        f"ogquery clump: {n_leads} lead, {len(got) - n_leads} clumped, 0 below_p2, 0 unled, "
+        f"ogquery clump: {n_leads} leads, {len(got) - n_leads} clumped, 0 below_p2, 0 unled, "
         "0 absent; 0 keys normalised"
     ]
 
