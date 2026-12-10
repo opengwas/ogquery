@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from store_copies import TEST_STORE as LD_TEST_STORE
 
 #: CI runs the import boundary in its own step (`-m boundary`), and every other step leaves it
 #: out (`-m "not boundary"`), so each of these runs once a leg.
@@ -101,6 +102,18 @@ def _ld_modules(*, genotypes: bool) -> list[str]:
         for path in package.rglob("*.py")
     )
     return [m for m in modules if m.startswith("ogquery.ld.genotypes") == genotypes]
+
+
+def test_the_command_line_s_ld_info_loads_none_of_them() -> None:
+    """`ogquery ld info` on the LD Test Store, run as the entry point runs it (opengwas/ogquery#42;
+    ADR 0004)."""
+    statements = (
+        "import contextlib, io\n"
+        "from ogquery.cli import main\n"
+        "with contextlib.redirect_stdout(io.StringIO()):\n"
+        f"    assert main(['ld', 'info', {str(LD_TEST_STORE)!r}, '--json']) == 0\n"
+    )
+    assert _loaded_after(statements) == _loaded_after(BASELINE)
 
 
 def test_importing_ogquery_and_ogquery_ld_loads_none_of_them() -> None:

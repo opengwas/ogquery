@@ -38,6 +38,7 @@ from ogquery.alid import sorted_alid_locus
 from ogquery.ld.format import InputError, Refusal, RefusalReason
 from ogquery.ld.query import clumping
 from ogquery.ld.store import StoreReader
+from ogquery.ld.store.reader import PartnerRowsMissing
 from ogquery.ld.store.workers import COMPONENT_WORKERS_MAX
 
 #: The Test Store's rows, all of them: a clump of every variant, and a proxies query on each.
@@ -403,7 +404,9 @@ def test_a_store_without_partner_rows_is_refused_before_a_key_is_looked_up(
     names = ["22:1:TA:T"]
     with pytest.raises(Exception) as refused:
         _ask(old, query, names, np.ones(1), r2=0.01, kb=3000)
-    assert type(refused.value) is InputError, f"refused by {type(refused.value).__name__} first"
+    assert isinstance(refused.value, PartnerRowsMissing), (
+        f"refused by {type(refused.value).__name__} first"
+    )
     assert "Partner Rows" in str(refused.value)
 
 

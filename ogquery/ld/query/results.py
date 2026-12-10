@@ -65,7 +65,6 @@ class LDMatrix:
             far_bp=self.far_bp,
         )
 
-
     def row_t_far(self) -> float | npt.NDArray[np.float64]:
         """The t_far each row's unstored far pairs are bounded by: `t_far`, for every row."""
         return self.t_far
@@ -124,6 +123,11 @@ class Clumps:
     lead) and `r` its signed r with that lead (1 for a lead). Clumping is strongest
     score first, ties by genomic order then ALID, and a variant joins the strongest lead
     it reaches at r̂² > `r2` and distance < `window_bp`, as plink2 does.
+
+    Given p-values (`LDStore.clump`'s `p`, `p1`, `p2`) a variant has a row only if it clumped.
+    `above_p2` names the requested variants with p >= p2, which plink2 leaves out, and `unled`
+    those with p1 <= p < p2 that no lead reached; each is counted apart from `absent` (not in the
+    Variant Set) and from the other. Both are empty when no p-values were given.
     """
 
     alid: npt.NDArray[np.str_]
@@ -135,6 +139,8 @@ class Clumps:
     absent: tuple[str, ...]
     r2: float
     window_bp: float
+    above_p2: tuple[str, ...] = ()
+    unled: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         check_columns(self)
