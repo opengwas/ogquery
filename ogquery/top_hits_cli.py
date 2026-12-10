@@ -106,8 +106,8 @@ def top_hit_rows(
     q: _StoreQueryBase, key: str, arguments: argparse.Namespace, ld_store: LDStore | None
 ) -> tuple[list[str], list[dict[str, object]]]:
     """The header and rows `top-hits` writes. `key` is the column `resolve` names for the
-    release, so an Analysis with no Top Hits still writes its header. `threshold` is passed only when
-    given, so `top_hits`'s own default applies."""
+    release, so an Analysis with no Top Hits still writes its header. `threshold` is passed only
+    when given, so `top_hits`'s own default applies."""
     threshold = {} if arguments.threshold is None else {"threshold": arguments.threshold}
     if not arguments.clump:
         hits = q.top_hits(analysis_id=arguments.analysis, **threshold)
