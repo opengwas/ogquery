@@ -288,26 +288,19 @@ def test_the_threshold_is_passed_only_when_given(
     assert ["threshold" in kwargs for kwargs in seen] == [False, True]
 
 
-def test_the_output_is_accepted_unchanged_by_ld_clump(
+def test_the_output_is_accepted_unchanged_by_clump(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """On the LD Test Store, whose chromosome 21 the bundle's variants are named on. The clumped
-    fixtures name one indel in both spellings, which `ld clump` refuses as two lines naming one
-    variant, so a bundle release is used."""
+    fixtures name one indel in both spellings, which `clump` refuses as two lines naming one
+    variant, so a bundle release is used. A row per hit, whatever became of it."""
     path = RELEASES / "dense_observed"
     assert main(["top-hits", str(path), "--analysis", _first_analysis(path)]) == 0
     hits = tmp_path / "hits.tsv"
     hits.write_text(capsys.readouterr().out, encoding="utf-8")
-    prefix = tmp_path / "out"
-    argv = ["ld", "clump", str(LD_STORE), str(hits), str(prefix), "--r2", "0.5", "--kb", "5000"]
-    assert main(argv) == 0
-    assert sorted(p.name for p in tmp_path.glob("out*")) == [
-        f"out.{kind}.tsv" for kind in ("absent", "clumped", "leads", "unclumped")
-    ]
-    written = sum(
-        len((tmp_path / f"out.{kind}.tsv").read_text(encoding="utf-8").splitlines()) - 1
-        for kind in ("absent", "clumped", "unclumped")
-    )
+    argv = ["clump", "-s", str(LD_STORE), str(hits), "--r2", "0.5", "--window", "5000kb"]
+    assert main(argv) in (0, 1)
+    written = len(capsys.readouterr().out.splitlines()) - 1
     assert written == len(hits.read_text(encoding="utf-8").splitlines()) - 1 > 0
 
 

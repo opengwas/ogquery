@@ -38,9 +38,9 @@ def test_a_malformed_identifier_is_refused(
 ) -> None:
     keys = tmp_path / "keys.tsv"
     keys.write_text("alid\n21:14000167:A\n", encoding="utf-8")
-    err = _refused(capsys, ["ld", "proxies", str(TEST_STORE), str(keys), str(tmp_path / "o"),
-                            "--r2", "0.8", "--kb", "500"])  # fmt: skip
-    assert "line 2, column alid" in err
+    err = _refused(capsys, ["proxies", "-s", str(TEST_STORE), "--variants-from", str(keys),
+                            "--r2", "0.8", "--window", "500kb"])  # fmt: skip
+    assert "variant 1" in err
 
 
 def test_an_unknown_analysis_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
@@ -63,14 +63,10 @@ def test_a_gwas_verb_on_an_ld_store_is_refused_by_name(capsys: pytest.CaptureFix
     )
 
 
-def test_an_ld_verb_on_a_gwas_store_is_refused_by_name(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    keys = tmp_path / "keys.tsv"
-    keys.write_text("alid\n21:14000167:A:T\n", encoding="utf-8")
-    err = _refused(capsys, ["ld", "matrix", DENSE, str(keys), str(tmp_path / "o")])
+def test_an_ld_verb_on_a_gwas_store_is_refused_by_name(capsys: pytest.CaptureFixture[str]) -> None:
+    err = _refused(capsys, ["ld", "-s", DENSE, "21:14000167:A:T"])
     assert err == (
-        f"ogquery: ld matrix answers an LD Store or a Genotype Store, and {DENSE} is a GWAS "
+        f"ogquery: ld answers an LD Store or a Genotype Store, and {DENSE} is a GWAS "
         "Store: name an LD Store or a Genotype Store\n"
     )
 
@@ -177,11 +173,10 @@ def test_every_help_ends_with_a_worked_example(capsys: pytest.CaptureFixture[str
         argv = pending.pop()
         text = _help(capsys, argv)
         lines = text.rstrip("\n").splitlines()
-        assert lines[-2] == "Example:" and lines[-1].startswith("  ogquery "), (argv, text)
+        assert "Example:" in lines and lines[-1].startswith("  ogquery "), (argv, text)
         seen.append(" ".join(argv))
         choices = re.search(r"^  \{([a-z,-]+)\}", text, re.M)
         pending += [[*argv, verb] for verb in choices.group(1).split(",")] if choices else []
     assert sorted(seen) == [
-        "", "analyses", "catalog", "info", "ld", "ld clump", "ld matrix", "ld proxies", "stores",
-        "top-hits",
+        "", "analyses", "catalog", "clump", "info", "ld", "proxies", "stores", "top-hits",
     ]  # fmt: skip

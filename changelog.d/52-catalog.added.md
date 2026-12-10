@@ -2,8 +2,8 @@
   catalogue ID (opengwas/ogquery#52; ADR 0005, decisions 3-5, 10-12 and 32, and the
   amendment).** `-s OGS-…` names `ROOT/OGS-…/store.opengwasdb` and `-s OGL-…` its LD resource's
   location, where the root is `--root` or else `OGQUERY_ROOT`; an ID with no root, or one the
-  catalogue does not hold, exits 3. LD verbs can take `--ancestry CODE` (`add_store(...,
-  ancestry=True)`): the catalogue's default LD Store for it, or else its one served LD Store,
+  catalogue does not hold, exits 3. `clump`, `proxies` and `ld` take `--ancestry CODE` in place of
+  `-s`: the catalogue's default LD Store for it, or else its one served LD Store,
   and otherwise exits 3, naming the candidates. New verbs: `stores` (GWAS and LD resources in
   one table; `--all`, `--kind`, `--ancestry`, `--status`), `catalog` (version, build time,
   registry commit, counts, `--path`) and `analyses [TEXT]` (the full-text index, with

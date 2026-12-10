@@ -363,3 +363,39 @@ def test_without_the_registry_a_missing_or_unservable_ancestry_is_refused(
     err = _with_verb(capsys, _print_store, "probe", "--root", str(bare_root), *ancestry)
     assert "-s" in err
     assert err.count("\n") == 1
+
+
+def test_clump_with_ancestry_opens_the_catalogue_s_ld_store(
+    capsys: pytest.CaptureFixture[str],
+    root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`clump --ancestry EUR` opens OGL-90001, the one served EUR LD Store, and answers what
+    `clump -s` on that store's path answers."""
+    import ogquery.cli.clump
+    import ogquery.ld
+
+    with ogquery.ld.open(str(LD_TEST_STORE)) as store:
+        keys = store.variants_in("22", 1, 3_000_000_000).alid.tolist()[:30]
+    hits = tmp_path / "hits.tsv"
+    hits.write_text(
+        "alid\tp\n" + "".join(f"{key}\t{10.0 ** -(40 - i)}\n" for i, key in enumerate(keys)),
+        encoding="utf-8",
+    )
+    opened: list[str] = []
+    open_ld = ogquery.cli.clump.open_ld
+
+    def recording(location: str) -> ogquery.ld.LDStore:
+        opened.append(location)
+        return open_ld(location)
+
+    monkeypatch.setattr(ogquery.cli.clump, "open_ld", recording)
+    assert main(["clump", "--root", str(root), "--ancestry", "EUR", str(hits)]) == ANSWERED
+    by_ancestry = capsys.readouterr()
+    assert main(["clump", "-s", str(LD_TEST_STORE), str(hits)]) == ANSWERED
+    by_path = capsys.readouterr()
+    assert opened == [str(LD_TEST_STORE), str(LD_TEST_STORE)]
+    assert by_ancestry.out == by_path.out
+    assert by_ancestry.err == by_path.err
+    assert len(by_ancestry.out.splitlines()) == 31
