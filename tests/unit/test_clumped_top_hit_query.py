@@ -12,6 +12,7 @@ import json
 import math
 import re
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,7 @@ THRESHOLD = 5e-8
 #: Every Clumping Window opengwasdb has stored Clumps at: 10,000 kb, then 8,000 since
 #: opengwas/opengwasdb#566.
 WINDOWS_KB = (10_000, 8_000)
+LAYOUTS = ("dense", "ragged", "hybrid")
 ANALYSIS = "assigned"
 NO_ANCESTRY = "unassigned"
 
@@ -211,19 +213,55 @@ def _clumped_release(
     return ClumpedFixture(path, layout, LD_STORE, provenance, kb)
 
 
-@pytest.fixture(
-    params=[(layout, kb) for layout in ("dense", "ragged", "hybrid") for kb in WINDOWS_KB],
-    ids=lambda param: f"{param[0]}-{param[1]}kb",
-)
-def clumped_release(tmp_path: Path, request: pytest.FixtureRequest) -> ClumpedFixture:
+Prepared = Callable[..., ClumpedFixture]
+#: Each layout at each stored window, for a test whose outcome depends on the window.
+WINDOW_PARAMS = [(layout, kb) for layout in LAYOUTS for kb in WINDOWS_KB]
+
+
+def _window_id(param: tuple[str, int]) -> str:
+    return f"{param[0]}-{param[1]}kb"
+
+
+@pytest.fixture(scope="module")
+def prepared(tmp_path_factory: pytest.TempPathFactory) -> Prepared:
+    """`prepared(layout, kb=CLUMPS_KB, unassigned_as=None)`: the release built once per module
+    and shared. **Read only**: a test that changes a release builds its own."""
+    built: dict[tuple[str, int, str | None], ClumpedFixture] = {}
+
+    def build(layout: str, kb: int = CLUMPS_KB, unassigned_as: str | None = None) -> ClumpedFixture:
+        key = (layout, kb, unassigned_as)
+        if key not in built:
+            built[key] = _clumped_release(
+                tmp_path_factory.mktemp("clumped"), layout, kb, unassigned_as,
+            )
+        return built[key]
+
+    return build
+
+
+@pytest.fixture(params=LAYOUTS)
+def layout_release(prepared: Prepared, request: pytest.FixtureRequest) -> ClumpedFixture:
+    """Each layout's shared release, at the current window; read only."""
+    return prepared(request.param)
+
+
+@pytest.fixture(params=WINDOW_PARAMS, ids=_window_id)
+def window_release(prepared: Prepared, request: pytest.FixtureRequest) -> ClumpedFixture:
+    """Each layout's shared release at each stored window; read only."""
     layout, kb = request.param
-    return _clumped_release(tmp_path, layout, kb)
+    return prepared(layout, kb)
 
 
-def test_fixture_rows_reach_each_query_adapter(clumped_release: ClumpedFixture) -> None:
-    release = open_release(clumped_release.path)
+@pytest.fixture(params=LAYOUTS)
+def clumped_release(tmp_path: Path, request: pytest.FixtureRequest) -> ClumpedFixture:
+    """Each layout's release, at the current window, private to a test that changes it."""
+    return _clumped_release(tmp_path, request.param, CLUMPS_KB)
+
+
+def test_fixture_rows_reach_each_query_adapter(layout_release: ClumpedFixture) -> None:
+    release = open_release(layout_release.path)
     assert release.manifest.format_version == "0.3.0"
-    assert release.manifest.primary_layout.value == clumped_release.layout
+    assert release.manifest.primary_layout.value == layout_release.layout
     with release.query() as query:
         hits = query.top_hits(analysis_id=ANALYSIS, threshold=THRESHOLD)
         observed = query.top_hits(analysis_id=ANALYSIS, threshold=THRESHOLD, observed_only=True)
@@ -234,8 +272,8 @@ def test_fixture_rows_reach_each_query_adapter(clumped_release: ClumpedFixture) 
         assert query.analyses_table()[1]["assigned_ancestry"] == ""
 
 
-def test_fixture_has_persisted_clumps_in_every_component(clumped_release: ClumpedFixture) -> None:
-    release = open_release(clumped_release.path)
+def test_fixture_has_persisted_clumps_in_every_component(layout_release: ClumpedFixture) -> None:
+    release = open_release(layout_release.path)
     root = release.top_hit_tiers().require(THRESHOLD)
     assert root.clumps_declared
     root_clumps = root.clumps(0, expect_space=root.index_space)
@@ -244,7 +282,7 @@ def test_fixture_has_persisted_clumps_in_every_component(clumped_release: Clumpe
     unassigned = root.clumps(1, expect_space=root.index_space)
     assert unassigned is not None
 
-    if clumped_release.layout == "hybrid":
+    if layout_release.layout == "hybrid":
         dense = release.dense_component().top_hit_tiers().require(THRESHOLD)
         dense_clumps = dense.clumps(0, expect_space=dense.index_space)
         assert dense_clumps is not None
@@ -273,11 +311,11 @@ def test_ld_fixture_has_the_signed_pair_and_reports_missing_variant() -> None:
 
 
 def test_query_reads_and_computes_the_same_clumps_across_layouts(
-    clumped_release: ClumpedFixture,
+    window_release: ClumpedFixture,
 ) -> None:
     with (
-        open_release(clumped_release.path).query() as query,
-        ld.open(clumped_release.ld_store) as panel,
+        open_release(window_release.path).query() as query,
+        ld.open(window_release.ld_store) as panel,
     ):
         stored = query.top_hits(analysis_id=ANALYSIS, clump=True)
         computed = query.top_hits(
@@ -303,16 +341,16 @@ def test_query_reads_and_computes_the_same_clumps_across_layouts(
     np.testing.assert_array_equal(stored.r, [np.nan, -408 / 511, 1, np.nan, np.nan, np.nan])
     np.testing.assert_array_equal(computed.r, stored.r)
     # Read at the window the release records; another tier has none to follow, and names its own.
-    assert {item.kb for item in stored.ld_store if item is not None} == {clumped_release.kb}
+    assert {item.kb for item in stored.ld_store if item is not None} == {window_release.kb}
     assert computed.ld_store == tuple(
         None if item is None else replace(item, kb=CLUMPS_KB) for item in stored.ld_store
     )
 
 
 def test_an_on_the_fly_clump_of_the_stored_tier_uses_the_stored_window(
-    clumped_release: ClumpedFixture,
+    window_release: ClumpedFixture,
 ) -> None:
-    with open_release(clumped_release.path).query() as query, ld.open(LD_STORE) as panel:
+    with open_release(window_release.path).query() as query, ld.open(LD_STORE) as panel:
         stored = query.top_hits(analysis_id=ANALYSIS, clump=True)
         # Another r2 than the stored one, which the pair's r² (0.64) still clears.
         computed = query.top_hits(
@@ -320,7 +358,7 @@ def test_an_on_the_fly_clump_of_the_stored_tier_uses_the_stored_window(
             clump_options=TopHitClumpOptions(ld_store=panel, r2=0.5),
         )
     assert computed.source.tolist() == ["computed"] * 6
-    assert {item.kb for item in computed.ld_store if item is not None} == {clumped_release.kb}
+    assert {item.kb for item in computed.ld_store if item is not None} == {window_release.kb}
     np.testing.assert_array_equal(computed.lead_variant_index, stored.lead_variant_index)
     np.testing.assert_array_equal(computed.clump_status, stored.clump_status)
 
@@ -350,9 +388,13 @@ def remove_stored_clumps(path: Path, *, hybrid: bool) -> None:
         manifest.write_text(json.dumps(document), encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    ("layout", "kb"), WINDOW_PARAMS, ids=[_window_id(param) for param in WINDOW_PARAMS],
+)
 def test_same_tier_recomputes_the_stored_clumps_without_the_component(
-    clumped_release: ClumpedFixture,
+    tmp_path: Path, layout: str, kb: int,
 ) -> None:
+    clumped_release = _clumped_release(tmp_path, layout, kb)
     path = clumped_release.path
     with open_release(path).query() as query:
         stored = query.top_hits(analysis_id=ANALYSIS, clump=True, observed_only=True)
@@ -407,9 +449,9 @@ def test_native_ld_refusal_survives_an_empty_top_hit_slice(
 
 
 def test_unassigned_analysis_refusal_and_explicit_ld_override(
-    clumped_release: ClumpedFixture,
+    layout_release: ClumpedFixture,
 ) -> None:
-    with open_release(clumped_release.path).query() as query, ld.open(LD_STORE) as panel:
+    with open_release(layout_release.path).query() as query, ld.open(LD_STORE) as panel:
         with pytest.raises(
             ClumpUnavailable,
             match="unassigned.*no Assigned Ancestry, no unassigned_as recorded.*no LD Store named",
@@ -420,16 +462,16 @@ def test_unassigned_analysis_refusal_and_explicit_ld_override(
     assert answer.source.tolist() == ["stored"] * 6 + ["computed"] * 2
 
 
-@pytest.mark.parametrize("layout", ["dense", "ragged", "hybrid"])
+@pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("kb", WINDOWS_KB)
 @pytest.mark.parametrize(
     "threshold", [THRESHOLD, math.nextafter(THRESHOLD, 0)], ids=["5e-8", "keyed-as-5e-8"],
 )
 def test_an_unassigned_analysis_is_clumped_as_the_recorded_unassigned_as(
-    tmp_path: Path, layout: str, kb: int, threshold: float,
+    prepared: Prepared, layout: str, kb: int, threshold: float,
 ) -> None:
     """Any threshold that selects the 5e-8 tier's rows (by its key) reads its Clumps too."""
-    fixture = _clumped_release(tmp_path, layout, kb, unassigned_as="EUR")
+    fixture = prepared(layout, kb, unassigned_as="EUR")
     with open_release(fixture.path).query() as query, ld.open(LD_STORE) as panel:
         stored = query.top_hits(analysis_id=NO_ANCESTRY, threshold=threshold, clump=True)
         # Recomputed from the ancestry mapping alone: EUR is the ancestry it is clumped as.
@@ -458,13 +500,13 @@ def test_refuses_a_declared_component_without_its_tier(clumped_release: ClumpedF
 
 
 def test_sorted_ld_store_with_wrong_reference_assembly_is_refused(
-    clumped_release: ClumpedFixture, tmp_path: Path,
+    layout_release: ClumpedFixture, tmp_path: Path,
 ) -> None:
     other = tmp_path / "other-assembly"
     shutil.copytree(LD_STORE, other)
     group = zarr.open_group(other, mode="r+")
     group.attrs["ld_store"] = {**group.attrs["ld_store"], "reference_assembly": "GRCh37"}
-    with open_release(clumped_release.path).query() as query, ld.open(other) as panel:
+    with open_release(layout_release.path).query() as query, ld.open(other) as panel:
         with pytest.raises(ld.InputError, match="reference assembly.*GRCh37"):
             query.top_hits(
                 analysis_id=ANALYSIS, clump=True, clump_options=TopHitClumpOptions(ld_store=panel),

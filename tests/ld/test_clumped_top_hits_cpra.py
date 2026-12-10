@@ -43,6 +43,12 @@ def _plant_pair(path: Path, lead_variant: int, lead_row: int) -> None:
     root["top_hits/p_5e_08/z"][lead_row] = -11.0
 
 
+@pytest.fixture(scope="module")
+def shared_cpra_store(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The CPRA LD Store, built once per module. **Read only.**"""
+    return cpra_store(tmp_path_factory.mktemp("cpra") / "cpra-ld")
+
+
 @pytest.mark.parametrize(
     ("layout", "analysis_id", "variants", "lead_slot"),
     [
@@ -54,7 +60,8 @@ def _plant_pair(path: Path, lead_variant: int, lead_row: int) -> None:
 )
 @pytest.mark.parametrize("kb", [10_000, 8_000])
 def test_cpra_ld_answers_stored_and_computed_clumps_row_for_row(
-    tmp_path: Path, layout: str, analysis_id: str, variants: list[int], lead_slot: int, kb: int,
+    tmp_path: Path, shared_cpra_store: Path, layout: str, analysis_id: str, variants: list[int],
+    lead_slot: int, kb: int,
 ) -> None:
     """Stored Clumps, written at either window opengwasdb has used (opengwas/opengwasdb#566),
     and the same configuration computed on the fly once they are gone, row for row."""
@@ -63,7 +70,7 @@ def test_cpra_ld_answers_stored_and_computed_clumps_row_for_row(
     hybrid = layout == "hybrid"
     lead_variant = variants[lead_slot]
     _plant_pair(path, lead_variant, 0 if hybrid else lead_slot)
-    ld_path = cpra_store(tmp_path / "cpra-ld")
+    ld_path = shared_cpra_store
     with ld.open(ld_path) as panel:
         record = panel.provenance
         canonical = json.dumps(
