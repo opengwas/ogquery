@@ -159,6 +159,7 @@ class TierRows(NamedTuple):
 #: The Clumps of the 5e-8 tier (spec §18.1, ADR 0106): a `clumps/` group inside the tier,
 #: holding the one stored Clumping Configuration, `default/`, with `lead` and `r` parallel
 #: to the tier and the provenance in its `clumps` attribute.
+CLUMPS_THRESHOLD = 5e-8
 CLUMPS_GROUP = "clumps"
 CLUMPS_CONFIGURATION = "default"
 CLUMPS_ATTRIBUTE = "clumps"
@@ -511,6 +512,22 @@ class TopHitTiers:
     def tier(self, threshold: float) -> TopHitTier | None:
         """The tier for `threshold`, or None when the store has no such tier."""
         return self.by_key(threshold_key(threshold))
+
+    def clumps_tier(self) -> TopHitTier | None:
+        """Find the only tier that can carry Clumps and check its declaration."""
+        key = threshold_key(CLUMPS_THRESHOLD)
+        tier = self.by_key(key)
+        if self._clumps is not None:
+            if not declares_clumps_of(self._clumps, key):
+                raise MalformedClumps(f"{self.identity}: malformed Clumps declaration")
+            if tier is None:
+                raise MalformedClumps(f"{self.identity} declares Clumps but has no Top-Hit tier")
+        if (
+            tier is not None and not tier.has_offsets
+            and (tier.clumps_declared or tier.has_clumps())
+        ):
+            raise MalformedClumps(f"{self.identity}: Clumps require Top-Hit analysis_offsets")
+        return tier
 
     def keys(self) -> list[str]:
         """Every tier group's key, sorted, whether or not its threshold parses."""
