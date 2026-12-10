@@ -5,8 +5,9 @@
 Accepted on 10 Dec 2026 by the owner, after a design session, for
 [opengwas/ogquery#33](https://github.com/opengwas/ogquery/issues/33), under epic
 [opengwas/opengwasdb#450](https://github.com/opengwas/opengwasdb/issues/450). It amends the
-dependency boundary in `CLAUDE.md` (see *The boundary* below). Nothing in this record is
-built yet.
+dependency boundary in `CLAUDE.md` (see *The boundary* below). Built under
+[opengwas/ogquery#33](https://github.com/opengwas/ogquery/issues/33) (opengwas/ogquery#56), as
+amended at the end. *Columns, as built* lists every verb's output.
 
 It was first numbered 0004, beside [ADR 0004](./0004-the-command-line-is-ogquery-s-and-uses-argparse.md),
 which opengwas/ogquery#46 recorded the same day. It is 0005, and supersedes that record's
@@ -335,6 +336,34 @@ checked against `main` and the Artifact Root's catalogue. Each overrides the dec
   file atomically, so `--root DIR` reads what it built. Where `DIR/catalog/current` is a symbolic
   link, the root's catalogue is versioned by opengwasdb-stores, and `catalog build` refuses,
   naming `build_catalog`.
+- **What the builder writes, with the registry and without it (decisions 10 and 11; #55).** The
+  owner's condition is compatibility: the Artifact Root's catalogue, rebuilt through ogquery's
+  builder by opengwasdb-stores' `build_catalog` (opengwas/opengwasdb-stores#614), keeps today's
+  schema and rows, and #52's reader reads it unchanged.
+  1. The builder writes today's DDL verbatim: the six tables with every constraint, the two
+     views and the FTS5 index. A test pins it against a copy of the Artifact Root's
+     `sqlite_master`.
+  2. What only the registry knows is an input to the public `ogquery.catalog.build_catalog`,
+     never guessed: the `analyses` columns no `analyses.tsv` carries (`status`, `listed`,
+     `source_label` and nine more), the `stores` columns no manifest carries, `selection`,
+     `counts`, `ld_resources` and the registry's `catalog_meta`. So are `stores.reference_assembly`
+     and `stores.n_associations`, which today's catalogue reads from the registry (NULL and the
+     Validation Record's count today), so that its rows stay today's. The Store gives the rest,
+     and `id` and `store_id` follow from it.
+  3. `catalog build DIR` has no registry input, so it cannot fill `status`, `trait_class` or
+     `label_from_source` without inventing data (4,443 molecular Analyses have no `trait_chr`).
+     Its catalogue drops NOT NULL on those three and is otherwise the same DDL. It writes NULL
+     in every registry column but `listed`, which is 1, so nothing is hidden, and
+     `reference_assembly` and `n_associations`, which it reads from the manifest (the latter
+     where its provenance records one, as a Ragged release's does). `catalog_meta` marks it
+     (`registry` = `none`).
+  4. Without the registry each LD Store or Genotype Store under `DIR` is an `ld_resources` row
+     keyed by its label, its path under `DIR` less `.store`, unique by construction (the
+     published EUR LD Store and Genotype Store share a directory name). Its `kind`, `ancestry`,
+     `location` and limits come from its provenance and `LDStore`; nothing is marked default. On
+     the marker, the reader applies decision 11: `-s LABEL` names a store by its label, where
+     LABEL is no path, and `--ancestry` picks the only row of kind `ld_store` for that ancestry,
+     whatever its status, as the registry's rule does. A Genotype Store is named with `-s`.
 - **`n_in_clump` counts the hits that pass the threshold (decision 23).** Filtering the stored
   5e-8 Clumps to a stricter threshold then gives exactly what clumping from scratch at that
   threshold gives, with the stored Clumps' configuration. Under `--unclumped` at a threshold
@@ -344,3 +373,63 @@ checked against `main` and the Artifact Root's catalogue. Each overrides the dec
   answer to a question that names no identifier is 0: no Top Hits at a threshold, an empty
   region, an `analyses` search that matches nothing. A malformed identifier is a refusal, so it
   exits 3 (decision 27).
+- **`top-hits --threshold` defaults to 5e-8 (decision 21; the owner, 10 Dec 2026).** That is the
+  stored Clumps' tier, so the default is the one threshold the clumped answer exists at, and
+  `top-hits --unclumped | clump -` reproduces it.
+- **A Ragged Store scans for a threshold above its highest tier (decision 21; the owner,
+  10 Dec 2026).** Dense and Hybrid refuse, naming the tiers. A Ragged Store answers any threshold
+  exactly, as the library does. It stores no Clumps, so only `--unclumped` answers there, and the
+  clumped default is refused (decision 22).
+- **The clumped default keeps the hits no stored Clump holds (decision 22).** It drops only the
+  members of a clump. A Clump Lead and a hit with no clump (absent from the LD Store, imputed, or
+  ambiguous) are rows, the latter with NA in `lead_cpra`, `r_with_lead`, `n_in_clump` and
+  `ld_store`, so a strong hit with no LD is never hidden. An Analysis with no stored Clumps is
+  refused by name when it was named; when none was named it is skipped, one stderr line naming
+  it.
+- **`--window` (decisions 24 and 25).** `clump` and `proxies` take their distance as `--window
+  500kb` or `--window 8mb`, in `kb` or `mb`; a bare number is a usage error (exit 2). It replaces
+  #46's `--kb` (the owner, 10 Dec 2026).
+- **`clump`'s status adds `unled` (decision 24).** A hit with p1 < p ≤ p2 that no lead reaches
+  (only when p1 ≠ p2).
+- **p prints to six significant digits (decision 20; #48).** It is worked out from log10 p, so a p
+  below the range of a double still prints (`3.2e-412`), with trailing zeros trimmed. Two digits
+  would print 5.02e-8 as `5.0e-08`, which reads as passing 5e-8. Under `--format json`, `p` is a
+  string, for the same reason, and `log10_p` is a number.
+- **A bug exits 70 (decision 28; #48).** sysexits' `EX_SOFTWARE`, since 1 already means "nothing
+  found". `--debug` shows its traceback.
+- **A stdout closed early, as by `| head`, is not an error.**
+- **`clump` takes one Analysis at a time (decision 24; #49).** One clump is of one Analysis, so
+  hits from several are refused, naming the fix: keep one `analysis_id`.
+- **With no `-s`, clumped `top-hits` skips a Store without stored Clumps** (as an Analysis without
+  Clumps is skipped), one stderr line naming it. Named with `-s`, it is refused (#54).
+- **What `stores` hides (decision 12; #52).** A GWAS Store's `status` is its Release Status
+  (`validated`, `superseded`, …). Whether it is listed is the registry's `selection` decision,
+  whose reason is `reason`. `--all` adds the excluded Stores and the retired LD resources.
+
+## Columns, as built
+
+Each list is in order and pinned by a test (decision 29). A GWAS verb's rows are the association
+schema (decision 18). Where a verb asks several GWAS Stores, `store_id` is the first column.
+
+| Verb | Columns |
+|---|---|
+| `lookup`, `phewas`, `gwas`, `region`, `cis` | the association schema |
+| `top-hits` | the association schema, then `lead_cpra, r_with_lead, n_in_clump, ld_store` |
+| `clump` | KEY, `input_key, p, score, status, lead, r_with_lead, signed_for, lead_signed_for, reason, normalised` |
+| `proxies` | KEY, `input_key, proxy_`KEY`, r, r2, distance, signed_for, proxy_signed_for, normalised` |
+| `ld` | `a, b, r, a_signed_for, b_signed_for` |
+| `ld --square` | KEY, `signed_for`, then one column per variant |
+| `rho`, `rho --row`, `rho --matrix` | `store_id, a, b, rho, support` |
+| `rho --square` | `store_id, analysis_id`, then one column per Analysis |
+| `variants` on a GWAS Store | `store_id, chromosome, position, cpra, ref, alt, rsid` |
+| `variants VARIANT…` on an LD or Genotype Store | `variant, held` |
+| `variants --region` on an LD or Genotype Store | `chrom, position`, KEY and its alleles and frequency (below) |
+| `stores` | `id, kind, label, status, ancestry, layout, n, completion_state, has_hm3, has_rho, location, reason` |
+| `analyses` | `id, store_id, analysis_id, analysis_label, trait_ontology_id, trait_ontology_label, ancestry, sample_size, n_cases, n_controls, stored_effect_scale, consortium, first_author, publication_pmid` |
+| `info`, `catalog` | a record, one `field value` line per field (one JSON object under `json`), not a table |
+
+KEY is the LD Store's identity column: `cpra` (with `ref, alt, alt_frequency`) on a Store keyed by
+CPRA, `alid` (with `a1, a2, a1_frequency`) on a Store keyed by sorted alleles. `signed_for` names
+the allele r is signed for. `normalised` names what was changed to match the Store's keys, such as
+a CPRA's alleles swapped. A miss, an absent variant and the counts go to stderr, never into these
+columns.

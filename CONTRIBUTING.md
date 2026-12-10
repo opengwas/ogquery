@@ -31,7 +31,10 @@ platform.
 **What a change must keep.** ogquery imports numpy, zarr, numcodecs, the standard
 library (not `sqlite3`) and itself, nothing else
 (`tests/unit/test_store_reader_imports.py`), but for `ogquery/ld/genotypes/`, which alone
-imports pgenlib and threadpoolctl, the `genotype` extra (ADR 0002, amended). The contract bundle in `tests/contract/` is
+imports pgenlib and threadpoolctl, the `genotype` extra (ADR 0002, amended), and
+`ogquery/catalog/`, which alone imports `sqlite3` to read a catalogue; `import ogquery`,
+opening a Store Release and reading one still load no `sqlite3` (ADR 0005, decision 32). The
+contract bundle in `tests/contract/` is
 opengwasdb's and is never edited here, and so is the LD test data in `tests/ld/data/`
 (`tests/ld/README.md`); a change that alters what the Store Reader answers
 follows the order in [ADR 0001](./docs/adr/0001-ogquery-is-the-store-reader-extracted-from-opengwasdb.md)
