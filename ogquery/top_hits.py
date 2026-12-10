@@ -542,6 +542,10 @@ class TopHitTiers:
         )
         return self.by_key(above[0][1]) if above else None
 
+    def is_stored(self, threshold: float) -> bool:
+        """Whether a tier was written for exactly `threshold`, so `covering` needs no filter."""
+        return threshold in self.stored_thresholds()
+
     def clumps_tier(self) -> TopHitTier | None:
         """Find the only tier that can carry Clumps and check its declaration."""
         key = threshold_key(CLUMPS_THRESHOLD)

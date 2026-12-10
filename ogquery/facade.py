@@ -342,9 +342,12 @@ def _scan_csr_hits(reader: CsrReader, region: Cells | None, threshold: float) ->
     return np.concatenate(hits)
 
 
-def _clearing(record: Associations, threshold: float) -> Associations:
-    """`record`, a stored tier's rows, kept to those clearing `threshold`: a tier looser than
-    `threshold` holds every hit at it, and the cutoff is the one the tier was built with."""
+def _clearing(record: Associations, threshold: float, tiers: TopHitTiers) -> Associations:
+    """`record`, the rows of the tier that answers `threshold`, kept to those clearing it when
+    that tier is a looser one, which holds every hit at `threshold`; a tier written for
+    `threshold` itself is its answer as stored."""
+    if tiers.is_stored(threshold):
+        return record
     return record.where(reader_stats.clears_cutoff(record.z, threshold))
 
 
@@ -368,7 +371,7 @@ def _ragged_top_hits(
     tier = tiers.covering(threshold)
     if tier is not None:
         record = _ragged_tier_record(tier, analysis_index, csr, with_n=with_n, source=source)
-        return _clearing(record, threshold).observed_only(observed_only)
+        return _clearing(record, threshold, tiers).observed_only(observed_only)
     region = None if analysis_index is None else Cells.analysis(analysis_index)
     positions = _scan_csr_hits(reader, region, threshold)
     if len(positions) == 0:
@@ -920,7 +923,10 @@ class StoreQuery(_StoreQueryBase):
         record = self._top_hit_record(
             tier, tier.read(analysis_index, expect_space=tier.index_space)
         )
-        return _clearing(record, threshold).observed_only(observed_only).head(limit)
+        return (
+            _clearing(record, threshold, self._top_hits)
+            .observed_only(observed_only).head(limit)
+        )
 
     def _top_hit_record(self, tier: TopHitTier, rows: TierRows) -> Associations:
         """A tier's rows as a record, each field read once.
