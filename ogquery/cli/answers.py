@@ -29,21 +29,32 @@ from ogquery.render import (
     write_diagnostics,
 )  # fmt: skip
 
+#: The columns the resolver writes `.` in when a Store lacks the value.
+DOT_MISSING = frozenset({"eaf", "n", "r2_pred", "effective_n", "rsid"})
 #: What `StoreRelease.query` returns, by layout.
 Query = StoreQuery | RaggedStoreQuery | HybridStoreQuery
 
 
 def add_inputs(
-    parser: argparse.ArgumentParser, name: str, headers: Sequence[str], noun: str
+    parser: argparse.ArgumentParser, name: str, headers: Sequence[str], noun: str,
+    *, column: bool = True,
 ) -> None:
     """The positional `name` list and its `--NAME-from FILE` (`-` is stdin) and `--column`."""
     parser.add_argument(name, nargs="*", help=f"the {noun}, space-separated")
+    add_from(parser, name, headers, noun)
+    if column:
+        parser.add_argument("--column", help=f"--{name}-from's column, if its header names none")
+
+
+def add_from(
+    parser: argparse.ArgumentParser, name: str, headers: Sequence[str], noun: str
+) -> None:
+    """`--NAME-from FILE`: `-` is stdin."""
     parser.add_argument(
-        f"--{name}-from", metavar="FILE", dest="from_file",
+        f"--{name}-from", metavar="FILE", dest=f"{name}_file",
         help=f"read the {noun} from FILE, or `-` for stdin: one per line, or a TSV or CSV whose "
         f"column is found from its header ({', '.join(headers)})",
     )  # fmt: skip
-    parser.add_argument("--column", help=f"--{name}-from's column, if its header names none")
 
 
 def add_observed_only(parser: argparse.ArgumentParser) -> None:
@@ -52,15 +63,20 @@ def add_observed_only(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def asked(arguments: argparse.Namespace, name: str, headers: Sequence[str]) -> list[str]:
-    """The identifiers given as arguments and in `--NAME-from`, in that order; none at all is a
-    `UsageError`."""
-    found: list[str] = list(getattr(arguments, name))
-    if arguments.from_file is not None:
-        found += read_identifiers(arguments.from_file, headers, column=arguments.column)
-    elif arguments.column is not None:
+def asked(
+    arguments: argparse.Namespace, name: str, headers: Sequence[str],
+    *, given: Sequence[str] | None = None, required: bool = True, column: bool = True,
+) -> list[str]:
+    """The identifiers `given` (the positional `name` list if None) and in `--NAME-from`, in that
+    order; none at all is a `UsageError` if `required`."""
+    found: list[str] = list(getattr(arguments, name) if given is None else given)
+    named = getattr(arguments, "column", None) if column else None
+    source = getattr(arguments, f"{name}_file")
+    if source is not None:
+        found += read_identifiers(source, headers, column=named)
+    elif named is not None:
         raise UsageError(f"--column names a column of --{name}-from")
-    if not found:
+    if required and not found:
         raise UsageError(f"give {name} as arguments or with --{name}-from")
     return found
 
@@ -95,7 +111,11 @@ def association_rows(
     if not found.count:
         return
     for row in query.resolve(found, include_variant_info=True):
-        cells = {key: (None if value == "." else value) for key, value in row.items()}
+        # `.` is the resolver's marker for a value a Store lacks, in these columns alone
+        cells = {key: (None if key in DOT_MISSING and value == "." else value)
+                 for key, value in row.items()}  # fmt: skip
+        if cells["analysis_label"] == "":  # the Analyses table's own marker: no label
+            cells["analysis_label"] = None
         cells["p"] = cells.pop("pval")
         cells["store_id"] = store_id
         yield cells
@@ -114,12 +134,18 @@ def library_diagnostics_silenced() -> Iterator[None]:
         logger.disabled = was
 
 
-def holds_any(query: Query, identifiers: Sequence[str]) -> bool:
-    """Whether the Store holds any of `identifiers`: what tells an empty answer that is nothing
-    found (every one missed) from one that is an empty answer."""
+def unheld(query: Query, identifiers: Sequence[str]) -> list[str]:
+    """The `identifiers` the Store holds no row for, each asked alone."""
     with warnings.catch_warnings(), library_diagnostics_silenced():
         warnings.simplefilter("ignore")
-        return bool(query.variants(list(identifiers)))
+        return [i for i in identifiers if not query.variants([i])]
+
+
+def plain_absences(missing: Sequence[str], misses: Sequence[Any]) -> list[str]:
+    """The `missing` identifiers that carry no `VariantMiss`: the ones `write_diagnostics` is
+    given as `absent`."""
+    with_reason = {miss.identifier for miss in misses}
+    return [i for i in missing if i not in with_reason]
 
 
 def write_associations(
@@ -130,13 +156,15 @@ def write_associations(
     identifiers: Sequence[str] = (),
 ) -> int:
     """Print `found` as the association table, its misses and aliases on stderr, and return the
-    exit code: `NOTHING_FOUND` only where it holds no row and no identifier asked for is held."""
-    count = render_rows(
+    exit code: `NOTHING_FOUND` only where every identifier asked for is missed."""
+    render_rows(
         sys.stdout, ASSOCIATION_COLUMNS,
         association_rows(query, found, release.manifest.store_id),
         format=arguments.format, terminal=is_terminal(sys.stdout),
     )  # fmt: skip
-    write_diagnostics(sys.stderr, found.misses, found.aliases, format=arguments.format)
-    if count == 0 and identifiers and not holds_any(query, identifiers):
-        return NOTHING_FOUND
-    return ANSWERED
+    missing = unheld(query, identifiers)
+    write_diagnostics(
+        sys.stderr, found.misses, found.aliases, format=arguments.format,
+        absent=plain_absences(missing, found.misses),
+    )
+    return NOTHING_FOUND if identifiers and len(missing) == len(identifiers) else ANSWERED

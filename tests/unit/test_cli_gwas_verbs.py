@@ -9,19 +9,20 @@ uses. Headers are literals.
 
 from __future__ import annotations
 
+import io
 import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from store_copies import TEST_STORE
 
 import ogquery.ld
 from ogquery.cli import main
 from ogquery.release import open_release
 from ogquery.stats import p_text_from_log10
 
-TEST_STORE = Path(__file__).resolve().parents[1] / "ld" / "data" / "test-panel" / "store"
 pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalForms")
 
 HEADER = (
@@ -54,7 +55,8 @@ def _rows(query: Any, found: Any, store_id: str) -> list[list[str]]:
         v, a = variants[int(found["variant_index"][i])], analyses[int(found["analysis_index"][i])]
         number = (lambda k, i=i: _text(float(found[k][i])) if k in found else "NA")  # noqa: E731
         out.append([
-            store_id, a["analysis_id"], a["analysis_label"], _text(v["rsid"]), v["chromosome"],
+            store_id, a["analysis_id"], _text(a["analysis_label"] or None), _text(v["rsid"]),
+            v["chromosome"],
             str(v["position"]), v["cpra"], v["ref"], v["alt"], number("z"), number("se"),
             number("beta"), _p(float(found.statistics.log10_p[i])),
             _text(float(found.statistics.log10_p[i])),
@@ -232,15 +234,83 @@ def test_variants_by_identifier_and_by_region(
 
 def test_variants_on_an_ld_store_ask_the_store(capsys: pytest.CaptureFixture[str]) -> None:
     with ogquery.ld.open(TEST_STORE) as store:
-        region = ("22", 1, 10**9)
-        held = store.variants_in(*region)
+        held = store.variants_in("22", 1, 10**9)
         key = str(held.keys[0])
-        assert not store.has(["22:1:A:T"])[0]
-        out, _ = _run(capsys, "variants", "-s", str(TEST_STORE), "--region", "22:1-1000000000",
+        expected = [
+            [str(held.chrom[i]), str(held.position[i]), str(held.alid[i]), str(held.a1[i]),
+             str(held.a2[i]), repr(float(held.a1_frequency[i]))]
+            for i in range(len(held))
+        ]  # fmt: skip
+    out, _ = _run(capsys, "variants", "-s", str(TEST_STORE), "--region", "22:1-1000000000",
+                  "--format", "tsv")  # fmt: skip
+    lines = [line.split("\t") for line in out.splitlines()]
+    assert lines[0] == ["chrom", "position", "alid", "a1", "a2", "a1_frequency"]
+    assert lines[1:] == expected and len(expected) == 588
+    out, err = _run(capsys, "variants", "-s", str(TEST_STORE), key, "22:1:A:T", "--format", "tsv")
+    assert out.splitlines() == ["variant\theld", f"{key}\ttrue", "22:1:A:T\tfalse"]
+    assert err == "ogquery: miss: identifier=22:1:A:T reason=absent\n"
+
+
+def test_an_ld_swapped_key_is_a_miss_naming_the_variant_held(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    held = "22:16021005:C:G"
+    swapped = "22:16021005:G:C"
+    out, err = _run(capsys, "variants", "-s", str(TEST_STORE), swapped, "--format", "tsv", status=1)
+    assert out.splitlines() == ["variant\theld", f"{swapped}\tfalse"]  # nothing flipped
+    assert err.count("\n") == 1 and f"identifier={swapped} " in err
+    assert f"reason=swapped_alleles cpra={held} " in err
+    out, err = _run(capsys, "variants", "-s", str(TEST_STORE), swapped, held, "--format", "json")
+    assert [json.loads(line)["held"] for line in out.splitlines()] == [False, True]
+    assert json.loads(err)["reason"] == "swapped_alleles"
+
+
+def test_a_plain_absence_is_a_miss_line_on_every_gwas_verb(
+    built_0_4: Callable[[str], Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = str(built_0_4("dense_observed"))
+    query, cpras, ids, _ = _facts(Path(path))
+    with query:
+        absent = "22:1:A:T"
+        for argv in (["phewas", absent, cpras[0]], ["variants", absent, cpras[0]],
+                     ["lookup", absent, cpras[0], "-a", ids[0]]):  # fmt: skip
+            _, err = _run(capsys, argv[0], "-s", path, *argv[1:], "--format", "tsv")
+            assert err == f"ogquery: miss: identifier={absent} reason=absent\n", argv
+        _, err = _run(capsys, "phewas", "-s", path, absent, "--format", "json", status=1)
+        assert json.loads(err) == {"diagnostic": "miss", "identifier": absent, "reason": "absent"}
+
+
+def test_an_absent_analysis_label_is_na(
+    built_0_4: Callable[[str], Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = built_0_4("dense_observed")
+    query, _, ids, _ = _facts(path)
+    with query:
+        assert query.analyses_table()[0]["analysis_label"] == ""
+        out, _ = _run(capsys, "gwas", "-s", str(path), ids[0], "--format", "tsv")
+        assert {row[2] for row in _table(out)} == {"NA"}
+
+
+def test_rho_matrix_is_one_row_per_pair_and_analyses_come_from_stdin(
+    built_0_4: Callable[[str], Path], capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = str(built_0_4("dense_completed"))
+    query, cpras, ids, _ = _facts(Path(path))
+    with query:
+        pairs, _ = _run(capsys, "rho", "-s", path, *ids, "--format", "tsv")
+        every, _ = _run(capsys, "rho", "-s", path, "--matrix", "--format", "tsv")
+        assert every == pairs and len(pairs.splitlines()) == 2  # a, b: one pair
+        monkeypatch.setattr("sys.stdin", io.StringIO("analysis_id\n" + "\n".join(ids) + "\n"))
+        listed, _ = _run(capsys, "rho", "-s", path, "--analyses-from", "-", "--format", "tsv")
+        assert listed == pairs
+        assert main(["rho", "-s", path, "--matrix", "--square"]) == 2  # one mode at a time
+        capsys.readouterr()
+        expected, _ = _run(capsys, "lookup", "-s", path, cpras[0], "-a", ids[0], "--format", "tsv")
+        monkeypatch.setattr("sys.stdin", io.StringIO(ids[0] + "\n"))
+        out, _ = _run(capsys, "lookup", "-s", path, cpras[0], "--analyses-from", "-",
                       "--format", "tsv")  # fmt: skip
-        assert len(out.splitlines()) == len(held) + 1
-        out, _ = _run(capsys, "variants", "-s", str(TEST_STORE), key, "22:1:A:T", "--format", "tsv")
-        assert out.splitlines() == ["variant\theld", f"{key}\ttrue", "22:1:A:T\tfalse"]
+        assert out == expected != HEADER + "\n"
 
 
 @pytest.mark.parametrize(

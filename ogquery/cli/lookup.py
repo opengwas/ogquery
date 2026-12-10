@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 
 from ogquery.cli.answers import (
+    add_from,
     add_inputs,
     add_observed_only,
     asked,
@@ -13,7 +14,7 @@ from ogquery.cli.answers import (
     write_associations,
 )  # fmt: skip
 from ogquery.cli.common import add_format, add_store, example
-from ogquery.cli.inputs import VARIANT_HEADERS
+from ogquery.cli.inputs import ANALYSIS_HEADERS, VARIANT_HEADERS
 
 
 def add_parser(
@@ -30,9 +31,9 @@ def add_parser(
     add_store(parser)
     add_inputs(parser, "variants", VARIANT_HEADERS, "variants (rsIDs or CPRAs)")
     parser.add_argument(
-        "-a", "--analysis", action="append", required=True, metavar="ID",
-        help="an analysis_id; repeat for several",
-    )  # fmt: skip
+        "-a", "--analysis", action="append", metavar="ID", help="an analysis_id; repeat for several"
+    )
+    add_from(parser, "analyses", ANALYSIS_HEADERS, "analysis_ids")
     add_observed_only(parser)
     add_format(parser)
     return parser
@@ -40,6 +41,9 @@ def add_parser(
 
 def run(arguments: argparse.Namespace) -> int:
     variants = asked(arguments, "variants", VARIANT_HEADERS)
+    analyses = asked(
+        arguments, "analyses", ANALYSIS_HEADERS, given=arguments.analysis or [], column=False
+    )
     with open_query("lookup", arguments.store) as (release, query):
-        found = query.lookup(variants, arguments.analysis, observed_only=arguments.observed_only)
+        found = query.lookup(variants, analyses, observed_only=arguments.observed_only)
         return write_associations(arguments, release, query, found, variants)

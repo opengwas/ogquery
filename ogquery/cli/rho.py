@@ -14,8 +14,9 @@ import sys
 from collections.abc import Iterator
 from typing import Any
 
-from ogquery.cli.answers import open_query
+from ogquery.cli.answers import add_inputs, asked, open_query
 from ogquery.cli.common import Refused, UsageError, add_format, add_store, example
+from ogquery.cli.inputs import ANALYSIS_HEADERS
 from ogquery.enums import PrimaryStorageLayout
 from ogquery.facade import HybridStoreQuery, StoreQuery
 from ogquery.render import ANSWERED, is_terminal, render_rows
@@ -35,8 +36,12 @@ def add_parser(
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip
     add_store(parser)
-    parser.add_argument("analyses", nargs="*", help="analysis_ids: every pair among them")
+    add_inputs(parser, "analyses", ANALYSIS_HEADERS, "analysis_ids: every pair among them")
     parser.add_argument("--row", metavar="ID", help="one Analysis's Rho with every other")
+    parser.add_argument(
+        "--matrix", action="store_true",
+        help="every pair among the analyses named, or all of them, one row each, from the matrix",
+    )
     parser.add_argument(
         "--square", action="store_true",
         help="the labelled matrix over the analyses named, or all of them",
@@ -46,12 +51,15 @@ def add_parser(
 
 
 def run(arguments: argparse.Namespace) -> int:
-    ids: list[str] = arguments.analyses
-    if arguments.row is not None and (ids or arguments.square):
-        raise UsageError("--row takes no other analyses and no --square")
-    if not (ids or arguments.row or arguments.square):
-        raise UsageError("give analyses (two or more), --row ID or --square")
-    if len(ids) == 1 and not arguments.square:
+    ids = asked(arguments, "analyses", ANALYSIS_HEADERS, required=False)
+    modes = [arguments.row is not None, arguments.matrix, arguments.square]
+    if sum(modes) > 1:
+        raise UsageError("--row, --matrix and --square are one mode each: give one")
+    if arguments.row is not None and ids:
+        raise UsageError("--row takes no other analyses")
+    if not (ids or any(modes)):
+        raise UsageError("give analyses (two or more), --row ID, --matrix or --square")
+    if len(ids) == 1 and not (arguments.square or arguments.matrix):
         raise UsageError("a pair needs two analyses: give another, or use --row ID")
     layouts = {PrimaryStorageLayout.DENSE, PrimaryStorageLayout.HYBRID}
     with open_query("rho", arguments.store, layouts) as (_, query):
@@ -60,14 +68,22 @@ def run(arguments: argparse.Namespace) -> int:
             raise Refused(f"{arguments.store} holds no Rho Matrix")
         columns: tuple[str, ...] = PAIR_COLUMNS
         rows: Iterator[dict[str, Any]]
-        if arguments.square:
+        if arguments.square or arguments.matrix:
             answer = query.rho_matrix(ids or None)
             labels = [str(x) for x in answer["analysis_id"]]
-            columns = ("analysis_id", *labels)
-            rows = (
-                {"analysis_id": label, **dict(zip(labels, answer["rho"][i], strict=True))}
-                for i, label in enumerate(labels)
-            )
+            if arguments.square:
+                columns = ("analysis_id", *labels)
+                rows = (
+                    {"analysis_id": label, **dict(zip(labels, answer["rho"][i], strict=True))}
+                    for i, label in enumerate(labels)
+                )
+            else:  # one row per pair, as `rho` gives them, read from the matrix
+                rows = (
+                    {"a": a, "b": b, "rho": answer["rho"][i][j], "support": answer["n_null"][i][j]}
+                    for i, a in enumerate(labels)
+                    for j, b in enumerate(labels)
+                    if i < j
+                )
         elif arguments.row is not None:
             answer = query.rho_row(arguments.row)
             rows = (
