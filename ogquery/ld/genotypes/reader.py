@@ -272,6 +272,11 @@ class GenotypeReader(ComponentWorkers):
         its region's rows are the variant table's, as `rows_in` reads them."""
         return self.rows_in(chrom, start, stop)
 
+    @property
+    def chromosomes(self) -> tuple[str, ...]:
+        """The chromosomes the store holds: `VariantTable.names`, in the order it records them."""
+        return tuple(self._variant_table.names)
+
     def chromosome_range(self, chrom: str) -> tuple[int, int]:
         return self._variant_table.chromosome_range(chrom)
 

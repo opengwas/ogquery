@@ -97,6 +97,12 @@ _SPARSE_ARRAYS: Final = ("indptr", "partner", "r")
 _PAIRS_PER_STEP: Final = 1 << 22
 
 
+class PartnerRowsMissing(InputError):
+    """`require_partner_rows`'s refusal of a store that holds no Partner Rows (every 0.1.0 LD
+    Store): an `InputError`, as `clump` and `proxies` callers catch it, that `ogquery ld info`
+    can tell from any other, to show that store's `t_partner` absent (opengwas/ogquery#42)."""
+
+
 @dataclass(frozen=True)
 class _Sparse:
     """A sparse component, the Far Pairs: handles opened and fill-checked together, indptr loaded
@@ -370,6 +376,11 @@ class StoreReader(ComponentWorkers):
             self._chromosome(chrom)
         return self._variant_table.rows_in(chrom, start, stop)
 
+    @property
+    def chromosomes(self) -> tuple[str, ...]:
+        """The chromosomes the store holds: `VariantTable.names`, in the order it records them."""
+        return tuple(self._variant_table.names)
+
     def chromosome_range(self, chrom: str) -> tuple[int, int]:
         """The Variant Set rows chromosome `chrom` occupies, `[start, stop)` (ld-store §2), which is
         what turns a Partner Rows row's local partner into a Variant Set row (partner-rows §7)."""
@@ -503,9 +514,10 @@ class StoreReader(ComponentWorkers):
         """The Partner Threshold this store recorded (ld-store §7; partner-rows §3).
 
         From format 0.2.0 `clump` and `proxies` read the Partner Rows and nothing else, so a
-        store that holds none — every 0.1.0 store — is refused here, naming the store, the missing
-        component and the way to derive it, before any read. It is never answered from the Near
-        Band: that is the fallback the Partner Rows exist to replace (partner-rows §8.1, §8.4).
+        store that holds none — every 0.1.0 store — is refused here with `PartnerRowsMissing`,
+        naming the store, the missing component and the way to derive it, before any read. It is
+        never answered from the Near Band: that is the fallback the Partner Rows exist to replace
+        (partner-rows §8.1, §8.4).
 
         The recorded **format version** decides, and the key alone does not: ld-store §7 lets a
         store hold other keys, and a 0.1.0 store's extra `t_partner` is no claim to a component
@@ -513,7 +525,7 @@ class StoreReader(ComponentWorkers):
         — a wrong answer that looks like a right one (ogld#69).
         """
         if not self.has_partner_rows:
-            raise InputError(
+            raise PartnerRowsMissing(
                 f"this LD Store at {self._location} is format "
                 f"{self._provenance['format_version']}, which has no "
                 f"Partner Rows ({layout.PARTNERS}/): clump and proxies read them, so it is refused "

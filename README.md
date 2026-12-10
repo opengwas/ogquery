@@ -105,6 +105,18 @@ reader gives. It reads Genotype Store formats 0.1.0 (sorted keys), 0.2.0 (CPRA k
 chromosome read from its own sample mask with its own n and t_far
 (opengwas/opengwasdb#538); a sample outside a chromosome's mask is never read.
 
+Before asking, see the limits a request against a store must respect:
+
+```bash
+ogquery ld info tests/ld/data/test-panel/store          # or --json
+```
+
+It prints `t_partner` (the smallest r² within `near_bp`), `t_far` (beyond it,
+and `t_far_of` each chromosome whose own differs), `near_bp`, `far_bp`, the
+chromosomes held, the CPRA normal form and the provenance; `LDStore` has each
+as a property. A store with no Partner Rows shows `t_partner: none` and the
+rest. A store it cannot open, or one it refuses, exits 2 with the reason on stderr ([ADR 0004](./docs/adr/0004-the-command-line-is-ogquery-s-and-uses-argparse.md)).
+
 ## Develop
 
 ```bash
