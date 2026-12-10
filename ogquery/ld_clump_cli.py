@@ -180,9 +180,9 @@ def _normalised(written: str, at: str) -> tuple[str, tuple[str, ...], bool]:
 def _position_and_alleles_well_formed(position: str, first: str, second: str) -> bool:
     """Whether a key's position and alleles, and nothing else of it, are as the owner of that
     rule, `cpra_locus`, accepts them: a position of at most 10 digits, unpadded, from 1 to int32's
-    largest, and two different alleles over A, C, G and T. Chromosome 1 stands in for the key's own, which is
-    `normalise_chromosome`'s question: an input may name a chromosome no store holds, and that
-    hit is absent, not malformed."""
+    largest, and two different alleles over A, C, G and T. Chromosome 1 stands in for the key's
+    own, which is `normalise_chromosome`'s question: an input may name a chromosome no store
+    holds, and that hit is absent, not malformed."""
     return cpra_locus(f"1:{position}:{first}:{second}") is not None
 
 
