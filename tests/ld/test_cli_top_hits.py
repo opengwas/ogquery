@@ -315,3 +315,42 @@ def test_a_bug_after_opening_is_not_a_refusal(
     monkeypatch.setattr(ogquery.cli.top_hits, "top_hit_rows", fail)
     status, rows, err = run("-s", str(RELEASES / "dense_observed"), "--unclumped")
     assert (status, rows) == (INTERNAL_ERROR, []) and "disk fault" in err
+
+
+def test_a_ragged_store_with_stored_clumps_reads_them_for_the_clumped_default(
+    run: Run, tmp_path: Path
+) -> None:
+    """Stored Clumps, not the layout, decide whether the clumped default answers (#54): a
+    Ragged Store's are read. This 0.3.0 fixture names its variants by ALID, so its leads have
+    no CPRA to print, and that is what refuses it, not its layout."""
+    path = _clumped_release(tmp_path, "ragged", CLUMPS_KB).path
+    status, rows, err = run("-s", str(path), ANALYSIS)
+    assert (status, rows) == (3, []) and "lead_cpra" in err and "Ragged" not in err
+
+
+def test_without_s_a_store_with_no_stored_clumps_is_skipped(
+    run: Run, tmp_path: Path
+) -> None:
+    """With no `-s`, the clumped default skips a Store that stores no Clumps, one stderr line
+    naming it, before printing anything for it; named with `-s`, it is refused (#54)."""
+    from ogquery.catalog.build import build_catalog
+
+    clumped = native_clumped(tmp_path / "native")
+    root = tmp_path / "root"
+    for store_id in ("OGS-90001", "OGS-90002"):
+        place = Path(shutil.copytree(clumped, root / store_id / "store.opengwasdb"))
+        manifest = json.loads((place / "manifest.json").read_text(encoding="utf-8"))
+        (place / "manifest.json").write_text(
+            json.dumps({**manifest, "store_id": store_id}), encoding="utf-8"
+        )
+    remove_stored_clumps(root / "OGS-90001" / "store.opengwasdb", hybrid=False)
+    build_catalog(root)
+    alone = run("-s", str(root / "OGS-90002" / "store.opengwasdb"))
+    assert alone[0] == 0 and alone[1]
+    status, rows, err = run("--root", str(root))
+    assert (status, rows) == (0, alone[1])
+    assert err == (
+        "ogquery: skipped 1 Store that cannot answer top-hits: OGS-90001 (no stored Clumps)\n"
+    )
+    status, rows, err = run("--root", str(root), "-s", "OGS-90001")
+    assert (status, rows) == (3, []) and "--unclumped" in err

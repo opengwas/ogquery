@@ -28,7 +28,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ogquery.cli.common import Refused, add_format, add_store, example, open_gwas, require_kind
+from ogquery.cli.across import Emit, Target, ask_each
+from ogquery.cli.answers import query_of
+from ogquery.cli.common import Refused, add_format, add_store, example
 from ogquery.cli.inputs import ANALYSIS_HEADERS, read_identifiers
 from ogquery.clumped_top_hits import (
     ClumpConfiguration,
@@ -37,14 +39,15 @@ from ogquery.clumped_top_hits import (
     stored_clumps_of,
     with_stored_leads,
 )
-from ogquery.release import VariantTableReaderRequired
-from ogquery.render import ANSWERED, TOP_HIT_COLUMNS, is_terminal, render_rows, write_error
+from ogquery.render import TOP_HIT_COLUMNS, write_error
 from ogquery.top_hits import CLUMPS_THRESHOLD
 
 if TYPE_CHECKING:
     from ogquery.facade import _StoreQueryBase
 
 STORED = f"{CLUMPS_THRESHOLD:g}"
+#: What to do where no Clumps are stored.
+UNCLUMPED = "use --unclumped for every hit, or `ogquery clump` to clump them against an LD Store"
 
 
 def add_parser(
@@ -62,7 +65,7 @@ def add_parser(
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip
-    add_store(parser)
+    add_store(parser, several=True)
     parser.add_argument("analyses", nargs="*", metavar="ANALYSIS", help="Analysis IDs")
     parser.add_argument("--analyses-from", metavar="FILE", help="a file of IDs; - is stdin")
     parser.add_argument("--column", metavar="NAME", help="the column of --analyses-from's table")
@@ -136,33 +139,43 @@ def _named(arguments: argparse.Namespace) -> list[str] | None:
 
 
 def run(arguments: argparse.Namespace) -> int:
-    require_kind("top-hits", arguments.store, "gwas")
+    """Each Store's Top Hits (`ogquery.cli.across`): of the Analyses named, in the Store that
+    holds each, or of every Analysis of each Store. Without `--unclumped`, a Store whose manifest
+    declares no stored Clumps is refused where `-s` named it and skipped otherwise."""
     threshold: float = arguments.threshold
-    release = open_gwas(arguments.store)
-    try:
-        query = release.query()
-    except VariantTableReaderRequired as error:
-        raise Refused(f"cannot open {arguments.store}: {error}") from error
-    with query:
-        named = _named(arguments)
-        every = [row["analysis_id"] for row in query.analyses_table().values()]
-        if arguments.unclumped:
-            hits = query.top_hits(analysis_ids=named, threshold=threshold)
-            stored, _ = stored_clumps_of(query, named or every, min(threshold, CLUMPS_THRESHOLD))
-            answer = with_stored_leads(hits, stored)
-            sizes = answer.n_in_clump
-        else:
-            stored = _clumped(query, threshold, named, every, format=arguments.format)
-            answer, sizes = clump_leads(stored)
-        rows = top_hit_rows(release.manifest.store_id, query, answer, sizes)
-    render_rows(
-        sys.stdout,
-        TOP_HIT_COLUMNS,
-        rows,
-        format=arguments.format,
-        terminal=is_terminal(sys.stdout),
+    named = _named(arguments)
+
+    def ask(target: Target, emit: Emit) -> list[str]:
+        assert target.release is not None
+        with query_of(target) as query:
+            asked = list(target.analyses) or None
+            every = [row["analysis_id"] for row in query.analyses_table().values()]
+            if arguments.unclumped:
+                hits = query.top_hits(analysis_ids=asked, threshold=threshold)
+                stored, _ = stored_clumps_of(
+                    query, asked or every, min(threshold, CLUMPS_THRESHOLD)
+                )
+                answer = with_stored_leads(hits, stored)
+                sizes = answer.n_in_clump
+            else:
+                stored = _clumped(query, threshold, asked, every, format=arguments.format)
+                answer, sizes = clump_leads(stored)
+            rows = top_hit_rows(target.release.manifest.store_id, query, answer, sizes)
+        emit(TOP_HIT_COLUMNS, rows)
+        return []
+
+    if arguments.unclumped:
+        return ask_each(arguments, "top-hits", ask, analyses=named)
+    return ask_each(
+        arguments, "top-hits", ask, cannot=_no_clumps, fix=UNCLUMPED, analyses=named
     )
-    return ANSWERED
+
+
+def _no_clumps(target: Target) -> str | None:
+    """What a Store lacks to answer the clumped default: stored Clumps, which its manifest
+    declares where it holds them (spec §18.1)."""
+    assert target.release is not None
+    return None if target.release.manifest.clumps else "no stored Clumps"
 
 
 def _clumped(
@@ -176,7 +189,7 @@ def _clumped(
     """The stored Clumps' answer for the Analyses asked for. An Analysis named and holding none
     is refused by name; with none named, those holding none are skipped, one stderr line naming
     them, and a Store where none holds any is refused."""
-    how = "use --unclumped for every hit, or `ogquery clump` to clump them against an LD Store"
+    how = UNCLUMPED
     ids = named or every
     # Above the Clumps' tier there are none to read; a Dense or Hybrid Store above its highest
     # tier refuses naming its tiers (`UnstoredThresholdError`), asked of one Analysis.

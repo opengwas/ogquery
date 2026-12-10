@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import argparse
 
+from ogquery.cli.across import Emit, Target, ask_each
 from ogquery.cli.answers import (
     add_from,
     add_inputs,
     add_observed_only,
     asked,
-    open_query,
+    query_of,
     write_associations,
 )  # fmt: skip
 from ogquery.cli.common import add_format, add_store, example
@@ -28,7 +29,7 @@ def add_parser(
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip
-    add_store(parser)
+    add_store(parser, several=True)
     add_inputs(parser, "variants", VARIANT_HEADERS, "variants (rsIDs or CPRAs)")
     parser.add_argument(
         "-a", "--analysis", action="append", metavar="ID", help="an analysis_id; repeat for several"
@@ -44,6 +45,12 @@ def run(arguments: argparse.Namespace) -> int:
     analyses = asked(
         arguments, "analyses", ANALYSIS_HEADERS, given=arguments.analysis or [], column=False
     )
-    with open_query("lookup", arguments.store) as (release, query):
-        found = query.lookup(variants, analyses, observed_only=arguments.observed_only)
-        return write_associations(arguments, release, query, found, variants)
+
+    def ask(target: Target, emit: Emit) -> list[str]:
+        with query_of(target) as query:
+            found = query.lookup(
+                variants, list(target.analyses), observed_only=arguments.observed_only
+            )
+            return write_associations(arguments, target, query, found, emit, variants)
+
+    return ask_each(arguments, "lookup", ask, identifiers=variants, analyses=analyses)

@@ -1,25 +1,26 @@
 """`ogquery rho -s STORE [ANALYSIS...] [--row ANALYSIS] [--square]`: Rho for pairs, one
 Analysis's row, or the matrix (ADR 0005, decisions 3 and 26; opengwas/ogquery#51).
 
-Pairs, and a row, print `a, b, rho, support` (`rho`, `rho_row`'s `n_null`); `--square` the
-labelled matrix of `rho_matrix` over the Analyses named, or all of them. A Ragged Store is
-refused by name, as is a Dense or Hybrid Store with no Rho Matrix: an empty answer would read as
-no Rho.
+Rho is within one Store: the one `-s` names, or the one that holds the Analyses asked
+(`ogquery.cli.across`). Pairs, and a row, print `store_id, a, b, rho, support` (`rho`,
+`rho_row`'s `n_null`); `--square` the labelled matrix of `rho_matrix` over the Analyses named,
+or all of them. A Ragged Store, and a Dense or Hybrid Store with no Rho Matrix, are refused by
+name where `-s` named them, and skipped where the catalogue lists them, before any Store is
+asked: an empty answer would read as no Rho.
 """
 
 from __future__ import annotations
 
 import argparse
-import sys
 from collections.abc import Iterator
 from typing import Any
 
-from ogquery.cli.answers import add_inputs, asked, open_query
-from ogquery.cli.common import Refused, UsageError, add_format, add_store, example
+from ogquery.cli.across import Emit, Target, ask_each
+from ogquery.cli.answers import add_inputs, asked, query_of
+from ogquery.cli.common import UsageError, add_format, add_store, example
 from ogquery.cli.inputs import ANALYSIS_HEADERS
 from ogquery.enums import PrimaryStorageLayout
 from ogquery.facade import HybridStoreQuery, StoreQuery
-from ogquery.render import ANSWERED, is_terminal, render_rows
 
 PAIR_COLUMNS = ("a", "b", "rho", "support")
 
@@ -35,7 +36,7 @@ def add_parser(
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip
-    add_store(parser)
+    add_store(parser, several=True)
     add_inputs(parser, "analyses", ANALYSIS_HEADERS, "analysis_ids: every pair among them")
     parser.add_argument("--row", metavar="ID", help="one Analysis's Rho with every other")
     parser.add_argument(
@@ -62,10 +63,26 @@ def run(arguments: argparse.Namespace) -> int:
     if len(ids) == 1 and not (arguments.square or arguments.matrix):
         raise UsageError("a pair needs two analyses: give another, or use --row ID")
     layouts = {PrimaryStorageLayout.DENSE, PrimaryStorageLayout.HYBRID}
-    with open_query("rho", arguments.store, layouts) as (_, query):
+    named = [arguments.row] if arguments.row is not None else ids
+    return ask_each(
+        arguments, "rho", lambda target, emit: _ask(arguments, target, emit), layouts=layouts,
+        cannot=_no_rho, analyses=named or None, one_store=True,
+    )  # fmt: skip
+
+
+def _no_rho(target: Target) -> str | None:
+    """What a Dense or Hybrid Store lacks to answer Rho: a Rho Matrix (an empty answer would
+    read as no Rho)."""
+    with query_of(target) as query:
         assert isinstance(query, StoreQuery | HybridStoreQuery)
-        if query.rho_reader() is None:
-            raise Refused(f"{arguments.store} holds no Rho Matrix")
+        return None if query.rho_reader() is not None else "no Rho Matrix"
+
+
+def _ask(arguments: argparse.Namespace, target: Target, emit: Emit) -> list[str]:
+    """Print the Rho `arguments` ask of the one Store `target` through `emit`."""
+    ids = list(target.analyses)
+    with query_of(target) as query:
+        assert isinstance(query, StoreQuery | HybridStoreQuery)
         columns: tuple[str, ...] = PAIR_COLUMNS
         rows: Iterator[dict[str, Any]]
         if arguments.square or arguments.matrix:
@@ -85,9 +102,9 @@ def run(arguments: argparse.Namespace) -> int:
                     if i < j
                 )
         elif arguments.row is not None:
-            answer = query.rho_row(arguments.row)
+            answer = query.rho_row(ids[0])
             rows = (
-                {"a": arguments.row, "b": b, "rho": r, "support": n}
+                {"a": ids[0], "b": b, "rho": r, "support": n}
                 for b, r, n in zip(
                     answer["analysis_id"], answer["rho"], answer["n_null"], strict=True
                 )
@@ -101,8 +118,5 @@ def run(arguments: argparse.Namespace) -> int:
                     answer["n_null"], strict=True,
                 )
             )
-        render_rows(
-            sys.stdout, columns, rows,
-            format=arguments.format, terminal=is_terminal(sys.stdout),
-        )  # fmt: skip
-    return ANSWERED
+        emit(columns, rows)
+    return []

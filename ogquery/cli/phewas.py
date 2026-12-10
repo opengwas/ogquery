@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import argparse
 
+from ogquery.cli.across import Emit, Target, ask_each
 from ogquery.cli.answers import (
     add_inputs,
     add_observed_only,
     asked,
-    open_query,
+    query_of,
     write_associations,
 )  # fmt: skip
 from ogquery.cli.common import add_format, add_store, example
@@ -23,11 +24,12 @@ def add_parser(
         "phewas", help="variants × all Analyses",
         epilog=example(
             "ogquery phewas -s /data/opengwasdb/stores-0.4.0/OGS-00009/store.opengwasdb "
-            "rs1234 7:1000:A:G"
+            "rs1234 7:1000:A:G",
+            "ogquery phewas --root /data/opengwasdb/stores-0.4.0 rs1234   # every served Store",
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip
-    add_store(parser)
+    add_store(parser, several=True)
     add_inputs(parser, "variants", VARIANT_HEADERS, "variants (rsIDs or CPRAs)")
     add_observed_only(parser)
     add_format(parser)
@@ -36,6 +38,10 @@ def add_parser(
 
 def run(arguments: argparse.Namespace) -> int:
     variants = asked(arguments, "variants", VARIANT_HEADERS)
-    with open_query("phewas", arguments.store) as (release, query):
-        found = query.phewas(variants, observed_only=arguments.observed_only)
-        return write_associations(arguments, release, query, found, variants)
+
+    def ask(target: Target, emit: Emit) -> list[str]:
+        with query_of(target) as query:
+            found = query.phewas(variants, observed_only=arguments.observed_only)
+            return write_associations(arguments, target, query, found, emit, variants)
+
+    return ask_each(arguments, "phewas", ask, identifiers=variants)

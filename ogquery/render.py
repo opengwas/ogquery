@@ -6,7 +6,8 @@ It imports no argparse, so a caller with its own command line uses it as it is. 
 - `render_rows`: rows under fixed columns. On a terminal an aligned table of the first
   `TERMINAL_ROWS` rows, then a line with the row count and how to see them all; through a pipe
   every row as TSV with a header. `format` (`table`, `tsv` or `json`) overrides either, and
-  `json` is JSON Lines, one object per row.
+  `json` is JSON Lines, one object per row. `RowStream` writes the same in parts, as several
+  Stores answer: TSV and JSON stream, and a table is one table.
 - `render_record`: one record, such as `ogquery info`'s, a field per line (a table or TSV) or one
   JSON object.
 - `write_diagnostics`: the Variant Misses and Rsid Aliases of an answer, on stderr, one line
@@ -155,29 +156,69 @@ def render_rows(
     `terminal` is whether `out` is one (`is_terminal`); with `format` None it chooses a table or
     TSV. A table on a terminal shows the first `TERMINAL_ROWS` rows, then the count line; a table
     elsewhere shows every row and no count. Every column is printed, a value a row lacks as NA."""
-    chosen = _chosen(format, terminal)
-    iterator = iter(rows)
-    if chosen == "table":
-        limit = TERMINAL_ROWS if terminal else None
-        shown = [[_text(v) for v in _cells(columns, row).values()]
-                 for row in islice(iterator, limit)]
-        for line in _aligned([list(columns), *shown]):
-            out.write(line + "\n")
-        n = len(shown) + sum(1 for _ in iterator)
-        if terminal:
-            out.write(_count_line(n, len(shown)) + "\n")
-        return n
-    n = 0
-    if chosen == "tsv":
-        out.write("\t".join(columns) + "\n")
-    for row in iterator:
-        cells = _cells(columns, row)
-        if chosen == "tsv":
-            out.write("\t".join(_text(value) for value in cells.values()) + "\n")
-        else:
-            out.write(json.dumps(_jsonable(cells), allow_nan=False) + "\n")
-        n += 1
-    return n
+    stream = RowStream(out, columns, format=format, terminal=terminal)
+    stream.write(rows)
+    return stream.close()
+
+
+class RowStream:
+    """`render_rows` written in parts, as several Stores answer one call (ADR 0005, decisions 6
+    and 16): one header, and the rows of every part under it. TSV and JSON print each part as it
+    is written. A table is one table, aligned over every row it shows: on a terminal its first
+    `TERMINAL_ROWS` rows, printed once that many are held or at `close`, then the count line;
+    elsewhere every row, at `close`."""
+
+    def __init__(
+        self, out: TextIO, columns: Sequence[str], *, format: str | None, terminal: bool
+    ) -> None:
+        self._out = out
+        self.columns = tuple(columns)
+        self._chosen = _chosen(format, terminal)
+        self._terminal = terminal
+        self._limit = TERMINAL_ROWS if terminal and self._chosen == "table" else None
+        self._started = False
+        self._shown: list[list[str]] = []
+        self.n = 0
+
+    def write(self, part: Iterable[Mapping[str, object]]) -> None:
+        """Take the rows of `part`: printed now in TSV or JSON, the header before the first."""
+        iterator = iter(part)
+        if self._chosen == "table":
+            room = None if self._limit is None else self._limit - len(self._shown)
+            held = [[_text(v) for v in _cells(self.columns, row).values()]
+                    for row in islice(iterator, room)]  # fmt: skip
+            self._shown += held
+            self.n += len(held) + sum(1 for _ in iterator)
+            if held and self._limit is not None and len(self._shown) == self._limit:
+                self._table()  # no later row is shown: print the table now
+            return
+        if not self._started and self._chosen == "tsv":
+            self._out.write("\t".join(self.columns) + "\n")
+        self._started = True
+        for row in iterator:
+            cells = _cells(self.columns, row)
+            if self._chosen == "tsv":
+                self._out.write("\t".join(_text(value) for value in cells.values()) + "\n")
+            else:
+                self._out.write(json.dumps(_jsonable(cells), allow_nan=False) + "\n")
+            self.n += 1
+
+    def _table(self) -> None:
+        if not self._started:
+            for line in _aligned([list(self.columns), *self._shown]):
+                self._out.write(line + "\n")
+            self._started = True
+
+    def close(self) -> int:
+        """Print the header if nothing printed it, a table's rows, and on a terminal the count
+        line; return how many rows every part held."""
+        if self._chosen == "table":
+            self._table()
+            if self._terminal:
+                self._out.write(_count_line(self.n, len(self._shown)) + "\n")
+        elif not self._started:
+            self.write(())
+        return self.n
 
 
 def render_record(
@@ -203,18 +244,22 @@ def write_diagnostics(
     *,
     format: str | None,
     absent: Iterable[str] = (),
+    store_id: str | None = None,
 ) -> None:
     """Write each Variant Miss and Rsid Alias to `err`: under `json` one object each, with
     `diagnostic` `miss` or `rsid_alias`; otherwise one `ogquery: ` line each, as the library
     describes it. `absent` are identifiers a Store does not hold that the library gives no
-    `VariantMiss` for (plain absence): each a miss with `reason` `absent`."""
+    `VariantMiss` for (plain absence): each a miss with `reason` `absent`, naming `store_id`
+    where it is given (a `VariantMiss` names its Store Release itself)."""
+    named = {} if store_id is None else {"store_id": store_id}
     for identifier in absent:
         if format == "json":
             err.write(json.dumps({
-                "diagnostic": "miss", "identifier": identifier, "reason": "absent",
+                "diagnostic": "miss", "identifier": identifier, "reason": "absent", **named,
             }) + "\n")  # fmt: skip
         else:
-            err.write(f"ogquery: miss: identifier={identifier} reason=absent\n")
+            store = "" if store_id is None else f" store_id={store_id}"
+            err.write(f"ogquery: miss: identifier={identifier} reason=absent{store}\n")
     for miss in misses:
         if format == "json":
             err.write(json.dumps({

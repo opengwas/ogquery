@@ -6,15 +6,17 @@ from __future__ import annotations
 
 import argparse
 
+from ogquery.cli.across import Emit, Target, ask_each
 from ogquery.cli.answers import (
     add_inputs,
     add_observed_only,
     asked,
-    open_query,
+    query_of,
     write_associations,
 )  # fmt: skip
 from ogquery.cli.common import add_format, add_store, example
 from ogquery.cli.inputs import ANALYSIS_HEADERS
+from ogquery.enums import PrimaryStorageLayout
 
 
 def add_parser(
@@ -28,7 +30,7 @@ def add_parser(
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip
-    add_store(parser)
+    add_store(parser, several=True)
     add_inputs(parser, "analyses", ANALYSIS_HEADERS, "analysis_ids")
     parser.add_argument(
         "--subset", metavar="NAME", help="read the Indexed Variant Subset NAME (Dense or Hybrid)"
@@ -40,8 +42,16 @@ def add_parser(
 
 def run(arguments: argparse.Namespace) -> int:
     analyses = asked(arguments, "analyses", ANALYSIS_HEADERS)
-    with open_query("gwas", arguments.store) as (release, query):
-        found = query.analysis(
-            analyses, observed_only=arguments.observed_only, indexed_subset=arguments.subset
-        )
-        return write_associations(arguments, release, query, found)
+
+    def ask(target: Target, emit: Emit) -> list[str]:
+        with query_of(target) as query:
+            found = query.analysis(
+                list(target.analyses), observed_only=arguments.observed_only,
+                indexed_subset=arguments.subset,
+            )  # fmt: skip
+            return write_associations(arguments, target, query, found, emit)
+
+    if arguments.subset is None:
+        return ask_each(arguments, "gwas", ask, analyses=analyses)
+    layouts = {PrimaryStorageLayout.DENSE, PrimaryStorageLayout.HYBRID}
+    return ask_each(arguments, "gwas --subset", ask, layouts=layouts, analyses=analyses)
