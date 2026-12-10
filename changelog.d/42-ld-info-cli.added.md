@@ -5,3 +5,6 @@
   Partner Rows shows its `t_partner` absent and every other limit; a store it cannot open or
   refuses exits 2 with the reason on stderr. `LDStore.t_partner` and
   `LDStore.chromosomes` are new public properties (opengwas/ogquery#42; ADR 0004).**
+- **A variant key the library refuses as another spelling of one it holds (`ReversedSnv`,
+  `ReferenceFirstIndel`, `NotNormalCpra`: any `VariantNormalisationError`) exits 2 with the
+  refusal on stderr from every `ogquery` command, not 1 with a traceback (opengwas/ogquery#42).**

@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from contract_reader import RELEASES, release_names
 from format_0_2 import copy_as_0_2
-from format_0_4 import copy_as_0_4
+from format_0_4 import copy_as_0_4, cpras
 from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by name
     ANALYSIS,
     LD_STORE,
@@ -28,15 +28,18 @@ from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by 
     prepared,
     remove_stored_clumps,
 )
-from test_cpra_store import cpra_store
+from test_cpra_store import built, cpra_store  # noqa: F401 -- `built`: a fixture, used by name
 
 import ogquery.facade
 import ogquery.release
 import ogquery.top_hits_cli
 from ogquery import ld
+from ogquery.alid_sidecar import write_alid_sidecar
 from ogquery.cli import main
 from ogquery.clumped_top_hits import TopHitClumpOptions
+from ogquery.cpra_sidecar import CPRA_SIDECAR_FILENAMES
 from ogquery.ld.format.identity import cpra_entry
+from ogquery.position_sidecar import write_position_sidecar
 from ogquery.release import open_release
 from ogquery.top_hits import CLUMPS_KB
 
@@ -305,3 +308,24 @@ def test_the_output_is_accepted_unchanged_by_ld_clump(
         for kind in ("absent", "clumped", "unclumped")
     )
     assert written == len(hits.read_text(encoding="utf-8").splitlines()) - 1 > 0
+
+
+def test_a_key_the_ld_store_holds_reversed_exits_2_naming_the_refusal(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, built: Path,  # noqa: F811 -- the fixture
+) -> None:
+    """`ReversedSnv` is a `VariantNormalisationError`, not a `Refusal`: it exits 2 like the rest,
+    not with a traceback (opengwas/ogquery#37, final review)."""
+    path = copy_as_0_4(RELEASES / "dense_observed", tmp_path)
+    count = len(cpras(path))
+    positions = [26_000_772 + index for index in range(count)]
+    keys = [f"21:{position}:A:T" for position in positions]
+    keys[0] = "21:26000772:C:A"  # the LD Store holds 21:26000772:A:C
+    write_alid_sidecar(path, keys, filenames=CPRA_SIDECAR_FILENAMES)
+    write_position_sidecar(path, ["21"] * count, positions, chromosome_key=None)
+    status = main([
+        "top-hits", str(path), "--analysis", "a", "--clump", "--ld-store", str(built),
+        "--r2", "0.1", "--kb", "1000",
+    ])
+    captured = capsys.readouterr()
+    assert status == 2 and captured.out == ""
+    assert captured.err.startswith("ogquery: ") and "21:26000772" in captured.err
