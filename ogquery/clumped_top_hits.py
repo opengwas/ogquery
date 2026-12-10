@@ -7,6 +7,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import chain
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
@@ -33,10 +34,17 @@ from ogquery.top_hits import (
 if TYPE_CHECKING:
     from ogquery.ld import LDStore
 
-_ABSENT = -1
-_IMPUTED = -2
-_AMBIGUOUS = -3
-_NOT_CLUMPED = -4
+# The lead markers of a clump, as opengwasdb's `clumps.py` stores them (opengwasdb ADR 0106): a
+# row with none of these has a lead index >= 0. `CLUMP_MARKERS` names each as opengwasdb and
+# ogdb-api do, and is the one owner of the labels `_result` gives the three a row can carry.
+ABSENT = -1  # the row's variant is not in the LD Store
+IMPUTED = -2  # the row is imputed, so it is not clumped
+AMBIGUOUS = -3  # an observed reference-first indel whose reverse on the Store Release's Variant
+#                 Axis shares its sorted key (§6)
+NOT_CLUMPED = -4  # every row of an Analysis that was not clumped (§7)
+CLUMP_MARKERS: Mapping[int, str] = MappingProxyType(
+    {ABSENT: "absent", IMPUTED: "imputed", AMBIGUOUS: "ambiguous", NOT_CLUMPED: "not_clumped"}
+)
 _HAPLOID_STORES = {"Y": Y_STORES, "MT": MT_STORES}
 
 
@@ -149,9 +157,8 @@ def _result(
     public_lead[clumped] = associations.variant_index[lead[clumped]]
     labels = np.full(len(lead), "member", dtype=object)
     labels[lead == np.arange(len(lead))] = "lead"
-    labels[lead == _ABSENT] = "absent"
-    labels[lead == _IMPUTED] = "imputed"
-    labels[lead == _AMBIGUOUS] = "ambiguous"
+    for marker in (ABSENT, IMPUTED, AMBIGUOUS):
+        labels[lead == marker] = CLUMP_MARKERS[marker]
     return ClumpedTopHits(
         associations, public_lead, r, labels, np.full(len(lead), source, dtype=object),
         configurations,
@@ -286,7 +293,7 @@ def _read_stored_clumps(
             f"{where}: stored Clumps and Top-Hit associations have different lengths"
         )
     if not entries:
-        if np.any(lead != _NOT_CLUMPED) or np.any(codes != REncoding.reserved_code):
+        if np.any(lead != NOT_CLUMPED) or np.any(codes != REncoding.reserved_code):
             raise MalformedClumps(f"{where}: stored Clumps without an LD Store for {ancestry!r}")
         return None
     chromosomes, positions = identity["chromosome"], identity["position"]
@@ -318,7 +325,7 @@ def _check_stored_rows(
 ) -> None:
     clumped = lead >= 0
     leads = lead[clumped]
-    if np.any((lead < _AMBIGUOUS) | (lead >= rows.count)):
+    if np.any((lead < AMBIGUOUS) | (lead >= rows.count)):
         raise MalformedClumps(f"{where}: stored Clumps lead offsets or markers are out of range")
     if np.any(lead[leads] != leads) or np.any(chromosomes[clumped] != chromosomes[leads]):
         raise MalformedClumps(
@@ -335,7 +342,7 @@ def _check_stored_rows(
         raise MalformedClumps(
             f"{where}: a stored lead is weaker than its member by |z|, then Store Variant Index"
         )
-    if np.any((lead == _IMPUTED) != (rows.status == Status.IMPUTED)):
+    if np.any((lead == IMPUTED) != (rows.status == Status.IMPUTED)):
         raise MalformedClumps(f"{where}: stored Clumps markers disagree with imputed Top Hits")
     if np.any(codes[~clumped] != REncoding.reserved_code):
         raise MalformedClumps(f"{where}: stored Clumps assign an r code to a row without a lead")
@@ -517,11 +524,11 @@ class TopHitClumper:
             ambiguous = np.zeros(rows.count, dtype=bool)
         else:
             lookup, swapped, ambiguous = legacy_clump_keys(self.axis, identity["alid"].tolist())
-        lead = np.full(rows.count, _ABSENT, dtype=np.int32)
+        lead = np.full(rows.count, ABSENT, dtype=np.int32)
         r = np.full(rows.count, np.nan)
         observed = rows.status == Status.OBSERVED
-        lead[rows.status == Status.IMPUTED] = _IMPUTED
-        lead[observed & ambiguous] = _AMBIGUOUS
+        lead[rows.status == Status.IMPUTED] = IMPUTED
+        lead[observed & ambiguous] = AMBIGUOUS
         configurations: list[ClumpConfiguration | None] = [None] * rows.count
         chromosomes = identity["chromosome"]
         haploid = np.isin(chromosomes, list(_HAPLOID_STORES))
@@ -558,7 +565,7 @@ class TopHitClumper:
         present = np.array([offset[name] for name in found.alid], dtype=np.intp)
         leaders = eligible[np.array([offset[name] for name in found.lead], dtype=np.intp)]
         sign = np.where(swapped[eligible[present]] != swapped[leaders], -1, 1)
-        lead = np.full(len(eligible), _ABSENT, dtype=np.int32)
+        lead = np.full(len(eligible), ABSENT, dtype=np.int32)
         lead[present] = leaders
         r = np.full(len(eligible), np.nan)
         r[present] = request.encoding.dequantise(request.encoding.quantise(found.r * sign))
