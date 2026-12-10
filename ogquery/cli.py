@@ -190,7 +190,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     proxies.add_argument("store", help=store_help)
     proxies.add_argument("hits", help=key_help)
-    proxies.add_argument("out_prefix", help="writes OUT_PREFIX.{proxies,absent}.tsv")
+    proxies.add_argument("out_prefix", help="writes OUT_PREFIX.{proxies,keys,absent}.tsv")
     proxies.add_argument("--r2", type=float, required=True, help="proxies at r² of at least this")
     proxies.add_argument("--kb", type=float, required=True, help="within this many kb")
     proxies.set_defaults(run=_ld_proxies)
@@ -199,7 +199,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     matrix.add_argument("store", help=store_help)
     matrix.add_argument("hits", help=key_help)
-    matrix.add_argument("out_prefix", help="writes OUT_PREFIX.{matrix,absent}.tsv")
+    matrix.add_argument("out_prefix", help="writes OUT_PREFIX.{matrix,keys,absent}.tsv")
     matrix.set_defaults(run=_ld_matrix)
     top_hits_cli.add_parser(commands).set_defaults(run=top_hits_cli.run)
     return parser

@@ -16,21 +16,22 @@ from support import alids, passing_rows
 from test_cli_clump import (
     NORMALISED,
     UNHELD,
+    _clump_args,
     _cpras,
     _hits,
     _read,
     _write,
 )
+from test_cli_clump import _run as _clump_run
 from test_cpra_store import cpra_store
 
 import ogquery.ld
 from ogquery.cli import main
 
-R2, KB = 0.01, 3000
 #: The proxies window: the store's far_bp, so each query has proxies.
 PROXY_KB = 10_000
 #: Above the store's t_far (0.0274), so a window out to far_bp is answered.
-PR2 = 0.03
+PROXY_R2 = 0.03
 
 
 def _keys_file(path: Path, keys: list[str], column: str = "alid") -> Path:
@@ -46,7 +47,7 @@ def _proxies(store: Path, hits: Path, prefix: Path) -> int:
             str(hits),
             str(prefix),
             "--r2",
-            str(PR2),
+            str(PROXY_R2),
             "--kb",
             str(PROXY_KB),
         ]
@@ -58,9 +59,7 @@ def _matrix(store: Path, hits: Path, prefix: Path) -> int:
 
 
 def _clump(store: Path, hits: Path, prefix: Path) -> int:
-    return main(
-        ["ld", "clump", str(store), str(hits), str(prefix), "--r2", str(R2), "--kb", str(KB)]
-    )
+    return _clump_run(store, hits, prefix, *_clump_args())
 
 
 #: Each command: how it runs, the input it takes (clump needs a p), and its output files.
@@ -91,7 +90,7 @@ def test_proxies_are_ldstore_proxies_answer(
     hits = _keys_file(tmp_path / "hits.tsv", [*keys, "21:1:A:T"])
     assert _proxies(TEST_STORE, hits, tmp_path / "out") == 0
     with ogquery.ld.open(TEST_STORE) as store:
-        got = store.proxies([*keys, "21:1:A:T"], r2=PR2, kb=PROXY_KB)
+        got = store.proxies([*keys, "21:1:A:T"], r2=PROXY_R2, kb=PROXY_KB)
     assert len(got) > 0, "the Test Store must give proxies for this to mean anything"
     rows = _read(tmp_path / "out.proxies.tsv")
     assert [r["alid"] for r in rows] == got.query.tolist()
@@ -110,8 +109,10 @@ def test_proxies_are_ldstore_proxies_answer(
     assert got.absent == ("21:1:A:T",)
     err = capsys.readouterr().err
     assert len(err.strip().splitlines()) == 1
-    assert f"{len(got)} proxies in {tmp_path / 'out'}.proxies.tsv" in err
-    assert f"1 absent in {tmp_path / 'out'}.absent.tsv" in err
+    out = tmp_path / "out"
+    assert f"{len(got)} proxies in {out}.proxies.tsv" in err
+    assert f"{len(keys)} keys in {out}.keys.tsv" in err
+    assert f"1 absent in {out}.absent.tsv" in err
 
 
 def test_the_matrix_is_ldstore_matrix_answer_nan_unfilled(
@@ -137,7 +138,10 @@ def test_the_matrix_is_ldstore_matrix_answer_nan_unfilled(
     assert [r["reason"] for r in _read(tmp_path / "out.absent.tsv")] == ["variant_not_in_store"]
     err = capsys.readouterr().err
     assert len(err.strip().splitlines()) == 1
-    assert f"{len(held)} x {len(held)} matrix in {tmp_path / 'out'}.matrix.tsv" in err
+    out = tmp_path / "out"
+    assert f"{len(held)} matrix in {out}.matrix.tsv" in err
+    assert f"{len(held)} keys in {out}.keys.tsv" in err
+    assert f"1 absent in {out}.absent.tsv" in err
 
 
 def test_p_and_z_are_ignored_where_present(tmp_path: Path) -> None:
@@ -163,22 +167,33 @@ def test_normalised_keys_are_recorded_and_unheld_hits_are_absent(
     assert {k: r["reason"] for k, r in absent.items()} == UNHELD
     assert absent["23:15000000:A:C"]["normalised"] == "chromosome_23_as_X"
     assert absent["21:1:A:T"]["alid"] == "21:1:A:T"
+    if command == "clump":
+        by_key = {r["alid"]: r for r in _read(Path(f"{prefix}.clumped.tsv"))}
+    else:
+        # Every held key has a keys row, whether or not it has a proxy: its record is there.
+        by_key = {r["alid"]: r for r in _read(Path(f"{prefix}.keys.tsv"))}
+        assert list(by_key) == keys
+        assert all(r["signed_for"] == r["alid"].split(":")[2] for r in by_key.values())
+    for text, (key, changed) in NORMALISED.items():
+        assert (by_key[key]["input_key"], by_key[key]["normalised"]) == (text, changed)
     if command == "matrix":
         with Path(f"{prefix}.matrix.tsv").open(encoding="utf-8") as handle:
-            header = handle.readline().rstrip("\n").split("\t")[1:]
-        assert header == keys
-        return
-    name = COMMANDS[command][2]
-    by_key = {
-        r["alid"]: r for r in _read(Path(f"{prefix}.{name}.tsv")) if r["input_key"] != r["alid"]
+            assert handle.readline().rstrip("\n").split("\t")[1:] == keys
+
+
+def test_a_held_query_with_no_proxy_still_shows_its_normalisation(tmp_path: Path) -> None:
+    hits = _keys_file(tmp_path / "hits.tsv", ["21:14899559:C:A"])
+    argv = ["ld", "proxies", str(TEST_STORE), str(hits), str(tmp_path / "out")]
+    assert main([*argv, "--r2", str(PROXY_R2), "--kb", "0"]) == 0
+    assert _read(tmp_path / "out.proxies.tsv") == []
+    assert _read(tmp_path / "out.absent.tsv") == []
+    (row,) = _read(tmp_path / "out.keys.tsv")
+    assert row == {
+        "alid": "21:14899559:A:C",
+        "input_key": "21:14899559:C:A",
+        "signed_for": "A",
+        "normalised": "alleles_in_store_order",
     }
-    # A query with no proxy at the threshold has no row to carry its change; it is not absent.
-    checked = 0
-    for text, (key, changed) in NORMALISED.items():
-        if key in by_key:
-            assert (by_key[key]["input_key"], by_key[key]["normalised"]) == (text, changed)
-            checked += 1
-    assert checked >= 1 and (command == "proxies" or checked == len(NORMALISED))
 
 
 @pytest.mark.parametrize("command", ["proxies", "matrix", "clump"])
@@ -190,7 +205,10 @@ def test_a_cpra_store_is_asked_by_cpra(tmp_path: Path, command: str) -> None:
     if command == "matrix":
         with Path(f"{prefix}.matrix.tsv").open(encoding="utf-8") as handle:
             assert handle.readline().rstrip("\n").split("\t") == ["cpra", *cpras]
+        assert [r["cpra"] for r in _read(Path(f"{prefix}.keys.tsv"))] == cpras
         return
+    keyed = _read(Path(f"{prefix}.keys.tsv")) if command == "proxies" else []
+    assert all(r["signed_for"] == r["cpra"].split(":")[3] for r in keyed)
     rows = _read(Path(f"{prefix}.{COMMANDS[command][2]}.tsv"))
     assert rows and "cpra" in rows[0] and "alid" not in rows[0]
     assert all(r["signed_for"] == r["cpra"].split(":")[3] for r in rows)
@@ -238,7 +256,7 @@ def test_a_blank_line_is_counted(
 def test_proxies_needs_r2_and_kb(tmp_path: Path) -> None:
     hits = _keys_file(tmp_path / "hits.tsv", _hits(5)[0])
     for missing in ("--r2", "--kb"):
-        given = {"--r2": str(PR2), "--kb": str(PROXY_KB)}
+        given = {"--r2": str(PROXY_R2), "--kb": str(PROXY_KB)}
         del given[missing]
         with pytest.raises(SystemExit) as exited:
             main(["ld", "proxies", str(TEST_STORE), str(hits), str(tmp_path / "o"),
