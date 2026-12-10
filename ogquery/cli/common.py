@@ -9,8 +9,11 @@ of the root `--root` or `OGQUERY_ROOT` gives, or, for an LD verb, by `--ancestry
 decisions 4 and 5 and the amendment; opengwas/ogquery#52). `add_store` adds the options, and
 `resolve_store`, which `main` calls before every verb, replaces an ID by the location it names:
 a verb reads `arguments.store` as a location either way, and `arguments.store_id` is the ID, or
-None for a path. The catalogue is read through `ogquery.catalog.reader`, imported only when one
-is, so a store named by its path loads no `sqlite3` (decision 32).
+None for a path. A verb that asks several GWAS Stores (`add_store(..., several=True)`) reads
+`arguments.stores` instead: each `-s` in turn, or with none every served GWAS Store in the
+catalogue (decisions 5 and 6; opengwas/ogquery#54). The catalogue is read through
+`ogquery.catalog.reader`, imported only when one is, so a store named by its path loads no
+`sqlite3` (decision 32).
 """
 
 from __future__ import annotations
@@ -18,11 +21,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import ogquery.ld
-from ogquery.catalog import IEU_ROOT, ROOT_VARIABLE, is_catalog_id
+from ogquery.catalog import GWAS, IEU_ROOT, ROOT_VARIABLE, is_catalog_id
 from ogquery.encoding.plan import UnsupportedEncoding
 from ogquery.format import UnsupportedFormatVersion
 from ogquery.guard import ReleaseIdUnknown
@@ -64,6 +68,20 @@ class Refused(Exception):
 
 class UsageError(Exception):
     """Arguments that do not go together, which argparse cannot say: exit 2."""
+
+
+@dataclass(frozen=True)
+class NamedStore:
+    """A Store a call asks: its location, and the catalogue ID it was named by or listed under
+    (None for a path)."""
+
+    location: str
+    catalog_id: str | None = None
+
+    @property
+    def name(self) -> str:
+        """How a refusal, the skip line and progress name it: its ID, or else its path."""
+        return self.catalog_id or self.location
 
 
 def store_kind(location: str) -> StoreKind | None:
@@ -121,12 +139,27 @@ def add_root(parser: argparse.ArgumentParser) -> None:
 
 
 def add_store(
-    parser: argparse.ArgumentParser, *, ancestry: bool = False, required: bool = True
+    parser: argparse.ArgumentParser,
+    *,
+    ancestry: bool = False,
+    required: bool = True,
+    several: bool = False,
 ) -> None:
     """`-s/--store STORE`, a path or a catalogue ID, and `--root` (ADR 0005, decisions 4 and 5).
     An LD verb passes `ancestry`, adding `--ancestry CODE`, which names the catalogue's LD Store
     for that ancestry where `-s` is not given (the amendment); a verb `-s` filters passes
-    `required=False`."""
+    `required=False`. A verb that asks several Stores passes `several`: `-s` may be repeated,
+    and without it the verb asks every served GWAS Store in the catalogue, or, with
+    `required=False`, none (decisions 5 and 6)."""
+    if several:
+        parser.add_argument(
+            "-s", "--store", action="append", metavar="STORE",
+            help="a store: a GWAS Store's directory or a catalogue ID (OGS-…); repeat for "
+            "several" + ("; without it, every served GWAS Store in the catalogue" * required),
+        )  # fmt: skip
+        parser.set_defaults(every_store=required)
+        add_root(parser)
+        return
     parser.add_argument(
         "-s", "--store", required=required and not ancestry, metavar="STORE",
         help="the store: a GWAS Store's directory, an LD Store's path or http(s) URL, a "
@@ -167,6 +200,9 @@ def resolve_store(arguments: argparse.Namespace) -> None:
     neither `-s` nor `--ancestry`, and `--ancestry` that names no one LD Store."""
     if not hasattr(arguments, "store"):
         return
+    if hasattr(arguments, "every_store"):
+        _resolve_several(arguments)
+        return
     arguments.store_id = None
     named: str | None = arguments.store
     ancestry: str | None = getattr(arguments, "ld_ancestry", None)
@@ -192,6 +228,39 @@ def resolve_store(arguments: argparse.Namespace) -> None:
     with open_catalog(arguments, f"{named} is a catalogue ID") as catalog:
         arguments.store = catalog.location(named)
     arguments.store_id = named
+
+
+def _resolve_several(arguments: argparse.Namespace) -> None:
+    """`arguments.stores`: each `-s` in turn, an ID replaced by its location; with none, every
+    served GWAS Store in the catalogue, in its order (`every_store`), or none. `arguments.named`
+    is whether `-s` named them. No `-s` and no root to read a catalogue from is refused."""
+    names: list[str] = arguments.store or []
+    arguments.named = bool(names)
+    arguments.stores = []
+    if not names:
+        if not arguments.every_store:
+            return
+        if root_of(arguments) is None:
+            raise Refused(
+                "no Store is named and no catalogue is given: name a Store with -s PATH or "
+                "-s OGS-… (repeat -s for several), or ask every served GWAS Store of a "
+                f"catalogue with --root ROOT or {ROOT_VARIABLE} (on IEU hosts {IEU_ROOT})"
+            )
+        with open_catalog(arguments, "every served GWAS Store is asked") as catalog:
+            arguments.stores = [
+                NamedStore(catalog.location(row["id"]), row["id"])
+                for row in catalog.resources(kind=GWAS)
+            ]
+        return
+    ids = [name for name in names if is_catalog_id(name)]
+    located: dict[str, str] = {}
+    if ids:
+        with open_catalog(arguments, f"{ids[0]} is a catalogue ID") as catalog:
+            located = {name: catalog.location(name) for name in ids}
+    arguments.stores = [
+        NamedStore(located[name], name) if name in located else NamedStore(name)
+        for name in names
+    ]
 
 
 def add_format(parser: argparse.ArgumentParser) -> None:

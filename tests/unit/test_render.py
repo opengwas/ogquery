@@ -17,6 +17,7 @@ from ogquery.render import (
     ASSOCIATION_COLUMNS,
     INTERNAL_ERROR,
     NA,
+    RowStream,
     render_record,
     render_rows,
     write_diagnostics,
@@ -108,6 +109,29 @@ def test_a_terminal_gets_an_aligned_table_of_50_rows_and_a_count_line() -> None:
 def test_a_short_table_on_a_terminal_still_counts_its_rows() -> None:
     lines = _rendered([{"a": "1"}], None, terminal=True, columns=("a",)).splitlines()
     assert lines == ["a", "1", "1 row"]
+
+
+def test_rows_written_in_parts_share_one_header_and_one_50_row_cap() -> None:
+    out = io.StringIO()
+    stream = RowStream(out, ("a",), format=None, terminal=True)
+    stream.write({"a": str(i)} for i in range(30))
+    assert out.getvalue().splitlines()[:2] == ["a", "0"]  # printed as the part is written
+    stream.write([])
+    stream.write({"a": str(i)} for i in range(30, 60))
+    assert stream.close() == 60
+    lines = out.getvalue().splitlines()
+    assert lines == [
+        "a", *(str(i) for i in range(50)),
+        "60 rows; the first 50 shown. To see them all: --format tsv, or pipe the output.",
+    ]  # fmt: skip
+    piped = io.StringIO()
+    stream = RowStream(piped, ("a",), format=None, terminal=False)
+    stream.write([{"a": "1"}])
+    stream.write([{"a": "2"}])
+    assert stream.close() == 2 and piped.getvalue() == "a\n1\n2\n"
+    empty = io.StringIO()
+    assert RowStream(empty, ("a",), format="tsv", terminal=False).close() == 0
+    assert empty.getvalue() == "a\n"
 
 
 def test_through_a_pipe_every_row_is_tsv() -> None:

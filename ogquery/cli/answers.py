@@ -1,7 +1,7 @@
 """What the GWAS verbs `variants`, `phewas`, `region`, `gwas`, `lookup`, `cis` and `rho` share:
-the variants and Analyses they are asked about, opening the Store they ask, refusing a layout
-that cannot answer, and printing an association answer under the one schema (ADR 0005,
-decisions 1, 13, 18, 19 and 28; opengwas/ogquery#51).
+the variants and Analyses they are asked about, the query of each Store `ogquery.cli.across`
+asks, and printing an association answer under the one schema (ADR 0005, decisions 1, 13, 18,
+19 and 28; opengwas/ogquery#51).
 """
 
 from __future__ import annotations
@@ -10,24 +10,17 @@ import argparse
 import logging
 import sys
 import warnings
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from typing import Any
 
 from ogquery.associations.record import Associations
-from ogquery.cli.common import Refused, UsageError, open_gwas, require_kind
+from ogquery.cli.across import Emit, Target
+from ogquery.cli.common import Refused, UsageError
 from ogquery.cli.inputs import read_identifiers
-from ogquery.enums import PrimaryStorageLayout
 from ogquery.facade import HybridStoreQuery, RaggedStoreQuery, StoreQuery
-from ogquery.release import StoreRelease, VariantTableReaderRequired
-from ogquery.render import (
-    ANSWERED,
-    ASSOCIATION_COLUMNS,
-    NOTHING_FOUND,
-    is_terminal,
-    render_rows,
-    write_diagnostics,
-)  # fmt: skip
+from ogquery.release import VariantTableReaderRequired
+from ogquery.render import ASSOCIATION_COLUMNS, write_diagnostics
 
 #: The columns the resolver writes `.` in when a Store lacks the value.
 DOT_MISSING = frozenset({"eaf", "n", "r2_pred", "effective_n", "rsid"})
@@ -82,25 +75,16 @@ def asked(
 
 
 @contextmanager
-def open_query(
-    verb: str, location: str, layouts: Collection[PrimaryStorageLayout] | None = None,
-) -> Iterator[tuple[StoreRelease, Query]]:
-    """The GWAS Store Release at `location` and its query. A store of another kind, and a
-    layout not in `layouts` (any if None), are `Refused` by name."""
-    require_kind(verb, location, "gwas")
-    release = open_gwas(location)
-    layout = release.manifest.primary_layout
-    if layouts is not None and layout not in layouts:
-        answers = " or ".join(sorted(item.value.capitalize() for item in layouts))
-        raise Refused(
-            f"{verb} answers a {answers} Store, and {location} is {layout.value.capitalize()}"
-        )
+def query_of(target: Target) -> Iterator[Query]:
+    """The query of `target`'s release, which `ask_each` opened; closed after."""
+    release = target.release
+    assert release is not None
     try:  # a 0.2 release with no Variant Table reader refuses its query
         query = release.query()
     except VariantTableReaderRequired as error:
-        raise Refused(f"cannot open {location}: {error}") from error
+        raise Refused(f"cannot open {target.store.location}: {error}") from error
     with closing(query):
-        yield release, query
+        yield query
 
 
 def association_rows(
@@ -150,21 +134,20 @@ def plain_absences(missing: Sequence[str], misses: Sequence[Any]) -> list[str]:
 
 def write_associations(
     arguments: argparse.Namespace,
-    release: StoreRelease,
+    target: Target,
     query: Query,
     found: Associations,
+    emit: Emit,
     identifiers: Sequence[str] = (),
-) -> int:
-    """Print `found` as the association table, its misses and aliases on stderr, and return the
-    exit code: `NOTHING_FOUND` only where every identifier asked for is missed."""
-    render_rows(
-        sys.stdout, ASSOCIATION_COLUMNS,
-        association_rows(query, found, release.manifest.store_id),
-        format=arguments.format, terminal=is_terminal(sys.stdout),
-    )  # fmt: skip
+) -> list[str]:
+    """Print `found`, `target`'s answer, as the association table through `emit`, its misses
+    and aliases on stderr, and return the `identifiers` the Store missed."""
+    assert target.release is not None
+    store_id = target.release.manifest.store_id
+    emit(ASSOCIATION_COLUMNS, association_rows(query, found, store_id))
     missing = unheld(query, identifiers)
     write_diagnostics(
         sys.stderr, found.misses, found.aliases, format=arguments.format,
-        absent=plain_absences(missing, found.misses),
-    )
-    return NOTHING_FOUND if identifiers and len(missing) == len(identifiers) else ANSWERED
+        absent=plain_absences(missing, found.misses), store_id=store_id,
+    )  # fmt: skip
+    return missing

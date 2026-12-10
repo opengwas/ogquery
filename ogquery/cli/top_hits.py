@@ -28,7 +28,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ogquery.cli.common import Refused, add_format, add_store, example, open_gwas, require_kind
+from ogquery.cli.across import Emit, Target, ask_each
+from ogquery.cli.answers import query_of
+from ogquery.cli.common import Refused, add_format, add_store, example
 from ogquery.cli.inputs import ANALYSIS_HEADERS, read_identifiers
 from ogquery.clumped_top_hits import (
     ClumpConfiguration,
@@ -37,8 +39,8 @@ from ogquery.clumped_top_hits import (
     stored_clumps_of,
     with_stored_leads,
 )
-from ogquery.release import VariantTableReaderRequired
-from ogquery.render import ANSWERED, TOP_HIT_COLUMNS, is_terminal, render_rows, write_error
+from ogquery.enums import PrimaryStorageLayout
+from ogquery.render import TOP_HIT_COLUMNS, write_error
 from ogquery.top_hits import CLUMPS_THRESHOLD
 
 if TYPE_CHECKING:
@@ -62,7 +64,7 @@ def add_parser(
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip
-    add_store(parser)
+    add_store(parser, several=True)
     parser.add_argument("analyses", nargs="*", metavar="ANALYSIS", help="Analysis IDs")
     parser.add_argument("--analyses-from", metavar="FILE", help="a file of IDs; - is stdin")
     parser.add_argument("--column", metavar="NAME", help="the column of --analyses-from's table")
@@ -136,33 +138,37 @@ def _named(arguments: argparse.Namespace) -> list[str] | None:
 
 
 def run(arguments: argparse.Namespace) -> int:
-    require_kind("top-hits", arguments.store, "gwas")
+    """Each Store's Top Hits (`ogquery.cli.across`): of the Analyses named, in the Store that
+    holds each, or of every Analysis of each Store. A Ragged Store stores no Clumps, so only
+    `--unclumped` asks it."""
     threshold: float = arguments.threshold
-    release = open_gwas(arguments.store)
-    try:
-        query = release.query()
-    except VariantTableReaderRequired as error:
-        raise Refused(f"cannot open {arguments.store}: {error}") from error
-    with query:
-        named = _named(arguments)
-        every = [row["analysis_id"] for row in query.analyses_table().values()]
-        if arguments.unclumped:
-            hits = query.top_hits(analysis_ids=named, threshold=threshold)
-            stored, _ = stored_clumps_of(query, named or every, min(threshold, CLUMPS_THRESHOLD))
-            answer = with_stored_leads(hits, stored)
-            sizes = answer.n_in_clump
-        else:
-            stored = _clumped(query, threshold, named, every, format=arguments.format)
-            answer, sizes = clump_leads(stored)
-        rows = top_hit_rows(release.manifest.store_id, query, answer, sizes)
-    render_rows(
-        sys.stdout,
-        TOP_HIT_COLUMNS,
-        rows,
-        format=arguments.format,
-        terminal=is_terminal(sys.stdout),
+    named = _named(arguments)
+
+    def ask(target: Target, emit: Emit) -> list[str]:
+        assert target.release is not None
+        with query_of(target) as query:
+            asked = list(target.analyses) or None
+            every = [row["analysis_id"] for row in query.analyses_table().values()]
+            if arguments.unclumped:
+                hits = query.top_hits(analysis_ids=asked, threshold=threshold)
+                stored, _ = stored_clumps_of(
+                    query, asked or every, min(threshold, CLUMPS_THRESHOLD)
+                )
+                answer = with_stored_leads(hits, stored)
+                sizes = answer.n_in_clump
+            else:
+                stored = _clumped(query, threshold, asked, every, format=arguments.format)
+                answer, sizes = clump_leads(stored)
+            rows = top_hit_rows(target.release.manifest.store_id, query, answer, sizes)
+        emit(TOP_HIT_COLUMNS, rows)
+        return []
+
+    if arguments.unclumped:
+        return ask_each(arguments, "top-hits", ask, analyses=named)
+    layouts = {PrimaryStorageLayout.DENSE, PrimaryStorageLayout.HYBRID}
+    return ask_each(
+        arguments, "top-hits without --unclumped", ask, layouts=layouts, analyses=named
     )
-    return ANSWERED
 
 
 def _clumped(

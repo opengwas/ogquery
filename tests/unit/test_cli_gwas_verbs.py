@@ -182,30 +182,30 @@ def test_rho_prints_a_b_rho_support_and_the_square(
     name: str, built_0_4: Callable[[str], Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = built_0_4(name)
-    query, _, ids, _ = _facts(path)
+    query, _, ids, store_id = _facts(path)
     with query:
         pairs = query.rho(*ids)
         expected = [
-            [a, b, _text(float(r)), str(int(n))]
+            [store_id, a, b, _text(float(r)), str(int(n))]
             for a, b, r, n in zip(pairs["analysis_id_a"], pairs["analysis_id_b"], pairs["rho"],
                                   pairs["n_null"], strict=True)
         ]  # fmt: skip
         assert expected
         out, _ = _run(capsys, "rho", "-s", str(path), *ids, "--format", "tsv")
-        assert out.splitlines()[0] == "a\tb\trho\tsupport"
+        assert out.splitlines()[0] == "store_id\ta\tb\trho\tsupport"
         assert [line.split("\t") for line in out.splitlines()[1:]] == expected
         row = query.rho_row(ids[0])
         out, _ = _run(capsys, "rho", "-s", str(path), "--row", ids[0], "--format", "tsv")
         assert [line.split("\t") for line in out.splitlines()[1:]] == [
-            [ids[0], b, _text(float(r)), str(int(n))]
+            [store_id, ids[0], b, _text(float(r)), str(int(n))]
             for b, r, n in zip(row["analysis_id"], row["rho"], row["n_null"], strict=True)
         ]
         matrix = query.rho_matrix(ids)
         out, _ = _run(capsys, "rho", "-s", str(path), "--square", *ids, "--format", "tsv")
         lines = [line.split("\t") for line in out.splitlines()]
-        assert lines[0] == ["analysis_id", *ids]
+        assert lines[0] == ["store_id", "analysis_id", *ids]
         assert lines[1:] == [
-            [ids[i], *(_text(float(matrix["rho"][i][j])) for j in range(len(ids)))]
+            [store_id, ids[i], *(_text(float(matrix["rho"][i][j])) for j in range(len(ids)))]
             for i in range(len(ids))
         ]
 
@@ -215,14 +215,15 @@ def test_variants_by_identifier_and_by_region(
     name: str, built_0_4: Callable[[str], Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = built_0_4(name)
-    query, cpras, _, _ = _facts(path)
+    query, cpras, _, store_id = _facts(path)
     with query:
         table = query.variants_table()
         out, _ = _run(capsys, "variants", "-s", str(path), cpras[1], "--format", "tsv")
         found = query.variants([cpras[1]])
-        assert out.splitlines()[0] == "chromosome\tposition\tcpra\tref\talt\trsid"
+        assert out.splitlines()[0] == "store_id\tchromosome\tposition\tcpra\tref\talt\trsid"
         assert [line.split("\t") for line in out.splitlines()[1:]] == [
-            [v["chromosome"], str(v["position"]), v["cpra"], v["ref"], v["alt"], _text(v["rsid"])]
+            [store_id, v["chromosome"], str(v["position"]), v["cpra"], v["ref"], v["alt"],
+             _text(v["rsid"])]
             for v in found.values()
         ] != []
         first = next(iter(table.values()))
@@ -269,15 +270,19 @@ def test_a_plain_absence_is_a_miss_line_on_every_gwas_verb(
     built_0_4: Callable[[str], Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = str(built_0_4("dense_observed"))
-    query, cpras, ids, _ = _facts(Path(path))
+    query, cpras, ids, store_id = _facts(Path(path))
     with query:
         absent = "22:1:A:T"
         for argv in (["phewas", absent, cpras[0]], ["variants", absent, cpras[0]],
                      ["lookup", absent, cpras[0], "-a", ids[0]]):  # fmt: skip
             _, err = _run(capsys, argv[0], "-s", path, *argv[1:], "--format", "tsv")
-            assert err == f"ogquery: miss: identifier={absent} reason=absent\n", argv
+            assert err == (
+                f"ogquery: miss: identifier={absent} reason=absent store_id={store_id}\n"
+            ), argv
         _, err = _run(capsys, "phewas", "-s", path, absent, "--format", "json", status=1)
-        assert json.loads(err) == {"diagnostic": "miss", "identifier": absent, "reason": "absent"}
+        assert json.loads(err) == {
+            "diagnostic": "miss", "identifier": absent, "reason": "absent", "store_id": store_id,
+        }  # fmt: skip
 
 
 def test_an_absent_analysis_label_is_na(

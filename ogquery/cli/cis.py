@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import argparse
 
-from ogquery.cli.answers import add_observed_only, open_query, write_associations
+from ogquery.cli.across import Emit, Target, ask_each
+from ogquery.cli.answers import add_observed_only, query_of, write_associations
 from ogquery.cli.common import add_format, add_store, example
 from ogquery.cli.inputs import parse_region
 from ogquery.enums import PrimaryStorageLayout
@@ -24,7 +25,7 @@ def add_parser(
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip
-    add_store(parser)
+    add_store(parser, several=True)
     parser.add_argument("region", help="CHR:START-END, 1-based and inclusive")
     add_observed_only(parser)
     add_format(parser)
@@ -33,9 +34,13 @@ def add_parser(
 
 def run(arguments: argparse.Namespace) -> int:
     chromosome, start, end = parse_region(arguments.region)
-    with open_query("cis", arguments.store, {PrimaryStorageLayout.RAGGED}) as (release, query):
-        assert isinstance(query, RaggedStoreQuery)
-        found = query.range_by_analysis(
-            chromosome, start, end, observed_only=arguments.observed_only
-        )
-        return write_associations(arguments, release, query, found)
+
+    def ask(target: Target, emit: Emit) -> list[str]:
+        with query_of(target) as query:
+            assert isinstance(query, RaggedStoreQuery)
+            found = query.range_by_analysis(
+                chromosome, start, end, observed_only=arguments.observed_only
+            )
+            return write_associations(arguments, target, query, found, emit)
+
+    return ask_each(arguments, "cis", ask, layouts={PrimaryStorageLayout.RAGGED})
