@@ -20,6 +20,7 @@ from ogquery.ld.format import InputError, REncoding, require_ld_joinable
 from ogquery.ld.genotypes.layout import ChromosomeSamples, chromosome_samples
 from ogquery.panel_axis import AnyVariantAxis
 from ogquery.release import StoreRelease
+from ogquery.stats import clears_cutoff
 from ogquery.top_hits import (
     ANCESTRY_STORE_ENTRY_KEYS,
     CLUMPS_KB,
@@ -32,6 +33,7 @@ from ogquery.top_hits import (
 )
 
 if TYPE_CHECKING:
+    from ogquery.facade import _StoreQueryBase
     from ogquery.ld import LDStore
 
 # The lead markers of a clump, as opengwasdb's `clumps.py` stores them (opengwasdb ADR 0106): a
@@ -100,6 +102,36 @@ class ClumpedTopHits:
     source: np.ndarray
     ld_store: tuple[ClumpConfiguration | None, ...]
 
+    @property
+    def n_in_clump(self) -> np.ndarray:
+        """Each row's clump's size, its lead included: the rows of this answer, of its Analysis,
+        that name the same lead. 0 for a row in no clump."""
+        counts = np.zeros(len(self.lead_variant_index), dtype=np.int64)
+        clumped = np.flatnonzero(self.lead_variant_index >= 0)
+        if len(clumped):
+            keys = np.column_stack(
+                (self.associations.analysis_index[clumped], self.lead_variant_index[clumped])
+            )
+            _, inverse, size = np.unique(
+                keys, axis=0, return_inverse=True, return_counts=True,
+            )
+            counts[clumped] = size[inverse.ravel()]
+        return counts
+
+    def at_threshold(self, threshold: float) -> ClumpedTopHits:
+        """The answer kept to the hits at p <= `threshold`, stored Clumps' tier read at a stricter
+        one. Every hit's lead is stronger than the hit (`_check_stored_rows`), so a lead passes
+        any cutoff its members do and every row keeps its lead and its r. `n_in_clump` counts
+        what is left, so this is what clumping the hits at `threshold` from scratch gives."""
+        kept = clears_cutoff(self.associations.z, threshold)
+        result = self._take(np.flatnonzero(kept))
+        stranded = (result.lead_variant_index >= 0) & ~np.isin(
+            result.lead_variant_index, result.associations.variant_index
+        )
+        if stranded.any():  # unreachable for Clumps `_check_stored_rows` passed
+            raise MalformedClumps("a stored clump's lead is weaker than its member")
+        return result
+
     def _take(self, rows: np.ndarray) -> ClumpedTopHits:
         return ClumpedTopHits(
             self.associations.take(rows),
@@ -141,6 +173,63 @@ def concatenate(parts: Sequence[ClumpedTopHits], empty: Associations) -> Clumped
         np.concatenate([part.clump_status for part in parts]),
         np.concatenate([part.source for part in parts]),
         tuple(chain.from_iterable(part.ld_store for part in parts)),
+    )
+
+
+def stored_clumps_of(
+    query: _StoreQueryBase, analysis_ids: Sequence[str], threshold: float
+) -> tuple[ClumpedTopHits | None, list[str]]:
+    """The stored Clumps' answer at `threshold` for each of `analysis_ids`, in Analysis order,
+    asked one Analysis at a time: an Analysis with none stored (`ClumpUnavailable`) is returned
+    by ID in the second place and answers nothing, and does not hide the others'. None where
+    none of them has any. An unknown Analysis raises `UnknownAnalysisError`."""
+    index = {row["analysis_id"]: i for i, row in query.analyses_table().items()}
+    parts, missing = [], []
+    for one in sorted(set(analysis_ids), key=lambda each: index.get(each, -1)):
+        try:
+            parts.append(query.top_hits(analysis_id=one, clump=True, threshold=threshold))
+        except ClumpUnavailable:
+            missing.append(one)
+    return (concatenate(parts, parts[0].associations) if parts else None), missing
+
+
+def clump_leads(answer: ClumpedTopHits) -> tuple[ClumpedTopHits, np.ndarray]:
+    """The Clump Leads of `answer` and the hits no clump holds (absent from the LD Store,
+    imputed, ambiguous): every row but a member, so a strong hit with no LD is never hidden. The
+    second is each remaining row's `n_in_clump`, counted before the members went."""
+    sizes = answer.n_in_clump
+    kept = np.flatnonzero(answer.clump_status != "member")
+    return answer._take(kept), sizes[kept]
+
+
+def with_stored_leads(hits: Associations, stored: ClumpedTopHits | None) -> ClumpedTopHits:
+    """Every row of `hits` with the lead the `stored` Clumps give it, a hit no stored clump holds
+    (one `stored` does not hold, or all of them with no `stored`) in no clump: no lead, no r,
+    no LD Store. `stored` is the Clumps' answer at the Clumps' tier or a stricter one, so it
+    holds every hit `hits` has at or below that tier."""
+    n = hits.count
+    lead = np.full(n, NOT_CLUMPED, dtype=np.int32)
+    r = np.full(n, np.nan)
+    configurations: list[ClumpConfiguration | None] = [None] * n
+    if stored is not None and stored.associations.count:
+        def key(a: Associations) -> np.ndarray:
+            return (a.analysis_index.astype(np.int64) << 32) | a.variant_index.astype(np.int64)
+
+        held = key(stored.associations)
+        order = np.argsort(held)
+        at = np.searchsorted(held[order], key(hits)).clip(max=len(held) - 1)
+        row = order[at]
+        found = held[row] == key(hits)
+        lead[found] = stored.lead_variant_index[row[found]]
+        r[found] = stored.r[row[found]]
+        for i in np.flatnonzero(found):
+            configurations[i] = stored.ld_store[row[i]]
+    public = np.where(lead >= 0, lead, -1).astype(np.int32)
+    labels = np.full(n, CLUMP_MARKERS[NOT_CLUMPED], dtype=object)
+    if stored is not None and stored.associations.count:
+        labels[found] = stored.clump_status[row[found]]
+    return ClumpedTopHits(
+        hits, public, r, labels, np.full(n, "stored", dtype=object), tuple(configurations),
     )
 
 
@@ -410,7 +499,10 @@ class TopHitClumper:
         analysis: Mapping[str, str],
         *,
         writer_order: np.ndarray | None,
+        read_stored: bool = True,
     ) -> ClumpedTopHits:
+        """`read_stored` False where `associations` are not the stored Clumps' tier's own rows:
+        the Clumps then give their recorded configuration only, and the rows are computed."""
         require_space(self.axis.index_space, associations.variant_space, "Top-Hit variants")
         require_space(
             IndexSpace(self.release.manifest.identity, ANALYSIS),
@@ -432,7 +524,7 @@ class TopHitClumper:
             associations, held, writer_order=writer_order, identity=identity,
             ancestry=ancestry, kb=kb,
             reference_assembly=self.release.manifest.reference_assembly, where=where,
-        )
+        ) if read_stored else None
         primary = self.options.ld_store or self.options.ld_stores.get(ancestry)
         secondary = {
             chrom: store for chrom, stores in (

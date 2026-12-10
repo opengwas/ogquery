@@ -372,6 +372,19 @@ checked against `main` and the Artifact Root's catalogue. Each overrides the dec
   answer to a question that names no identifier is 0: no Top Hits at a threshold, an empty
   region, an `analyses` search that matches nothing. A malformed identifier is a refusal, so it
   exits 3 (decision 27).
+- **`top-hits --threshold` defaults to 5e-8 (decision 21; the owner, 10 Dec 2026).** That is the
+  stored Clumps' tier, so the default is the one threshold the clumped answer exists at, and
+  `top-hits --unclumped | clump -` reproduces it.
+- **A Ragged Store scans for a threshold above its highest tier (decision 21; the owner,
+  10 Dec 2026).** Dense and Hybrid refuse, naming the tiers. A Ragged Store answers any threshold
+  exactly, as the library does. It stores no Clumps, so only `--unclumped` answers there, and the
+  clumped default is refused (decision 22).
+- **The clumped default keeps the hits no stored Clump holds (decision 22).** It drops only the
+  members of a clump. A Clump Lead and a hit with no clump (absent from the LD Store, imputed, or
+  ambiguous) are rows, the latter with NA in `lead_cpra`, `r_with_lead`, `n_in_clump` and
+  `ld_store`, so a strong hit with no LD is never hidden. An Analysis with no stored Clumps is
+  refused by name when it was named; when none was named it is skipped, one stderr line naming
+  it.
 - **`--window` (decisions 24 and 25).** `clump` and `proxies` take their distance as `--window
   500kb` or `--window 8mb`, in `kb` or `mb`; a bare number is a usage error (exit 2). It replaces
   #46's `--kb` (the owner, 10 Dec 2026).
