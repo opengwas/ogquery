@@ -13,7 +13,7 @@ from contract_reader import RELEASES
 from format_0_4 import copy_as_0_4, cpras
 from test_clumped_top_hit_query import remove_stored_clumps
 from test_clumped_top_hits_040 import _assign_ancestry, _fixture_entry, _write_clumps
-from test_cpra_store import cpra_store
+from test_cpra_store import built, cpra_store  # noqa: F401 -- `built`: a fixture, used by name
 
 from ogquery import ld
 from ogquery.alid_sidecar import write_alid_sidecar
@@ -43,12 +43,6 @@ def _plant_pair(path: Path, lead_variant: int, lead_row: int) -> None:
     root["top_hits/p_5e_08/z"][lead_row] = -11.0
 
 
-@pytest.fixture(scope="module")
-def shared_cpra_store(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The CPRA LD Store, built once per module. **Read only.**"""
-    return cpra_store(tmp_path_factory.mktemp("cpra") / "cpra-ld")
-
-
 @pytest.mark.parametrize(
     ("layout", "analysis_id", "variants", "lead_slot"),
     [
@@ -60,7 +54,8 @@ def shared_cpra_store(tmp_path_factory: pytest.TempPathFactory) -> Path:
 )
 @pytest.mark.parametrize("kb", [10_000, 8_000])
 def test_cpra_ld_answers_stored_and_computed_clumps_row_for_row(
-    tmp_path: Path, shared_cpra_store: Path, layout: str, analysis_id: str, variants: list[int],
+    tmp_path: Path, built: Path,  # noqa: F811 -- the imported fixture
+    layout: str, analysis_id: str, variants: list[int],
     lead_slot: int, kb: int,
 ) -> None:
     """Stored Clumps, written at either window opengwasdb has used (opengwas/opengwasdb#566),
@@ -70,7 +65,7 @@ def test_cpra_ld_answers_stored_and_computed_clumps_row_for_row(
     hybrid = layout == "hybrid"
     lead_variant = variants[lead_slot]
     _plant_pair(path, lead_variant, 0 if hybrid else lead_slot)
-    ld_path = shared_cpra_store
+    ld_path = built  # `test_cpra_store`'s CPRA LD Store, built once per module; read only
     with ld.open(ld_path) as panel:
         record = panel.provenance
         canonical = json.dumps(
