@@ -29,23 +29,13 @@ from types import TracebackType
 from typing import Any
 from urllib.parse import urlsplit
 
-from ogquery.catalog import CATALOG_FILE, CatalogRefusal
+from ogquery.catalog import (
+    ANALYSIS_COLUMNS,
+    CATALOG_FILE,
+    GWAS,
+    CatalogRefusal,
+)  # fmt: skip
 
-#: The columns of `ogquery stores`, in order (decision 12).
-STORE_COLUMNS = (
-    "id", "kind", "label", "status", "ancestry", "layout", "n", "completion_state", "has_hm3",
-    "has_rho", "location", "reason",
-)  # fmt: skip
-#: The columns of `ogquery analyses`, in order: `ancestry` is the catalogue's `ancestry_category`.
-ANALYSIS_COLUMNS = (
-    "id", "store_id", "analysis_id", "analysis_label", "trait_ontology_id",
-    "trait_ontology_label", "ancestry", "sample_size", "n_cases", "n_controls",
-    "stored_effect_scale", "consortium", "first_author", "publication_pmid",
-)  # fmt: skip
-#: The `kind` of a GWAS Store; an LD resource's is its `ld_resources.kind`.
-GWAS = "gwas"
-#: The kinds an LD resource is (decision 12).
-LD_KINDS = ("ld_store", "genotype_store", "ld_panel")
 #: The `selection` decisions and the `ld_resources` status `resources()` hides unless `every`.
 HIDDEN_DECISIONS = frozenset({"excluded", "refused"})
 HIDDEN_LD_STATUS = "retired"

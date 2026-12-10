@@ -25,8 +25,9 @@ import traceback
 from collections.abc import Sequence
 
 from ogquery.analyses import UnknownAnalysisError
-from ogquery.cli import info, ld, top_hits
-from ogquery.cli.common import Refused, UsageError, example
+from ogquery.catalog import CatalogRefusal
+from ogquery.cli import analyses, catalog, info, ld, stores, top_hits
+from ogquery.cli.common import Refused, UsageError, example, resolve_store
 from ogquery.clumped_top_hits import ClumpUnavailable
 from ogquery.format import CpraNormalFormMismatch
 from ogquery.identity import VariantNormalisationError
@@ -36,7 +37,7 @@ from ogquery.render import ANSWERED, INTERNAL_ERROR, REFUSED, USAGE_ERROR, write
 from ogquery.top_hits import MalformedClumps, UnstoredThresholdError
 
 #: Every verb, in the order `--help` lists them.
-VERBS = (info, top_hits, ld)
+VERBS = (stores, catalog, info, analyses, top_hits, ld)
 
 #: What the library refuses a request with: each exits `REFUSED`. They share no base class.
 REFUSALS: tuple[type[Exception], ...] = (
@@ -51,7 +52,15 @@ REFUSALS: tuple[type[Exception], ...] = (
     ClumpUnavailable,
     MalformedClumps,
     CpraNormalFormMismatch,
+    CatalogRefusal,
 )
+
+#: The fix a library refusal's own message cannot name, because it is the command line's
+#: (ADR 0005, decision 27).
+FIXES: dict[type[Exception], str] = {
+    UnknownAnalysisError: "list them with `ogquery analyses -s STORE`",
+}
+
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -74,12 +83,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     format_ = getattr(arguments, "format", None)
     try:
+        resolve_store(arguments)
         status: int = arguments.run(arguments)
     except UsageError as error:
         print(f"ogquery {arguments.command}: error: {error}", file=sys.stderr)
         return USAGE_ERROR
     except REFUSALS as error:
-        write_error(sys.stderr, str(error), format=format_)
+        fix = FIXES.get(type(error))
+        write_error(sys.stderr, str(error) + (f"; {fix}" if fix else ""), format=format_)
         return REFUSED
     except BrokenPipeError:  # stdout closed early, as by `| head`: the reader has what it wanted
         _quiet_stdout()

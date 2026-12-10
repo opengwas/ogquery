@@ -7,6 +7,10 @@ A GWAS Store's record is read from its manifest and what the library opens from 
 tiers it stores, the tier whose Clumps it declares, its Indexed Variant Subsets and whether it
 holds a Rho Matrix. An LD Store's or a Genotype Store's is `ld_info`'s: every limit, read from
 `LDStore`'s own properties, and its provenance. Either is printed by `ogquery.render`.
+
+A store named by its catalogue ID adds `catalog`, the catalogue's row for it (decision 3;
+opengwas/ogquery#52): a GWAS Store's `stores` row with its `selection` decision and reason, or an
+LD resource's `ld_resources` row. A store named by its path has none: no catalogue names it.
 """
 
 from __future__ import annotations
@@ -16,7 +20,15 @@ import dataclasses
 import sys
 
 import ogquery.ld
-from ogquery.cli.common import add_format, add_store, example, open_gwas, open_ld, store_kind
+from ogquery.cli.common import (
+    add_format,
+    add_store,
+    example,
+    open_catalog,
+    open_gwas,
+    open_ld,
+    store_kind,
+)  # fmt: skip
 from ogquery.enums import PrimaryStorageLayout
 from ogquery.facade import HybridStoreQuery, StoreQuery
 from ogquery.indexed import list_indexed_subsets
@@ -52,6 +64,9 @@ def run(arguments: argparse.Namespace) -> int:
     else:
         with open_ld(location) as store:
             record = {"kind": store.kind, **ld_info(store)}
+    if arguments.store_id is not None:
+        with open_catalog(arguments, f"{arguments.store_id} is a catalogue ID") as catalog:
+            record["catalog"] = catalog.row(arguments.store_id)
     render_record(sys.stdout, record, format=arguments.format, terminal=is_terminal(sys.stdout))
     return ANSWERED
 
