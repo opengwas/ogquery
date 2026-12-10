@@ -129,7 +129,7 @@ def _named(arguments: argparse.Namespace) -> list[str] | None:
     named = list(arguments.analyses)
     if arguments.analyses_from is not None:
         found = read_identifiers(arguments.analyses_from, ANALYSIS_HEADERS, column=arguments.column)
-        if not found and not named:
+        if not found:
             raise Refused(f"{arguments.analyses_from} holds no Analysis IDs")
         named += found
     return named or None

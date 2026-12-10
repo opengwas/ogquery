@@ -665,21 +665,22 @@ class _StoreQueryBase:
     def _clump_tiers(self) -> tuple[TopHitTiers, ...]:
         return (self._top_hits,)
 
-    def _stored_clumps_tiers(self, threshold: float) -> list[TopHitTier | None]:
+    def _stored_clumps_tiers(self, threshold: float) -> tuple[list[TopHitTier | None], bool]:
         """The tier carrying the Clumps, for each component, where the rows read at `threshold`
-        are that tier's own: the Clumps address its rows one for one, so a looser tier the rows
-        are filtered from, or one with a key of its own, has none to read."""
+        come from the Clumps' tier; and whether they are that tier's own rows, which the Clumps
+        address one for one. Rows filtered from it, or from a tier with a key of its own, are
+        not: their Clumps are not read (`TopHitClumper.clump_analysis`'s `read_stored`), though
+        the Clumps' recorded configuration still is."""
         found = []
+        exact = True
         for tiers in self._clump_tiers():
             covering = tiers.covering(threshold)
-            holds = (
-                covering is not None and not covering.filtered
-                and covering.key == threshold_key(CLUMPS_THRESHOLD)
-            )
+            holds = covering is not None and covering.key == threshold_key(CLUMPS_THRESHOLD)
+            exact = exact and holds and covering is not None and not covering.filtered
             # Asked whenever the threshold is keyed as the Clumps' tier: it checks the declaration.
-            checked = tiers.clumps_tier() if selects_clumps_tier(threshold) else None
+            checked = tiers.clumps_tier() if selects_clumps_tier(threshold) or holds else None
             found.append(checked if holds else None)
-        return found
+        return found, exact
 
     def _clump_writer_order(self, rows: Associations) -> np.ndarray | None:
         return None
@@ -687,10 +688,9 @@ class _StoreQueryBase:
     def _clumped_top_hits(
         self, analysis_id: str | None, threshold: float, options: TopHitClumpOptions | None,
     ) -> ClumpedTopHits:
-        if threshold < CLUMPS_THRESHOLD:
-            # The Clumps are the 5e-8 tier's. Clumping it, stored or computed, and keeping the
-            # hits at a stricter threshold is clumping those from scratch: a hit's lead is
-            # stronger than it, so no weaker hit that goes changes a stronger one's clump.
+        if threshold < CLUMPS_THRESHOLD and options in (None, TopHitClumpOptions()):
+            # The stored Clumps are the 5e-8 tier's; a stricter threshold keeps their hits at it.
+            # With LD options named the hits at the threshold are clumped as they are.
             return self._clumped_top_hits(
                 analysis_id, CLUMPS_THRESHOLD, options
             ).at_threshold(threshold)
@@ -701,7 +701,7 @@ class _StoreQueryBase:
             analysis = self._analyses.by_id(analysis_id)
             assert analysis is not None
             analyses = [(index, analysis)]
-        tiers = self._stored_clumps_tiers(threshold)
+        tiers, exact = self._stored_clumps_tiers(threshold)
         # Unscored: `top_hits` scores the rows it returns, after `observed_only` and `limit`.
         associations = self._top_hits_associations.unscored(  # type: ignore[attr-defined]
             self, analysis_id=analysis_id, threshold=threshold,
@@ -719,6 +719,7 @@ class _StoreQueryBase:
             ]
             parts.append(clumper.clump_analysis(
                 rows, clumps, analysis, writer_order=self._clump_writer_order(rows),
+                read_stored=exact,
             ))
         return concatenate(parts, associations)
 

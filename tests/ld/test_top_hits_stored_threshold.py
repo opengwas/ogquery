@@ -29,7 +29,7 @@ from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by 
 from ogquery import ld
 from ogquery.clumped_top_hits import ClumpUnavailable, TopHitClumpOptions
 from ogquery.release import open_release
-from ogquery.top_hits import UnstoredThresholdError
+from ogquery.top_hits import CLUMPS_KB, UnstoredThresholdError
 
 pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalForms")
 
@@ -154,4 +154,8 @@ def test_the_stored_clumps_are_not_read_for_rows_filtered_from_the_clumps_tier(
             analysis_id=ANALYSIS, threshold=1e-13, clump=True,
             clump_options=TopHitClumpOptions(ld_store=panel, r2=0.5),
         )
+        hits = query.top_hits(analysis_id=ANALYSIS, threshold=1e-13)
     assert set(answer.source) == {"computed"}  # not a length mismatch against stored Clumps
+    np.testing.assert_array_equal(answer.associations.variant_index, hits.variant_index)
+    assert {item.r2 for item in answer.ld_store if item is not None} == {0.5}
+    assert {item.kb for item in answer.ld_store if item is not None} == {CLUMPS_KB}

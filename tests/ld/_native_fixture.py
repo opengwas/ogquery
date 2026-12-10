@@ -10,8 +10,6 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
-import numpy as np
-import zarr
 from contract_reader import RELEASES
 from format_0_4 import copy_as_0_4
 from test_clumped_top_hits_040 import _assign_ancestry, _fixture_entry, _write_clumps
@@ -47,6 +45,3 @@ def native_clumped(tmp_path: Path, *, second_clumped: bool = True) -> Path:
             writer.writerows(rows)
     return path
 
-
-def tier_z(path: Path) -> np.ndarray:
-    return np.asarray(zarr.open_group(path / "data.zarr", mode="r")["top_hits/p_5e_08/z"][:])

@@ -499,7 +499,10 @@ class TopHitClumper:
         analysis: Mapping[str, str],
         *,
         writer_order: np.ndarray | None,
+        read_stored: bool = True,
     ) -> ClumpedTopHits:
+        """`read_stored` False where `associations` are not the stored Clumps' tier's own rows:
+        the Clumps then give their recorded configuration only, and the rows are computed."""
         require_space(self.axis.index_space, associations.variant_space, "Top-Hit variants")
         require_space(
             IndexSpace(self.release.manifest.identity, ANALYSIS),
@@ -521,7 +524,7 @@ class TopHitClumper:
             associations, held, writer_order=writer_order, identity=identity,
             ancestry=ancestry, kb=kb,
             reference_assembly=self.release.manifest.reference_assembly, where=where,
-        )
+        ) if read_stored else None
         primary = self.options.ld_store or self.options.ld_stores.get(ancestry)
         secondary = {
             chrom: store for chrom, stores in (

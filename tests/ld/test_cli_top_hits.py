@@ -135,6 +135,26 @@ def test_the_threshold_is_exact_at_the_boundary(
     assert status == 0 and rows[0]["cpra"] == LEAD and rows[0]["n_in_clump"] == members
 
 
+def test_between_tiers_the_rows_are_the_covering_tiers_and_the_leads_the_stored_clumps(
+    run: Run, native: Path, tmp_path: Path,
+) -> None:
+    """5.4e-8 is answered from the 5e-6 tier: a hit with p 5.2e-8 is there (and not in the 5e-8
+    tier), and its row is read from that tier, while the leads come from the stored Clumps."""
+    path = Path(shutil.copytree(native, tmp_path / "between"))
+    z = np.float32(z_critical(5.2e-8))
+    assert z_critical(5.4e-8) <= float(z) < z_critical(5e-8)
+    zarr.open_group(path / "data.zarr", mode="r+")["top_hits/p_5e_06/z"][2] = z
+    status, rows, _ = run("-s", str(path), "a", "--unclumped", "--threshold", "5.4e-8")
+    assert status == 0 and [r["z"] for r in rows] == [
+        "8.0", "8.0", repr(float(z)), "8.0", "8.0", "8.0",
+    ]  # the 5.2e-8 hit kept, as the tier holds it
+    assert [r["lead_cpra"] for r in rows] == [LEAD, LEAD, "NA", "NA", "NA", "NA"]
+    status, rows, err = run("-s", str(path), "a", "--threshold", "5.4e-8")
+    assert (status, rows) == (3, []) and "--unclumped" in err
+    _, at_stored, _ = run("-s", str(path), "a", "--unclumped")
+    assert [r["z"] for r in at_stored][2] == "8.0"  # the 5e-8 tier's own row
+
+
 def test_unclumped_at_a_looser_threshold_reads_the_stored_clumps_it_holds(
     run: Run,
     native: Path,
@@ -181,6 +201,8 @@ def test_an_empty_analyses_file_is_refused_not_read_as_every_analysis(
     names.write_text("analysis_id\n", encoding="utf-8")
     status, rows, err = run("-s", str(native), "--analyses-from", str(names))
     assert (status, rows) == (3, []) and "no Analysis IDs" in err
+    status, rows, err = run("-s", str(native), "a", "--analyses-from", str(names))
+    assert (status, rows) == (3, []) and "no Analysis IDs" in err  # not "a" alone
 
 
 def test_formats_go_through_the_renderer(
