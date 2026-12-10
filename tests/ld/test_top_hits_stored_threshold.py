@@ -27,7 +27,7 @@ from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by 
 )
 
 from ogquery import ld
-from ogquery.clumped_top_hits import ClumpUnavailable
+from ogquery.clumped_top_hits import ClumpUnavailable, TopHitClumpOptions
 from ogquery.release import open_release
 from ogquery.top_hits import UnstoredThresholdError
 
@@ -123,3 +123,35 @@ def test_top_hits_over_several_analyses_is_each_analysis_in_index_order(
         clumped.lead_variant_index[: first.count], clumped_first.lead_variant_index
     )
     assert clumped.n_in_clump[: first.count].tolist() == clumped_first.n_in_clump.tolist()
+
+
+def test_at_a_threshold_between_tiers_the_clumps_come_from_the_rows_tier(
+    layout_release: ClumpedFixture,  # noqa: F811
+) -> None:
+    """5.4e-8 rounds to the 5e-8 tier's key, but its rows are the 5e-6 tier's, which holds no
+    Clumps: with an LD Store named, they are computed, not read from the 5e-8 tier's."""
+    with (
+        open_release(layout_release.path).query() as query,
+        ld.open(layout_release.ld_store) as panel,
+    ):
+        answer = query.top_hits(
+            analysis_id=ANALYSIS, threshold=5.4e-8, clump=True,
+            clump_options=TopHitClumpOptions(ld_store=panel),
+        )
+        with pytest.raises(ClumpUnavailable):
+            query.top_hits(analysis_id=ANALYSIS, threshold=5.4e-8, clump=True)
+    assert set(answer.source) == {"computed"}
+
+
+def test_the_stored_clumps_are_not_read_for_rows_filtered_from_the_clumps_tier(
+    layout_release: ClumpedFixture,  # noqa: F811
+) -> None:
+    with (
+        open_release(layout_release.path).query() as query,
+        ld.open(layout_release.ld_store) as panel,
+    ):
+        answer = query.top_hits(
+            analysis_id=ANALYSIS, threshold=1e-13, clump=True,
+            clump_options=TopHitClumpOptions(ld_store=panel),
+        )
+    assert set(answer.source) == {"computed"}  # not a length mismatch against stored Clumps

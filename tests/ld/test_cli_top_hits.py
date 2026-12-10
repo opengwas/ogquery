@@ -1,8 +1,8 @@
 """`ogquery top-hits -s STORE [ANALYSIS...]`: Clump Leads by default, from stored Clumps
 (opengwas/ogquery#50; ADR 0005, decisions 21-23 and the amendment).
 
-The clumped fixtures name their variants by ALID (0.3.0), so `resolve` is made to name each
-variant's CPRA too, as a 0.4.0 Store's does; what is read is the library's own answer.
+`native_clumped` is a 0.4.0 Store with stored Clumps and CPRA identity, whose lead identity is
+asserted as literals. The #419 fixtures (0.3.0, by ALID) serve the refusals and the layouts.
 """
 
 from __future__ import annotations
@@ -11,17 +11,18 @@ import csv
 import io
 import json
 import shutil
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
 import pytest
+import zarr
+from _native_fixture import LEAD, MEMBER, native_clumped
 from contract_reader import RELEASES
 from format_0_2 import copy_as_0_2
+from format_0_4 import copy_as_0_4
 from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by name
     ANALYSIS,
-    LEAD,
-    MEMBER,
-    NO_ANCESTRY,
     ClumpedFixture,
     Prepared,
     _clumped_release,
@@ -31,10 +32,10 @@ from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by 
 )
 
 import ogquery.cli.top_hits
-import ogquery.facade
 from ogquery.cli import INTERNAL_ERROR, main
 from ogquery.release import open_release
 from ogquery.render import TOP_HIT_COLUMNS
+from ogquery.stats import z_critical
 from ogquery.top_hits import CLUMPS_KB
 
 pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalForms")
@@ -48,19 +49,6 @@ HEADER = (
 ).split()
 
 
-@pytest.fixture(autouse=True)
-def cpra_named(monkeypatch: pytest.MonkeyPatch) -> None:
-    real = ogquery.facade._StoreQueryBase.resolve
-
-    def resolve(
-        self: ogquery.facade._StoreQueryBase, result: object, **kw: bool
-    ) -> Iterator[dict[str, object]]:
-        for row in real(self, result, **kw):  # type: ignore[arg-type]
-            yield {**row, "cpra": row["alid"]}
-
-    monkeypatch.setattr(ogquery.facade._StoreQueryBase, "resolve", resolve)
-
-
 @pytest.fixture
 def run(capsys: pytest.CaptureFixture[str]) -> Run:
     def go(*argv: str) -> tuple[int, list[dict[str, str]], str]:
@@ -72,80 +60,165 @@ def run(capsys: pytest.CaptureFixture[str]) -> Run:
     return go
 
 
+@pytest.fixture(scope="module")
+def native(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Read only: both Analyses clumped, `a` holding the pair and `b` four absent hits."""
+    return native_clumped(tmp_path_factory.mktemp("native"))
+
+
+@pytest.fixture(scope="module")
+def partial(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Read only: `a` clumped and `b`, with no Assigned Ancestry, holding no Clumps."""
+    return native_clumped(tmp_path_factory.mktemp("partial"), second_clumped=False)
+
+
 def test_the_header_is_the_association_schema_and_four_columns() -> None:
     assert list(TOP_HIT_COLUMNS) == HEADER
 
 
-def test_the_default_is_the_clump_leads_and_the_hits_no_clump_holds(
-    run: Run, layout_release: ClumpedFixture,  # noqa: F811
-) -> None:
-    status, rows, err = run("-s", str(layout_release.path), ANALYSIS)
+def test_the_default_is_the_clump_leads_and_the_hits_no_clump_holds(run: Run, native: Path) -> None:
+    status, rows, err = run("-s", str(native), "a")
     assert (status, err) == (0, "")
     assert list(rows[0]) == HEADER
-    assert [r["z"] for r in rows] == ["20.0", "-11.0", "7.0", "9.0", "10.0"]  # no MEMBER
-    lead = rows[1]
-    assert (lead["lead_cpra"], lead["r_with_lead"], lead["n_in_clump"]) == (LEAD, "1.0", "2")
-    assert lead["ld_store"].startswith(layout_release.provenance["name"])
-    assert {rows[0][c] for c in ("lead_cpra", "r_with_lead", "n_in_clump", "ld_store")} == {"NA"}
+    assert [(r["cpra"], r["z"]) for r in rows] == [
+        (LEAD, "-11.0"),
+        ("21:26027734:A:T", "8.0"),
+        ("21:26027834:A:T", "8.0"),
+        ("21:26027934:A:T", "8.0"),
+        ("21:26028034:A:T", "8.0"),
+    ]  # no MEMBER; the four hits the LD Store lacks stay
+    lead = rows[0]
+    assert (lead["store_id"], lead["lead_cpra"], lead["r_with_lead"], lead["n_in_clump"]) == (
+        "s",
+        LEAD,
+        "1.0",
+        "2",
+    )
+    assert lead["ld_store"] == "cpra-test r2=0.25 kb=10000"
+    assert {rows[1][c] for c in ("lead_cpra", "r_with_lead", "n_in_clump", "ld_store")} == {"NA"}
 
 
-def test_unclumped_is_every_hit_with_its_lead(
-    run: Run, layout_release: ClumpedFixture,  # noqa: F811
-) -> None:
-    status, rows, _ = run("-s", str(layout_release.path), ANALYSIS, "--unclumped")
-    assert status == 0 and [r["z"] for r in rows] == ["20.0", "8.0", "-11.0", "7.0", "9.0", "10.0"]
-    member = rows[1]
+def test_unclumped_is_every_hit_with_its_lead(run: Run, native: Path) -> None:
+    status, rows, _ = run("-s", str(native), "a", "--unclumped")
+    assert status == 0 and len(rows) == 6
+    member = rows[0]
     assert (member["cpra"], member["lead_cpra"], member["n_in_clump"]) == (MEMBER, LEAD, "2")
     assert float(member["r_with_lead"]) == pytest.approx(-408 / 511)
+    assert rows[1]["lead_cpra"] == LEAD and rows[2]["lead_cpra"] == "NA"
 
 
-def test_a_stricter_threshold_recounts_the_clump(
-    run: Run, layout_release: ClumpedFixture,  # noqa: F811
+def test_a_stricter_threshold_recounts_the_clump(run: Run, native: Path) -> None:
+    status, rows, _ = run("-s", str(native), "a", "--threshold", "1e-17")
+    assert status == 0 and [r["cpra"] for r in rows] == [LEAD]  # z 8 is p 1.2e-15
+    assert rows[0]["n_in_clump"] == "1"  # MEMBER no longer passes
+
+
+@pytest.mark.parametrize(("nudge", "members"), [(-1, "1"), (1, "2")])
+def test_the_threshold_is_exact_at_the_boundary(
+    run: Run,
+    native: Path,
+    tmp_path: Path,
+    nudge: int,
+    members: str,
 ) -> None:
-    status, rows, _ = run("-s", str(layout_release.path), ANALYSIS, "--threshold", "1e-17")
-    assert status == 0 and [r["z"] for r in rows] == ["20.0", "-11.0", "9.0", "10.0"]
-    assert rows[1]["n_in_clump"] == "1"  # MEMBER (p 1.2e-15) no longer passes
+    """MEMBER's float32 z one step either side of the cutoff for p <= 1e-10: p of
+    1.000001e-10 does not pass, 0.99999e-10 does."""
+    path = Path(shutil.copytree(native, tmp_path / "boundary"))
+    cutoff = z_critical(1e-10)
+    z = np.float32(cutoff)
+    toward = np.float32(np.inf if nudge > 0 else 0)
+    while (float(z) >= cutoff) != (nudge > 0):
+        z = np.nextafter(z, toward)
+    tier = zarr.open_group(path / "data.zarr", mode="r+")["top_hits/p_5e_08/z"]
+    tier[0] = z
+    status, rows, _ = run("-s", str(path), "a", "--threshold", "1e-10")
+    assert status == 0 and rows[0]["cpra"] == LEAD and rows[0]["n_in_clump"] == members
 
 
 def test_unclumped_at_a_looser_threshold_reads_the_stored_clumps_it_holds(
-    run: Run, layout_release: ClumpedFixture,  # noqa: F811
+    run: Run,
+    native: Path,
 ) -> None:
-    status, rows, _ = run(
-        "-s", str(layout_release.path), ANALYSIS, "--unclumped", "--threshold", "5e-6"
-    )
-    assert status == 0 and rows[1]["lead_cpra"] == LEAD and rows[0]["lead_cpra"] == "NA"
+    status, rows, _ = run("-s", str(native), "a", "--unclumped", "--threshold", "5e-6")
+    assert status == 0 and rows[0]["lead_cpra"] == LEAD and rows[2]["lead_cpra"] == "NA"
 
 
-def test_several_analyses_as_arguments_or_a_file(
-    run: Run, prepared: Prepared, tmp_path: Path,  # noqa: F811
-) -> None:
-    fixture = prepared("dense", unassigned_as="EUR")
-    status, listed, _ = run("-s", str(fixture.path), NO_ANCESTRY, ANALYSIS)
+def test_several_analyses_as_arguments_or_a_file(run: Run, native: Path, tmp_path: Path) -> None:
+    status, listed, _ = run("-s", str(native), "b", "a")
     names = tmp_path / "analyses.tsv"
-    names.write_text(f"analysis_id\n{NO_ANCESTRY}\n{ANALYSIS}\n", encoding="utf-8")
-    _, filed, _ = run("-s", str(fixture.path), "--analyses-from", str(names))
-    _, every, _ = run("-s", str(fixture.path))
+    names.write_text("analysis_id\nb\na\n", encoding="utf-8")
+    _, filed, _ = run("-s", str(native), "--analyses-from", str(names))
+    _, every, _ = run("-s", str(native))
     assert status == 0 and listed == filed == every
-    assert [r["analysis_id"] for r in listed] == [ANALYSIS] * 5 + [NO_ANCESTRY]
+    assert [r["analysis_id"] for r in listed].count("a") == 5
+    assert [r["analysis_id"] for r in listed].count("b") == 6  # none of them in a clump
+
+
+def test_an_analysis_without_clumps_hides_no_other_analysis(
+    run: Run,
+    partial: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status, rows, err = run("-s", str(partial))  # none named: `b` is skipped, with a line
+    assert (
+        status == 0 and {r["analysis_id"] for r in rows} == {"a"} and rows[0]["lead_cpra"] == LEAD
+    )
+    assert err == "ogquery: skipped 1 Analyses with no stored Clumps: b\n"
+    status, rows, err = run("-s", str(partial), "a", "b")  # named: refused by name
+    assert (status, rows) == (3, []) and "b" in err and "--unclumped" in err and "clump" in err
+    status, rows, _ = run("-s", str(partial), "--unclumped")  # NA only on `b`'s rows
+    assert status == 0
+    assert {r["lead_cpra"] for r in rows if r["analysis_id"] == "b"} == {"NA"}
+    assert [r["lead_cpra"] for r in rows if r["analysis_id"] == "a"][:2] == [LEAD, LEAD]
+
+
+def test_an_empty_analyses_file_is_refused_not_read_as_every_analysis(
+    run: Run,
+    native: Path,
+    tmp_path: Path,
+) -> None:
+    names = tmp_path / "none.tsv"
+    names.write_text("analysis_id\n", encoding="utf-8")
+    status, rows, err = run("-s", str(native), "--analyses-from", str(names))
+    assert (status, rows) == (3, []) and "no Analysis IDs" in err
 
 
 def test_formats_go_through_the_renderer(
-    run: Run, layout_release: ClumpedFixture, capsys: pytest.CaptureFixture[str],  # noqa: F811
+    native: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert main(["top-hits", "-s", str(layout_release.path), ANALYSIS, "--format", "json"]) == 0
+    assert main(["top-hits", "-s", str(native), "a", "--format", "json"]) == 0
     first = json.loads(capsys.readouterr().out.splitlines()[0])
-    assert list(first) == HEADER and first["lead_cpra"] is None
+    assert list(first) == HEADER and first["lead_cpra"] == LEAD
+
+
+def test_a_native_store_asked_the_old_way_is_a_usage_error() -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(["top-hits", "-s", "x", "--clump"])
+    assert stopped.value.code == 2
 
 
 def test_a_looser_threshold_is_refused_naming_unclumped_and_clump(
-    run: Run, layout_release: ClumpedFixture,  # noqa: F811
+    run: Run,
+    layout_release: ClumpedFixture,  # noqa: F811
 ) -> None:
     status, rows, err = run("-s", str(layout_release.path), ANALYSIS, "--threshold", "5e-6")
     assert (status, rows) == (3, []) and "--unclumped" in err and "clump" in err
 
 
+def test_above_the_highest_tier_the_clumped_default_names_the_tiers(
+    run: Run,
+    layout_release: ClumpedFixture,  # noqa: F811
+) -> None:
+    status, rows, err = run("-s", str(layout_release.path), ANALYSIS, "--threshold", "1e-3")
+    assert (status, rows) == (3, [])
+    if layout_release.layout != "ragged":  # a Ragged Store has no tiers to name: it scans
+        assert "5e-08, 5e-06, 0.0005" in err
+
+
 def test_a_store_with_no_clumps_is_refused_but_answers_unclumped(
-    run: Run, tmp_path: Path,
+    run: Run,
+    tmp_path: Path,
 ) -> None:
     fixture = _clumped_release(tmp_path, "dense", CLUMPS_KB)
     remove_stored_clumps(fixture.path, hybrid=False)
@@ -156,22 +229,40 @@ def test_a_store_with_no_clumps_is_refused_but_answers_unclumped(
     assert {r["lead_cpra"] for r in rows} == {"NA"}
 
 
-def test_above_the_highest_tier_dense_and_hybrid_refuse_and_ragged_scans(
-    run: Run, layout_release: ClumpedFixture,  # noqa: F811
+def test_above_the_highest_tier_dense_and_hybrid_refuse_naming_the_tiers(
+    run: Run,
+    layout_release: ClumpedFixture,  # noqa: F811
 ) -> None:
+    if layout_release.layout == "ragged":
+        return
     argv = ("-s", str(layout_release.path), ANALYSIS, "--unclumped", "--threshold", "1e-3")
     status, rows, err = run(*argv)
-    if layout_release.layout != "ragged":
-        assert (status, rows) == (3, []) and "5e-08, 5e-06, 0.0005" in err
-        return
-    with open_release(layout_release.path).query() as query:
-        scan = query.top_hits(analysis_id=ANALYSIS, threshold=1e-3)
-        want = [row["alid"] for row in query.resolve(scan)]
-    assert status == 0 and [r["cpra"] for r in rows] == want
+    assert (status, rows) == (3, []) and "5e-08, 5e-06, 0.0005" in err
+
+
+def test_a_ragged_store_above_its_highest_tier_scans_as_the_library_does(
+    run: Run,
+    tmp_path: Path,
+) -> None:
+    path = copy_as_0_4(RELEASES / "ragged_observed", tmp_path)
+    analysis = _first_analysis(path)
+    status, rows, err = run("-s", str(path), analysis, "--unclumped", "--threshold", "1e-1")
+    with open_release(path).query() as query:
+        want = [
+            r["cpra"] for r in query.resolve(query.top_hits(analysis_id=analysis, threshold=1e-1))
+        ]
+    assert (status, err) == (0, "") and [r["cpra"] for r in rows] == want != []
+    assert {r["lead_cpra"] for r in rows} == {"NA"}  # a Ragged Store holds no Clumps
+
+
+def _first_analysis(path: Path) -> str:
+    with open_release(path).query() as query:
+        return str(query.analyses_table()[0]["analysis_id"])
 
 
 def test_a_store_of_the_wrong_kind_a_missing_store_and_a_bad_format_exit_3(
-    run: Run, tmp_path: Path,
+    run: Run,
+    tmp_path: Path,
 ) -> None:
     path = RELEASES / "dense_observed"
     for argv, text in (
@@ -193,7 +284,8 @@ def test_a_store_of_the_wrong_kind_a_missing_store_and_a_bad_format_exit_3(
 
 
 def test_a_bug_after_opening_is_not_a_refusal(
-    run: Run, monkeypatch: pytest.MonkeyPatch,
+    run: Run,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail(*_: object, **__: object) -> None:
         raise OSError("disk fault")
