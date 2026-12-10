@@ -224,6 +224,12 @@ def resolve_store(arguments: argparse.Namespace) -> None:
         arguments.store_id = ld_id
         return
     if not is_catalog_id(named):
+        root = root_of(arguments)
+        if root is not None and not is_http(named) and not Path(named).exists():
+            from ogquery.catalog.reader import label_location  # an LD Store's label (#55)
+
+            if (location := label_location(root, named)) is not None:
+                arguments.store, arguments.store_id = location, named
         return
     with open_catalog(arguments, f"{named} is a catalogue ID") as catalog:
         arguments.store = catalog.location(named)
