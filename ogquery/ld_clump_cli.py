@@ -28,10 +28,12 @@ answers it: `leads`, `clumped`, `absent` (with a reason per hit) and `unclumped`
 from __future__ import annotations
 
 import csv
+import dataclasses
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal, overload
 
 import numpy as np
 
@@ -64,30 +66,42 @@ _SHOWN = 20
 
 @dataclass(frozen=True)
 class Hit:
-    """One input row: its physical line, its key as written, the key normalised (chromosome and
-    allele case), what changed, its p as written and as a number, its score, and whether its
-    chromosome label is one no chromosome has (`UnsupportedChromosome`)."""
+    """One input row's key: its physical line, its key as written, the key normalised (chromosome
+    and allele case), what changed, and whether its chromosome label is one no chromosome has
+    (`UnsupportedChromosome`). `ld proxies` and `ld matrix` read nothing else."""
 
     line: int
     input_key: str
     key: str
     changes: tuple[str, ...]
-    p_text: str
-    p: float
-    score: float
-    unsupported: bool = False
+    unsupported: bool
 
 
 @dataclass(frozen=True)
-class Hits:
+class RankedHit(Hit):
+    """A `Hit` of `ld clump`: also its p as written and as a number, and its score."""
+
+    p_text: str
+    p: float
+    score: float
+
+
+@dataclass(frozen=True)
+class Hits[H: Hit]:
     path: str
-    hits: tuple[Hit, ...]
+    hits: tuple[H, ...]
 
 
-def read_hits(path: str | Path) -> Hits:
+@overload
+def read_hits(path: str | Path, *, ranked: Literal[True] = True) -> Hits[RankedHit]: ...
+@overload
+def read_hits(path: str | Path, *, ranked: Literal[False]) -> Hits[Hit]: ...
+def read_hits(path: str | Path, *, ranked: bool = True) -> Hits[RankedHit] | Hits[Hit]:
     """The hits of the TSV at `path`, each key normalised and each value checked; an `InputError`
     naming the physical line (the reader's own count, so a blank line or a quoted field spanning
-    lines is counted) and column of the first value that is not one, or a column named twice."""
+    lines is counted) and column of the first value that is not one, or a column named twice.
+    Unless `ranked`, only the key column is read (`ld proxies` and `ld matrix`): `p` and `z`, if
+    present, are ignored, and a hit is a `Hit`, not a `RankedHit`."""
     where = str(path)
     try:
         handle = Path(path).open(newline="", encoding="utf-8")
@@ -104,23 +118,35 @@ def read_hits(path: str | Path) -> Hits:
             raise InputError(
                 f"{where} needs one key column, named alid or cpra; it has {list(columns)}"
             )
-        if "p" not in columns:
+        if ranked and "p" not in columns:
             raise InputError(f"{where} has no p column; it has {list(columns)}")
         key_column, has_z = keyed[0], "z" in columns
-        hits = []
+        hits: list[Hit] = []
         # A record's line is the one it starts on: the line after the previous record ended.
         start = reader.line_num + 1
         for row in reader:
             if row:  # not a blank line
                 # A short row lacks its last columns, which are then refused as missing values.
                 fields = dict(zip(columns, row, strict=False))
-                hits.append(_hit(fields, start, where, key_column, has_z))
+                hits.append(_hit(fields, start, where, key_column, has_z, ranked))
             start = reader.line_num + 1
     return Hits(where, tuple(hits))
 
 
-def _hit(row: dict[str, str], line: int, where: str, key_column: str, has_z: bool) -> Hit:
+def _hit(
+    row: dict[str, str], line: int, where: str, key_column: str, has_z: bool, ranked: bool
+) -> Hit:
     at = f"{where} line {line}"
+    ranking = _ranking(row, at, has_z) if ranked else None
+    input_key = row.get(key_column) or ""
+    key, changes, unsupported = _normalised(input_key, f"{at}, column {key_column}")
+    if ranking is None:
+        return Hit(line, input_key, key, changes, unsupported)
+    return RankedHit(line, input_key, key, changes, unsupported, *ranking)
+
+
+def _ranking(row: dict[str, str], at: str, has_z: bool) -> tuple[str, float, float]:
+    """A hit's p as written, as a number, and its score: `|z|` with a z column, else `-log10(p)`."""
     p = _number(row, "p", at)
     if not 0 <= p <= 1:
         raise InputError(f"{at}, column p: {p!r} is not a p-value in [0, 1]")
@@ -130,9 +156,7 @@ def _hit(row: dict[str, str], line: int, where: str, key_column: str, has_z: boo
         raise InputError(f"{at}: p is 0, and with no z column nothing can rank it")
     else:
         score = -math.log10(p)
-    input_key = row.get(key_column) or ""
-    key, changes, unsupported = _normalised(input_key, f"{at}, column {key_column}")
-    return Hit(line, input_key, key, changes, row["p"], p, score, unsupported)
+    return row["p"], p, score
 
 
 def _number(row: dict[str, str], column: str, at: str) -> float:
@@ -203,11 +227,13 @@ def _unheld(chrom: str) -> str:
 
 @dataclass(frozen=True)
 class Written:
-    """What `clump_hits` wrote: each file and how many hits it holds."""
+    """What a command wrote: its name, each file and how many rows (hits, variants or proxies) it
+    holds. The one summary line of `ld clump`, `ld proxies` and `ld matrix`."""
 
     counts: dict[str, int]
     prefix: str
     n_normalised: int
+    command: str = "clump"
 
     def summary(self) -> str:
         names = {"unclumped": "not clumped"}
@@ -215,12 +241,12 @@ class Written:
             f"{n} {names.get(name, name)} in {self.prefix}.{name}.tsv"
             for name, n in self.counts.items()
         )
-        return f"ogquery ld clump: {files}; {self.n_normalised} keys normalised"
+        return f"ogquery ld {self.command}: {files}; {self.n_normalised} keys normalised"
 
 
 def clump_hits(
     store: LDStore,
-    hits: Hits,
+    hits: Hits[RankedHit],
     prefix: str,
     *,
     r2: float,
@@ -230,20 +256,15 @@ def clump_hits(
 ) -> Written:
     """Clump `hits` against `store` with `LDStore.clump` and write its answer to
     `<prefix>.leads.tsv`, `.clumped.tsv`, `.absent.tsv` and `.unclumped.tsv` (module docstring).
-    Nothing is written when a key or the request is refused."""
-    held = set(store.chromosomes)
-    asked: list[Hit] = []
-    unheld: list[tuple[Hit, str]] = []
-    for hit in hits.hits:
-        chrom = hit.key.split(":", 1)[0]
-        if hit.unsupported:
-            unheld.append((hit, _unsupported(chrom)))
-        elif chrom not in held:
-            unheld.append((hit, _unheld(chrom)))
-        else:
-            asked.append(hit)
-    spelt = _store_spellings(store, asked, hits.path)
-    _refuse_repeats(spelt, hits.path)
+    Nothing is written when a key or the request is refused, or when a hit is not a `RankedHit`
+    (a `TypeError`, before the store is asked anything)."""
+    unranked = [hit.line for hit in hits.hits if not isinstance(hit, RankedHit)]
+    if unranked:
+        raise TypeError(
+            f"{hits.path}: lines {unranked} were read without p or score (`ranked=False`); "
+            "`clump_hits` needs hits read with `read_hits(path)`, each a RankedHit"
+        )
+    spelt, unheld = resolve_hits(store, hits)
     keys = [hit.key for hit in spelt]
     with_p = p1 is not None or p2 is not None
     got = store.clump(
@@ -255,63 +276,101 @@ def clump_hits(
         p1=p1,
         p2=p2,
     )
-    signed = _signed_for(store)
+    signed = signed_for(store)
     key_column = key_columns(store.cpra_normal_form).key
     by_key = {hit.key: hit for hit in spelt}
     sizes = dict(zip(*np.unique(got.lead, return_counts=True), strict=True))
 
     leads = [
         [lead, by_key[lead].input_key, by_key[lead].p_text, repr(_score(got, lead)),
-         int(sizes[lead]), signed(lead), _changes(by_key[lead])]
+         int(sizes[lead]), signed(lead), changes_of(by_key[lead])]
         for lead in got.leads().tolist()
     ]  # fmt: skip
     clumped = [
         [key, by_key[key].input_key, by_key[key].p_text, repr(score), lead, repr(r),
-         signed(key), signed(lead), int(key == lead), _changes(by_key[key])]
+         signed(key), signed(lead), int(key == lead), changes_of(by_key[key])]
         for key, score, lead, r in zip(
             got.alid.tolist(), got.score.tolist(), got.lead.tolist(), got.r.tolist(), strict=True
         )
     ]  # fmt: skip
-    absent_keys = set(got.absent)
-    absent = [
-        [hit.input_key, hit.key, hit.p_text, NOT_IN_STORE, _changes(hit)]
-        for hit in spelt
-        if hit.key in absent_keys
-    ] + [
-        [hit.input_key, hit.key, hit.p_text, reason, _changes(hit)]
-        for hit, reason in unheld
-    ]
+    absent = absent_hits(spelt, unheld, got.absent)
     left_out = {**{key: ABOVE_P2 for key in got.above_p2}, **{key: UNLED for key in got.unled}}
-    unclumped = [
-        [hit.input_key, hit.key, hit.p_text, repr(hit.score), left_out[hit.key], _changes(hit)]
+    unclumped: list[list[object]] = [
+        [hit.input_key, hit.key, hit.p_text, repr(hit.score), left_out[hit.key], changes_of(hit)]
         for hit in spelt
         if hit.key in left_out
     ]
-    tables = {
-        "leads": (
-            [key_column, "input_key", "p", "score", "n_in_clump", "signed_for", "normalised"],
-            leads,
-        ),
-        "clumped": (
-            [key_column, "input_key", "p", "score", "lead", "r_with_lead", "signed_for",
-             "lead_signed_for", "is_lead", "normalised"],
-            clumped,
-        ),  # fmt: skip
-        "absent": (["input_key", key_column, "p", "reason", "normalised"], absent),
-        "unclumped": (["input_key", key_column, "p", "score", "reason", "normalised"], unclumped),
+    leads_header = [key_column, "input_key", "p", "score", "n_in_clump", "signed_for", "normalised"]
+    clumped_header = [
+        key_column, "input_key", "p", "score", "lead", "r_with_lead", "signed_for",
+        "lead_signed_for", "is_lead", "normalised",
+    ]  # fmt: skip
+    unclumped_header = ["input_key", key_column, "p", "score", "reason", "normalised"]
+    write_table(f"{prefix}.leads.tsv", leads_header, leads)
+    write_table(f"{prefix}.clumped.tsv", clumped_header, clumped)
+    n_absent = write_absent(prefix, key_column, absent, ranked=True)
+    write_table(f"{prefix}.unclumped.tsv", unclumped_header, unclumped)
+    counts = {
+        "leads": len(leads),
+        "clumped": len(clumped),
+        "absent": n_absent,
+        "unclumped": len(unclumped),
     }
-    for name, (header, rows) in tables.items():
-        _write(f"{prefix}.{name}.tsv", header, rows)
-    n_normalised = sum(1 for hit in [*spelt, *(hit for hit, _ in unheld)] if hit.changes)
-    return Written({name: len(rows) for name, (_, rows) in tables.items()}, prefix, n_normalised)
+    return Written(counts, prefix, n_normalised(spelt, unheld))
 
 
-def _store_spellings(store: LDStore, hits: list[Hit], where: str) -> list[Hit]:
+def resolve_hits[H: Hit](store: LDStore, hits: Hits[H]) -> tuple[list[H], list[tuple[H, str]]]:
+    """The hits the store is asked about, each keyed as it spells it (`_store_spellings`) and no
+    variant named twice, and the hits on a chromosome it does not hold, each with its reason: the
+    one step of input handling `ld clump`, `ld proxies` and `ld matrix` share."""
+    held = set(store.chromosomes)
+    asked: list[H] = []
+    unheld: list[tuple[H, str]] = []
+    for hit in hits.hits:
+        chrom = hit.key.split(":", 1)[0]
+        if hit.unsupported:
+            unheld.append((hit, _unsupported(chrom)))
+        elif chrom not in held:
+            unheld.append((hit, _unheld(chrom)))
+        else:
+            asked.append(hit)
+    spelt = _store_spellings(store, asked, hits.path)
+    _refuse_repeats(spelt, hits.path)
+    return spelt, unheld
+
+
+def absent_hits[H: Hit](
+    spelt: Sequence[H], unheld: Sequence[tuple[H, str]], absent: Sequence[str]
+) -> list[tuple[H, str]]:
+    """Each hit the library answers absent (`variant_not_in_store`), then each on an unheld
+    chromosome, with its reason: the absent hits of all three commands."""
+    gone = set(absent)
+    return [(hit, NOT_IN_STORE) for hit in spelt if hit.key in gone] + list(unheld)
+
+
+def write_absent(
+    prefix: str, key_column: str, absent: Sequence[tuple[Hit, str]], *, ranked: bool
+) -> int:
+    """`<prefix>.absent.tsv` of all three commands, and how many rows: `input_key`, the key as
+    asked, `p` (as written, `ld clump`'s only: `ranked`), `reason` and `normalised`."""
+    rows: list[list[object]] = []
+    for hit, reason in absent:
+        row: list[object] = [hit.input_key, hit.key]
+        if ranked:
+            assert isinstance(hit, RankedHit), "a ranked absent file takes ranked hits"
+            row.append(hit.p_text)
+        rows.append([*row, reason, changes_of(hit)])
+    header = ["input_key", key_column, *(["p"] if ranked else []), "reason", "normalised"]
+    write_table(f"{prefix}.absent.tsv", header, rows)
+    return len(rows)
+
+
+def _store_spellings[H: Hit](store: LDStore, hits: list[H], where: str) -> list[H]:
     """`hits` each keyed as the store spells it: as given, or, where the store refuses that key
     because it spells the variant the other way round, as the refusal names it. Any other refusal
     of a key is collected, and the run stopped naming every refused line; the first `_SHOWN`
     refusals are quoted."""
-    spelt: list[Hit] = []
+    spelt: list[H] = []
     refused: list[tuple[int, str]] = []
     for start in range(0, len(hits), _BATCH):
         batch = hits[start : start + _BATCH]
@@ -335,7 +394,7 @@ def _store_spellings(store: LDStore, hits: list[Hit], where: str) -> list[Hit]:
     return spelt
 
 
-def _store_spelling(store: LDStore, hit: Hit) -> Hit:
+def _store_spelling[H: Hit](store: LDStore, hit: H) -> H:
     """`hit` keyed as the store spells it (`_store_spellings`). The other spelling is used only
     where the refusal names it; a refusal that does not propagates."""
     try:
@@ -345,10 +404,7 @@ def _store_spelling(store: LDStore, hit: Hit) -> Hit:
         theirs = ParsedCpra(chrom, int(position), first, second).swapped()
         if theirs not in str(refusal):
             raise
-        return Hit(
-            hit.line, hit.input_key, theirs, (*hit.changes, IN_STORE_ORDER),
-            hit.p_text, hit.p, hit.score,
-        )  # fmt: skip
+        return dataclasses.replace(hit, key=theirs, changes=(*hit.changes, IN_STORE_ORDER))
     return hit
 
 
@@ -367,7 +423,7 @@ def _refuse_repeats(hits: Sequence[Hit], where: str) -> None:
         first[name] = hit.line
 
 
-def _signed_for(store: LDStore) -> Callable[[str], str]:
+def signed_for(store: LDStore) -> Callable[[str], str]:
     """The allele of a stored key its r is signed for: A1 in a sorted store, ALT in a CPRA one.
     The store's form says which allele (`CpraNormalForm.signed_for`), and its `key_columns` the
     order of the key's two alleles; a form signing for neither is refused (ValueError)."""
@@ -381,12 +437,17 @@ def _score(got: Clumps, key: str) -> float:
     return float(got.score[got.alid == key][0])
 
 
-def _changes(hit: Hit) -> str:
+def n_normalised(spelt: Sequence[Hit], unheld: Sequence[tuple[Hit, str]]) -> int:
+    """How many hits had their key changed."""
+    return sum(1 for hit in [*spelt, *(hit for hit, _ in unheld)] if hit.changes)
+
+
+def changes_of(hit: Hit) -> str:
     """What changed in `hit`'s key, comma-separated."""
     return ",".join(hit.changes)
 
 
-def _write(path: str, header: list[str], rows: list[list[object]]) -> None:
+def write_table(path: str, header: list[str], rows: list[list[object]]) -> None:
     with open(path, "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
         writer.writerow(header)

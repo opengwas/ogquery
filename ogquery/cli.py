@@ -8,6 +8,10 @@ derives a limit. `ld_info` builds the answer; the plain text and `--json` output
 with `LDStore.clump` (opengwas/ogquery#43); reading the hits and writing the answer are
 `ogquery.ld_clump_cli`'s. A key or a value it refuses exits 2 as a Refusal does.
 
+`ogquery ld proxies STORE IN.tsv OUT_PREFIX --r2 R2 --kb KB` and `ogquery ld matrix STORE IN.tsv
+OUT_PREFIX` answer with `LDStore.proxies` and `LDStore.matrix` (opengwas/ogquery#45), through
+`ogquery.ld_query_cli` and `ld clump`'s input handling.
+
 It uses `argparse`, so a Clean Install still needs only numpy, zarr and numcodecs. A store that
 cannot be opened, a Refusal or an `InputError` exits 2, as opengwasdb's command line does, with the
 library's message on stderr; so does a missing `http` or `genotype` extra, whose message names it,
@@ -28,6 +32,7 @@ from ogquery import top_hits_cli
 from ogquery.ld.format import InputError, Refusal
 from ogquery.ld.store.reader import PartnerRowsMissing
 from ogquery.ld_clump_cli import clump_hits, read_hits
+from ogquery.ld_query_cli import matrix_hits, proxy_hits
 from ogquery.opening import GenotypeExtraMissing, HttpExtraMissing
 
 #: The exit status of a request the library refuses, as opengwasdb's command line and argparse's
@@ -132,6 +137,22 @@ def _ld_clump(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _ld_proxies(arguments: argparse.Namespace) -> int:
+    hits = read_hits(arguments.hits, ranked=False)
+    with _opened(arguments.store) as store:
+        written = proxy_hits(store, hits, arguments.out_prefix, r2=arguments.r2, kb=arguments.kb)
+    print(written.summary(), file=sys.stderr)
+    return 0
+
+
+def _ld_matrix(arguments: argparse.Namespace) -> int:
+    hits = read_hits(arguments.hits, ranked=False)
+    with _opened(arguments.store) as store:
+        written = matrix_hits(store, hits, arguments.out_prefix)
+    print(written.summary(), file=sys.stderr)
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ogquery", description="Query OpenGWAS Stores.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -162,6 +183,24 @@ def _parser() -> argparse.ArgumentParser:
     clump.add_argument("--p1", type=float, help="only a hit with p below this may lead (with --p2)")
     clump.add_argument("--p2", type=float, help="only a hit with p below this may join (with --p1)")
     clump.set_defaults(run=_ld_clump)
+    store_help = "the LD Store's path or http(s) URL, or a Genotype Store's path"
+    key_help = "a TSV with a header and an alid or a cpra column; p and z are not read"
+    proxies = ld_commands.add_parser(
+        "proxies", help="every proxy of a list of variants, and the variants the store lacks"
+    )
+    proxies.add_argument("store", help=store_help)
+    proxies.add_argument("hits", help=key_help)
+    proxies.add_argument("out_prefix", help="writes OUT_PREFIX.{proxies,keys,absent}.tsv")
+    proxies.add_argument("--r2", type=float, required=True, help="proxies at r² of at least this")
+    proxies.add_argument("--kb", type=float, required=True, help="within this many kb")
+    proxies.set_defaults(run=_ld_proxies)
+    matrix = ld_commands.add_parser(
+        "matrix", help="the signed-r matrix of a list of variants, NaN where unstored"
+    )
+    matrix.add_argument("store", help=store_help)
+    matrix.add_argument("hits", help=key_help)
+    matrix.add_argument("out_prefix", help="writes OUT_PREFIX.{matrix,keys,absent}.tsv")
+    matrix.set_defaults(run=_ld_matrix)
     top_hits_cli.add_parser(commands).set_defaults(run=top_hits_cli.run)
     return parser
 

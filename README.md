@@ -145,6 +145,24 @@ both lines; keys the store refuses otherwise, naming every affected line; and a 
 store's limits refuse, with the refusal. Each output's key column is named as the store names
 its keys, `alid` or `cpra`.
 
+Proxies and an LD matrix take the same input, with only the key column read (`p` and `z`, if
+present, are ignored), and the same key handling, absent hits and `normalised` column:
+
+```bash
+ogquery ld proxies STORE hits.tsv out/bmi --r2 0.8 --kb 10000
+ogquery ld matrix STORE hits.tsv out/bmi
+```
+
+| file | contents |
+|---|---|
+| `out/bmi.proxies.tsv` | each query, its `input_key`, each proxy (`proxy_alid` or `proxy_cpra`), the signed r, r², the distance in bp and the allele each of the two r's is signed for (`signed_for`, `proxy_signed_for`) |
+| `out/bmi.matrix.tsv` | the signed r of the held variants, in input order, their keys as header row and first column; `nan` where the store does not hold the pair, never filled |
+| `out/bmi.keys.tsv` | each held key, as asked (`input_key`), and the allele its r is signed for (`signed_for`) and what changed in it (`normalised`): every r in either file is signed for its key's allele, and a held key with no proxy still shows its record |
+| `out/bmi.absent.tsv` | each variant not held, as for `ld clump` but without `p`: `input_key`, the key, `reason`, `normalised` |
+
+`--r2` and `--kb` have no default, and a request the store's limits refuse exits 2 with the
+refusal. Each run prints one line to stderr naming each file and its count.
+
 Top Hits come as a TSV on stdout, in genomic order:
 
 ```bash
