@@ -1,9 +1,31 @@
-"""`LDStore.clump` takes plink2's `--clump-p1` and `--clump-p2` (opengwas/ogquery#41)."""
+r"""`LDStore.clump` takes plink2's `--clump-p1` and `--clump-p2` (opengwas/ogquery#41).
+
+`PLINK2_LEADS_AND_MEMBERS` is plink2 v2.0.0-b.1.4 64-bit (7 Nov 2026)'s answer, run once on the
+host, not at test time, in a scratch directory that holds three files made from the Test Panel
+(`tests/ld/data/test-panel`):
+
+- `rowid.pvar`: `panel.pvar` with the ID column set to `r<row>`, row the 0-based record number;
+- `extract.txt`: `r<row>` of every row with a z in `gwas/z.tsv` (the 1,056 passing rows);
+- `gwas.sumstats`: header `ID<TAB>P`, then `r<row><TAB>repr(math.erfc(abs(z) / math.sqrt(2)))`.
+
+The command, as the run log records it, run in that directory::
+
+    PANEL=/data/opengwasdb/work/orchestrate/ogquery-37/wt/41/tests/ld/data/test-panel
+    plink2 --pgen $PANEL/panel.pgen --pvar rowid.pvar --psam $PANEL/panel.psam \
+      --extract extract.txt --clump gwas.sumstats --clump-p1 1e-3 --clump-p2 1e-2 \
+      --clump-r2 0.01 --clump-kb 3000 --clump-unphased --clump-id-field ID \
+      --clump-p-field P --out clump_d
+
+(`$PANEL` is the repository's `tests/ld/data/test-panel`, in the worktree it was run from; the
+log records `--pgen` and `--psam` as those absolute paths). At p1 = p2 = 5e-8 the same inputs
+reproduce the committed
+golden `clump_r2_0.01.clumps`. Each key is a lead row (plink2's order, most significant first);
+each value is that lead's SP2 column of `clump_d.clumps`, the members with p < p2. At
+p1 = p2 = 1e-3 plink2 finds the same leads: p2 changes members only.
+"""
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 import tempfile
 from pathlib import Path
@@ -11,26 +33,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 import support
+from fingerprint import answer_fingerprint
 from support import alids, panel_data, passing_rows
 
 import ogquery.ld
 from ogquery.ld.format import RefusalReason
 from ogquery.stats import p_values_from_z
 
-# plink2 v2.0.0-b.1.4 64-bit (7 Nov 2026), run once on the host, not at test time. Inputs, from the
-# Test Panel (tests/ld/data/test-panel) in a scratch directory:
-#   rowid.pvar   panel.pvar with the ID column set to r<row>, row = the 0-based record number
-#   extract.txt  r<row> of every row with a z in gwas/z.tsv (the 1,056 passing rows)
-#   gwas.sumstats  header "ID<TAB>P", then r<row><TAB>repr(math.erfc(abs(z) / math.sqrt(2)))
-# The command, run in that directory:
-#   plink2 --pgen tests/ld/data/test-panel/panel.pgen --pvar rowid.pvar
-#     --psam tests/ld/data/test-panel/panel.psam --extract extract.txt --clump gwas.sumstats
-#     --clump-p1 1e-3 --clump-p2 1e-2 --clump-r2 0.01 --clump-kb 3000 --clump-unphased
-#     --clump-id-field ID --clump-p-field P --out clump_d
-# At p1 = p2 = 5e-8 the same inputs reproduce the committed golden `clump_r2_0.01.clumps`.
-# Each key is a lead row (plink2's order, most significant first); each value is that lead's SP2
-# column of clump_d.clumps, the members with p < p2. At p1 = p2 = 1e-3 plink2 finds the same
-# leads: p2 changes members only.
 PLINK2_LEADS_AND_MEMBERS = {
     612: [
         592,
@@ -223,22 +232,20 @@ def test_an_absent_hit_stays_absent_whatever_its_p() -> None:
     assert "1:1:A:T" not in got.above_p2
 
 
-#: The integration tip's (`orch/37-client-ready` at 9ad9b70) answer for `_tip_answer`, every field
-#: it had then, as the SHA-256 of `_digest`. Produced by running that tree's `clump` (the clean
-#: checkout `wt/baseline`, `PYTHONPATH` at it) on the same inputs and r2.
-TIP_DIGEST = {
-    0.01: "f4f9be60fbdff97e0a530db12e2915468b89494857fa601d2ed1a7f62a289a88",
-    0.1: "26b7a72462794d7576d4f04eac0f4ce0e64a739e67bf4043728ca11535cc27fc",
+#: `answer_fingerprint` of the integration tip's (`orch/37-client-ready` at 9ad9b70) answer, every
+#: field it had then. Produced by `store.clump([*names, "1:1:A:T"], [*score, 1.0], r2=r2, kb=3000)`
+#: on `_inputs()`'s store and rows, run in the clean checkout of that commit (`wt/baseline`, with
+#: `ogquery.__file__` under it), and `answer_fingerprint` of `{k: getattr(got, k)}` for `alid`,
+#: `chrom`, `position`, `score`, `lead`, `r`, `absent`, `r2`, `window_bp`, as `_fingerprint` does.
+TIP_FINGERPRINT = {
+    0.01: "702b54a5ed0d61c9561677c0efd041e7e14c824589b52d21259c91de54d6d16e",
+    0.1: "ea300ae6790284b4e90e385852270f1d06e67044f9611081553273a933a790ae",
 }
 
 
-def _digest(got: ogquery.ld.Clumps) -> str:
+def _fingerprint(got: ogquery.ld.Clumps) -> str:
     fields = ("alid", "chrom", "position", "score", "lead", "r", "absent", "r2", "window_bp")
-    values = {
-        k: getattr(got, k).tolist() if hasattr(getattr(got, k), "tolist") else getattr(got, k)
-        for k in fields
-    }
-    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+    return answer_fingerprint({k: getattr(got, k) for k in fields})
 
 
 @pytest.mark.parametrize("r2", [0.01, 0.1])
@@ -246,7 +253,7 @@ def test_without_p_the_answer_is_the_integration_tip_s(r2: float) -> None:
     store, names, score, _, _ = _inputs()
     got = store.clump([*names, "1:1:A:T"], [*score, 1.0], r2=r2, kb=3000)
     assert got.absent == ("1:1:A:T",)
-    assert _digest(got) == TIP_DIGEST[r2]
+    assert _fingerprint(got) == TIP_FINGERPRINT[r2]
     assert got.above_p2 == () and got.unled == ()
 
 
@@ -304,3 +311,19 @@ def test_each_bad_p_input_is_refused_naming_it(kwargs: dict[str, object], named:
         store.clump(alids(passing_rows()[:3]), np.array([6.0, 5.0, 4.0]), r2=0.1, kb=1000, **kwargs)  # type: ignore[arg-type]
     assert refused.value.reason is RefusalReason.INVALID
     assert named in str(refused.value)
+
+
+def test_an_absent_alid_requested_with_two_p_is_refused_too() -> None:
+    store, names, score, p, _ = _inputs()
+    with pytest.raises(ogquery.ld.Refusal) as refused:
+        store.clump(
+            [names[0], "1:1:A:T", "1:1:A:T"],
+            [3.0, 1.0, 2.0],
+            r2=0.01,
+            kb=3000,
+            p=[1e-4, 1e-4, 5e-3],
+            p1=P1,
+            p2=P2,
+        )
+    assert refused.value.reason is RefusalReason.INVALID
+    assert "1:1:A:T" in str(refused.value) and "0.005" in str(refused.value)

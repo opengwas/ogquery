@@ -71,6 +71,8 @@ def clump(
     scores = _checked_score(score, len(alids))
     with_p = not (p is None and p1 is None and p2 is None)
     p_values = _checked_p_values(p, p1, p2, len(alids)) if with_p else None
+    if p_values is not None:
+        _refuse_differing_p(alids, p_values)
 
     found = reader.rows_of(alids)
     present = found >= 0
@@ -134,14 +136,6 @@ def _clump_with_p(
     is `above_p2`, and a hit no lead reaches is `unled`. Rows are only the clumped requests."""
     hit_p = np.empty(len(hits))
     hit_p[back] = p_values
-    differing = np.flatnonzero(p_values != hit_p[back])
-    if len(differing):
-        i = int(differing[0])
-        raise Refusal(
-            RefusalReason.INVALID,
-            f"{names[i]} is requested more than once with different p: "
-            f"{p_values[i]!r} and {hit_p[back[i]]!r}; a request's p and score belong together",
-        )
     kept = np.flatnonzero(hit_p < p2)
     above_p2 = tuple(names[hit_p[back] >= p2].tolist())
     lead_of_kept, r_of_kept = _components(
@@ -371,3 +365,16 @@ def _checked_p_values(
             f"p must be in [0, 1], not {values[bad][0]!r} (ALID {int(np.flatnonzero(bad)[0])})",
         )
     return values
+
+
+def _refuse_differing_p(alids: Sequence[str], p_values: npt.NDArray[np.float64]) -> None:
+    """Refuse an ALID requested more than once with different p, present or absent: a request's p
+    and score belong together, so one request's p is never read with another's score."""
+    seen: dict[str, float] = {}
+    for alid, value in zip(alids, p_values.tolist(), strict=True):
+        if seen.setdefault(alid, value) != value:
+            raise Refusal(
+                RefusalReason.INVALID,
+                f"{alid} is requested more than once with different p: {seen[alid]!r} and "
+                f"{value!r}",
+            )
