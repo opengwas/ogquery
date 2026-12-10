@@ -101,12 +101,17 @@ def _text(info: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
-def _ld_info(arguments: argparse.Namespace) -> int:
+def _opened(location: str) -> ogquery.ld.LDStore:
+    """The store at `location`, or an `InputError` naming it when the system cannot open it, which
+    `main` exits 2 with."""
     try:
-        opened = ogquery.ld.open(arguments.store)
+        return ogquery.ld.open(location)
     except OSError as error:  # the file system's, or an http(s) connection's (aiohttp's)
-        return _refused(f"cannot open {arguments.store}: {error}")
-    with opened as store:
+        raise InputError(f"cannot open {location}: {error}") from error
+
+
+def _ld_info(arguments: argparse.Namespace) -> int:
+    with _opened(arguments.store) as store:
         info = ld_info(store)
     if arguments.json:
         print(json.dumps(_null_nan(info), indent=2, allow_nan=False))
@@ -117,11 +122,7 @@ def _ld_info(arguments: argparse.Namespace) -> int:
 
 def _ld_clump(arguments: argparse.Namespace) -> int:
     hits = read_hits(arguments.hits)
-    try:
-        opened = ogquery.ld.open(arguments.store)
-    except OSError as error:  # the file system's, or an http(s) connection's (aiohttp's)
-        return _refused(f"cannot open {arguments.store}: {error}")
-    with opened as store:
+    with _opened(arguments.store) as store:
         written = clump_hits(
             store, hits, arguments.out_prefix,
             r2=arguments.r2, kb=arguments.kb, p1=arguments.p1, p2=arguments.p2,

@@ -139,8 +139,10 @@ names is used. Each change is recorded in the hit's `normalised` column. It writ
 | `out/bmi.unclumped.tsv` | each hit `--p2` left out (`above_p2`) or no lead reached (`unled`) |
 
 An absent hit's LD is unknown: it has not been shown independent. A malformed value, a p of 0
-with no `z`, two lines naming one variant, or a key the store refuses otherwise exits 2 naming
-the lines, and nothing is written; so does a request the store's limits refuse.
+with no `z`, a column named twice, two lines naming one variant the store is asked for, or a
+key the store refuses otherwise exits 2 naming every such line, and nothing is written; so does a
+request the store's limits refuse. Each output's key column is named as the store names its keys,
+`alid` or `cpra`.
 
 ## Develop
 

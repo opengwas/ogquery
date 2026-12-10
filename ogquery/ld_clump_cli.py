@@ -17,7 +17,9 @@ store (`ogquery.ld.format.identity`).
 
 A hit on a chromosome the store does not hold (an alt contig, Y, MT, X where the store has no X)
 or with a label no chromosome has is absent with that reason, and the run goes on. Any other
-refusal of a key stops the run naming every such line. `LDStore.clump` then clumps the keys,
+refusal of a key stops the run naming every such line, as do two lines naming one variant the
+store is asked for. Each output names its key column as the store names its keys, `alid` or
+`cpra` (`key_columns`). `LDStore.clump` then clumps the keys,
 with p, p1 and p2 only when `--p1` or `--p2` is given; everything it answers is written as it
 answers it: `leads`, `clumped`, `absent` (with a reason per hit) and `unclumped` (`above_p2`,
 `unled`).
@@ -33,7 +35,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ogquery.alid import ReferenceFirstIndel, ReversedSnv
+from ogquery.alid import ReferenceFirstIndel, ReversedSnv, cpra_locus
+from ogquery.cpra_query import ParsedCpra
 from ogquery.identity import (
     UnsupportedChromosome,
     VariantNormalisationError,
@@ -42,6 +45,7 @@ from ogquery.identity import (
 )
 from ogquery.ld import Clumps, LDStore
 from ogquery.ld.format import InputError
+from ogquery.ld.format.identity import key_columns
 
 #: The names a key column may have; an input has exactly one.
 KEY_COLUMNS = ("alid", "cpra")
@@ -54,15 +58,15 @@ NOT_IN_STORE = "variant_not_in_store"
 ABOVE_P2, UNLED = "above_p2", "unled"
 #: How many keys the store is asked about at once before each is asked alone.
 _BATCH = 4096
-#: How many refused lines a refusal names before it counts the rest.
+#: How many refused keys a refusal quotes; it names every refused line.
 _SHOWN = 20
 
 
 @dataclass(frozen=True)
 class Hit:
-    """One input row: its line, its key as written, the key normalised (chromosome and allele
-    case; empty for an unsupported chromosome label), what changed, its p as written and as a
-    number, and its score."""
+    """One input row: its physical line, its key as written, the key normalised (chromosome and
+    allele case), what changed, its p as written and as a number, its score, and whether its
+    chromosome label is one no chromosome has (`UnsupportedChromosome`)."""
 
     line: int
     input_key: str
@@ -71,6 +75,7 @@ class Hit:
     p_text: str
     p: float
     score: float
+    unsupported: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,15 +86,19 @@ class Hits:
 
 def read_hits(path: str | Path) -> Hits:
     """The hits of the TSV at `path`, each key normalised and each value checked; an `InputError`
-    naming the line and column of the first value that is not one."""
+    naming the physical line (the reader's own count, so a blank line or a quoted field spanning
+    lines is counted) and column of the first value that is not one, or a column named twice."""
     where = str(path)
     try:
         handle = Path(path).open(newline="", encoding="utf-8")
     except OSError as error:
         raise InputError(f"cannot read {where}: {error}") from error
     with handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        columns = reader.fieldnames or []
+        reader = csv.reader(handle, delimiter="\t")
+        columns = next(reader, [])
+        twice = sorted({column for column in columns if columns.count(column) > 1})
+        if twice:
+            raise InputError(f"{where} names column {', '.join(twice)} twice; name each once")
         keyed = [c for c in KEY_COLUMNS if c in columns]
         if len(keyed) != 1:
             raise InputError(
@@ -98,8 +107,11 @@ def read_hits(path: str | Path) -> Hits:
         if "p" not in columns:
             raise InputError(f"{where} has no p column; it has {list(columns)}")
         key_column, has_z = keyed[0], "z" in columns
+        # A short row lacks its last columns, which are then refused as missing values.
         hits = tuple(
-            _hit(row, line, where, key_column, has_z) for line, row in enumerate(reader, start=2)
+            _hit(dict(zip(columns, row, strict=False)), reader.line_num, where, key_column, has_z)
+            for row in reader
+            if row  # a blank line
         )
     return Hits(where, hits)
 
@@ -116,8 +128,8 @@ def _hit(row: dict[str, str], line: int, where: str, key_column: str, has_z: boo
     else:
         score = -math.log10(p)
     input_key = row.get(key_column) or ""
-    key, changes = _normalised(input_key, f"{at}, column {key_column}")
-    return Hit(line, input_key, key, changes, row["p"], p, score)
+    key, changes, unsupported = _normalised(input_key, f"{at}, column {key_column}")
+    return Hit(line, input_key, key, changes, row["p"], p, score, unsupported)
 
 
 def _number(row: dict[str, str], column: str, at: str) -> float:
@@ -131,27 +143,27 @@ def _number(row: dict[str, str], column: str, at: str) -> float:
     return value
 
 
-def _normalised(written: str, at: str) -> tuple[str, tuple[str, ...]]:
-    """`written` with its chromosome normalised and its alleles upper-cased, and what changed.
-    A label no chromosome has keeps the key empty, for the hit to be reported absent."""
+def _normalised(written: str, at: str) -> tuple[str, tuple[str, ...], bool]:
+    """`written` with its chromosome normalised and its alleles upper-cased, what changed, and
+    whether its chromosome label is one no chromosome has, for the hit to be reported absent."""
     parts = written.split(":")
     if len(parts) != 4 or any(part != part.strip() or not part for part in parts):
         raise InputError(f"{at}: {written!r} is not chrom:pos:allele:allele")
     chrom_text, position, first, second = parts
-    if not (position.isascii() and position.isdigit()) or position != str(int(position)):
-        raise InputError(f"{at}: {written!r} has position {position!r}, not a whole number")
-    if int(position) < 1:
-        raise InputError(f"{at}: {written!r} has position {position!r}, below 1")
     try:
         alleles = normalise_allele(first), normalise_allele(second)
     except VariantNormalisationError as error:
         raise InputError(f"{at}: {written!r}: {error}") from None
-    if alleles[0] == alleles[1]:
-        raise InputError(f"{at}: {written!r} names one allele twice")
+    if not _well_formed(position, *alleles):
+        raise InputError(
+            f"{at}: {written!r} needs a whole-number position from 1 to 2147483647, unpadded, "
+            "and two different alleles"
+        )
+    unsupported = False
     try:
         chrom = normalise_chromosome(chrom_text)
     except UnsupportedChromosome:
-        return "", ()
+        chrom, unsupported = _unprefixed(chrom_text), True
     except VariantNormalisationError as error:
         raise InputError(f"{at}: {written!r}: {error}") from None
     changes = []
@@ -159,7 +171,23 @@ def _normalised(written: str, at: str) -> tuple[str, tuple[str, ...]]:
         changes.append(f"chromosome_{chrom_text}_as_{chrom}")
     if alleles != (first, second):
         changes.append(UPPER_CASED)
-    return f"{chrom}:{position}:{alleles[0]}:{alleles[1]}", tuple(changes)
+    return f"{chrom}:{position}:{alleles[0]}:{alleles[1]}", tuple(changes), unsupported
+
+
+def _well_formed(position: str, first: str, second: str) -> bool:
+    """Whether a key's position and alleles are as the owner of that rule, `cpra_locus`, accepts
+    them: a position of at most 10 digits, unpadded, from 1 to int32's largest, and two different
+    alleles over A, C, G and T. Chromosome 1 stands in for the key's own, which is
+    `normalise_chromosome`'s question: an input may name a chromosome no store holds, and that
+    hit is absent, not malformed."""
+    return cpra_locus(f"1:{position}:{first}:{second}") is not None
+
+
+def _unprefixed(label: str) -> str:
+    """A label `normalise_chromosome` refused as `UnsupportedChromosome`, without the `chr` prefix
+    it strips before refusing, so its absent row records the prefix as a change, as a held
+    chromosome's does."""
+    return label[3:] if label.lower().startswith("chr") else label
 
 
 def _unsupported(label: str) -> str:
@@ -204,14 +232,15 @@ def clump_hits(
     asked: list[Hit] = []
     unheld: list[tuple[Hit, str]] = []
     for hit in hits.hits:
-        if not hit.key:
-            unheld.append((hit, _unsupported(hit.input_key.split(":", 1)[0])))
+        chrom = hit.key.split(":", 1)[0]
+        if hit.unsupported:
+            unheld.append((hit, _unsupported(chrom)))
         elif (chrom := hit.key.split(":", 1)[0]) not in held:
             unheld.append((hit, _unheld(chrom)))
         else:
             asked.append(hit)
     spelt = _store_spellings(store, asked, hits.path)
-    _refuse_repeats([*spelt, *(hit for hit, _ in unheld)], hits.path)
+    _refuse_repeats(spelt, hits.path)
     keys = [hit.key for hit in spelt]
     with_p = p1 is not None or p2 is not None
     got = store.clump(
@@ -224,6 +253,7 @@ def clump_hits(
         p2=p2,
     )
     signed = _signed_for(store)
+    key_column = key_columns(store.cpra_normal_form).key
     by_key = {hit.key: hit for hit in spelt}
     sizes = dict(zip(*np.unique(got.lead, return_counts=True), strict=True))
 
@@ -256,16 +286,16 @@ def clump_hits(
     ]
     tables = {
         "leads": (
-            ["key", "input_key", "p", "score", "n_in_clump", "signed_for", "normalised"],
+            [key_column, "input_key", "p", "score", "n_in_clump", "signed_for", "normalised"],
             leads,
         ),
         "clumped": (
-            ["key", "input_key", "p", "score", "lead", "r_with_lead", "signed_for",
+            [key_column, "input_key", "p", "score", "lead", "r_with_lead", "signed_for",
              "lead_signed_for", "is_lead", "normalised"],
             clumped,
         ),  # fmt: skip
-        "absent": (["input_key", "key", "p", "reason", "normalised"], absent),
-        "unclumped": (["input_key", "key", "p", "score", "reason", "normalised"], unclumped),
+        "absent": (["input_key", key_column, "p", "reason", "normalised"], absent),
+        "unclumped": (["input_key", key_column, "p", "score", "reason", "normalised"], unclumped),
     }
     for name, (header, rows) in tables.items():
         _write(f"{prefix}.{name}.tsv", header, rows)
@@ -276,9 +306,10 @@ def clump_hits(
 def _store_spellings(store: LDStore, hits: list[Hit], where: str) -> list[Hit]:
     """`hits` each keyed as the store spells it: as given, or, where the store refuses that key
     because it spells the variant the other way round, as the refusal names it. Any other refusal
-    of a key is collected, and the run stopped naming every refused line."""
+    of a key is collected, and the run stopped naming every refused line; the first `_SHOWN`
+    refusals are quoted."""
     spelt: list[Hit] = []
-    refused: list[str] = []
+    refused: list[tuple[int, str]] = []
     for start in range(0, len(hits), _BATCH):
         batch = hits[start : start + _BATCH]
         try:
@@ -288,13 +319,16 @@ def _store_spellings(store: LDStore, hits: list[Hit], where: str) -> list[Hit]:
                 try:
                     spelt.append(_store_spelling(store, hit))
                 except VariantNormalisationError as error:
-                    refused.append(f"line {hit.line}: {error}")
+                    refused.append((hit.line, str(error)))
         else:
             spelt.extend(batch)
     if refused:
-        shown = "; ".join(refused[:_SHOWN])
+        lines = ", ".join(str(line) for line, _ in refused)
+        shown = "; ".join(f"line {line}: {why}" for line, why in refused[:_SHOWN])
         more = f"; and {len(refused) - _SHOWN} more" if len(refused) > _SHOWN else ""
-        raise InputError(f"{where}: the store refuses {len(refused)} keys: {shown}{more}")
+        raise InputError(
+            f"{where}: the store refuses {len(refused)} keys, on lines {lines}: {shown}{more}"
+        )
     return spelt
 
 
@@ -305,7 +339,7 @@ def _store_spelling(store: LDStore, hit: Hit) -> Hit:
         store.has([hit.key])
     except (ReversedSnv, ReferenceFirstIndel) as refusal:
         chrom, position, first, second = hit.key.split(":")
-        theirs = f"{chrom}:{position}:{second}:{first}"
+        theirs = ParsedCpra(chrom, int(position), first, second).swapped()
         if theirs not in str(refusal):
             raise
         return Hit(
@@ -316,10 +350,12 @@ def _store_spelling(store: LDStore, hit: Hit) -> Hit:
 
 
 def _refuse_repeats(hits: Sequence[Hit], where: str) -> None:
-    """Refuse two lines that name one variant: their p and z would be read as one hit's."""
+    """Refuse two lines that name one variant the store is asked for, as the store spells it:
+    their p and z would be read as one hit's. A hit on an unheld chromosome is never asked, and is
+    reported absent however often it is named."""
     first: dict[str, int] = {}
     for hit in sorted(hits, key=lambda h: h.line):
-        name = hit.key or hit.input_key
+        name = hit.key
         if name in first:
             raise InputError(
                 f"{where}: lines {first[name]} and {hit.line} both name {name}; give each "
@@ -329,10 +365,13 @@ def _refuse_repeats(hits: Sequence[Hit], where: str) -> None:
 
 
 def _signed_for(store: LDStore) -> Callable[[str], str]:
-    """The allele of a stored key its r is signed for: A1 in a sorted store, ALT in a CPRA one."""
-    field = {"a1": 2, "alt": 3}.get(store.cpra_normal_form.signed_for)
-    if field is None:
-        raise ValueError(f"no allele of {store.cpra_normal_form.describe()} is known to sign r")
+    """The allele of a stored key its r is signed for: A1 in a sorted store, ALT in a CPRA one.
+    The store's `key_columns` give its key's two alleles in order and the allele whose frequency
+    it holds, which is the one r is signed for; a form whose frequency names neither is refused
+    (ValueError)."""
+    columns = key_columns(store.cpra_normal_form)
+    alleles = (columns.first, columns.second)
+    field = 2 + alleles.index(columns.frequency.removesuffix("_frequency"))
     return lambda key: key.split(":")[field]
 
 

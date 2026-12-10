@@ -12,11 +12,14 @@ from __future__ import annotations
 
 import csv
 import math
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
 import pytest
+import test_cpra_store
+from spelling import sorted_identity
 from store_copies import TEST_STORE
 from support import alids, panel_data, passing_rows
 from test_cpra_store import cpra_store
@@ -69,12 +72,16 @@ def _clump_args(*extra: str) -> list[str]:
 
 
 def _assert_equal_to_library(
-    out: dict[str, list[dict[str, str]]], got: ogquery.ld.Clumps, signed_for: int = 2
+    out: dict[str, list[dict[str, str]]],
+    got: ogquery.ld.Clumps,
+    signed_for: int = 2,
+    key: str = "alid",
 ) -> None:
-    """The leads and clumped files say what `got` says, key for key and r for r."""
-    assert [row["key"] for row in out["leads"]] == got.leads().tolist()
+    """The leads and clumped files say what `got` says, key for key and r for r; their key column
+    is named by the store's form, `alid` or `cpra`."""
+    assert [row[key] for row in out["leads"]] == got.leads().tolist()
     clumped = out["clumped"]
-    assert [row["key"] for row in clumped] == got.alid.tolist()
+    assert [row[key] for row in clumped] == got.alid.tolist()
     assert [row["lead"] for row in clumped] == got.lead.tolist()
     assert [float(row["r_with_lead"]) for row in clumped] == got.r.tolist()
     assert [float(row["score"]) for row in clumped] == got.score.tolist()
@@ -88,7 +95,7 @@ def _assert_equal_to_library(
         str(a).split(":")[signed_for] for a in got.lead
     ]
     sizes = {lead: int((got.lead == lead).sum()) for lead in got.leads().tolist()}
-    assert {row["key"]: int(row["n_in_clump"]) for row in out["leads"]} == sizes
+    assert {row[key]: int(row["n_in_clump"]) for row in out["leads"]} == sizes
 
 
 def test_the_outputs_are_ldstore_clump_s_answer(
@@ -153,15 +160,15 @@ def test_normalised_keys_are_recorded_and_name_the_allele_r_is_signed_for(tmp_pa
         got = store.clump(keys, np.abs(z), r2=R2, kb=KB)
     out = _outputs(tmp_path / "out")
     _assert_equal_to_library(out, got)
-    by_key = {row["key"]: row for row in out["clumped"]}
+    by_key = {row["alid"]: row for row in out["clumped"]}
     for written, (key, changed) in NORMALISED.items():
         row = by_key[key]
         assert (row["input_key"], row["normalised"]) == (written, changed)
     # A reversed key names the allele the store signs r for, the stored A1, not its own first.
     assert by_key["21:14899559:A:C"]["signed_for"] == "A"
     assert by_key["21:30694908:C:CA"]["signed_for"] == "C"
-    unchanged = [row for row in out["clumped"] if row["key"] not in given]
-    assert all(row["input_key"] == row["key"] and row["normalised"] == "" for row in unchanged)
+    unchanged = [row for row in out["clumped"] if row["alid"] not in given]
+    assert all(row["input_key"] == row["alid"] and row["normalised"] == "" for row in unchanged)
 
 
 #: Hits the store cannot hold, and the reason each is absent: the run goes on.
@@ -194,7 +201,7 @@ def test_unheld_contigs_and_unsupported_labels_are_absent_and_the_run_goes_on(
     assert {row["input_key"]: row["reason"] for row in out["absent"]} == UNHELD
     by_input = {row["input_key"]: row for row in out["absent"]}
     assert by_input["23:15000000:A:C"]["normalised"] == "chromosome_23_as_X"
-    assert by_input["21:1:A:T"]["key"] == "21:1:A:T"
+    assert by_input["21:1:A:T"]["alid"] == "21:1:A:T"
     assert out["unclumped"] == []
 
 
@@ -211,12 +218,12 @@ def test_with_p1_and_p2_above_p2_and_unled_hits_are_unclumped_never_absent(tmp_p
     assert got.above_p2 and got.unled, "the Test Store must give both for this to mean anything"
     out = _outputs(prefix)
     _assert_equal_to_library(out, got)
-    reasons = {row["key"]: row["reason"] for row in out["unclumped"]}
+    reasons = {row["alid"]: row["reason"] for row in out["unclumped"]}
     assert reasons == {
         **{key: "above_p2" for key in got.above_p2},
         **{key: "unled" for key in got.unled},
     }
-    assert [row["key"] for row in out["absent"]] == ["21:1:A:T"]
+    assert [row["alid"] for row in out["absent"]] == ["21:1:A:T"]
 
 
 def test_without_p1_and_p2_every_present_hit_is_clumped_whatever_its_p(tmp_path: Path) -> None:
@@ -275,6 +282,10 @@ def test_a_store_limit_refuses_r2_naming_it(
         (["alid", "p"], [":14000167:A:T", "0.1"], "line 3, column alid"),
         (["alid", "p"], ["21:14000167:A: T", "0.1"], "line 3, column alid"),
         (["alid", "p"], ["21:14000167:T:A", "0.1"], "lines 2 and 3"),
+        (["alid", "p"], ["21:2147483648:A:T", "0.1"], "line 3, column alid"),
+        (["alid", "alid", "p"], ["21:14000167:A:T", "21:1:A:C", "0.1"], "column alid twice"),
+        (["alid", "p", "p"], ["21:14000167:A:T", "0.1", "0.2"], "column p twice"),
+        (["alid", "z", "z", "p"], ["21:14000167:A:T", "1", "2", "0.1"], "column z twice"),
     ],
 )
 def test_bad_input_exits_2_naming_its_line_and_column(
@@ -287,7 +298,7 @@ def test_bad_input_exits_2_naming_its_line_and_column(
     first = ["21:14000167:A:T", "1.0", "0.1"] if "z" in header else ["21:14000167:A:T", "0.1"]
     if "cpra" in header and "alid" in header:
         first = ["21:14000167:A:T", "21:14000167:A:T", "0.1"]
-    if header[0] == "key" or header == ["alid", "z"]:
+    if header[0] == "key" or header == ["alid", "z"] or len(set(header)) < len(header):
         first = row
     hits = _write(tmp_path / "hits.tsv", header, [first, row])
     assert _run(TEST_STORE, hits, tmp_path / "out", *_clump_args()) == 2
@@ -301,12 +312,13 @@ def test_a_missing_input_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[s
 
 
 def _cpras(keys: list[str]) -> list[str]:
-    """Each Test Panel variant's CPRA, `chrom:pos:REF:ALT` from its pvar, by its sorted ALID."""
-    v = panel_data().variants()
-    by_alid = {}
-    for chrom, pos, ref, alt in zip(v.chrom, v.pos, v.ref, v.alt, strict=True):
-        a1, a2 = sorted((str(ref), str(alt)))
-        by_alid[f"{chrom}:{pos}:{a1}:{a2}"] = f"{chrom}:{pos}:{ref}:{alt}"
+    """Each Test Panel variant's CPRA, as the CPRA store holds it (`test_cpra_store._cpras`), by
+    its sorted ALID."""
+    known = test_cpra_store._cpras()
+    by_alid = {
+        sorted_identity(chrom, position, ref, alt).alid: cpra
+        for (chrom, position, _), (cpra, ref, alt) in known.items()
+    }
     return [by_alid[k] for k in keys]
 
 
@@ -323,8 +335,8 @@ def test_a_cpra_store_is_asked_by_cpra_and_names_alt_as_signed_for(tmp_path: Pat
     with ogquery.ld.open(store_path) as store:
         got = store.clump(cpras, np.abs(z), r2=R2, kb=KB)
     out = _outputs(tmp_path / "out")
-    _assert_equal_to_library(out, got, signed_for=3)
-    row = next(r for r in out["clumped"] if r["key"] == cpras[reversed_one])
+    _assert_equal_to_library(out, got, signed_for=3, key="cpra")
+    row = next(r for r in out["clumped"] if r["cpra"] == cpras[reversed_one])
     assert row["input_key"] == written[reversed_one]
     assert row["normalised"] == (
         f"chromosome_chr{chrom}_as_{chrom},alleles_upper_cased,alleles_in_store_order"
@@ -345,3 +357,70 @@ def test_a_cpra_store_s_other_refusals_stop_the_run_naming_each_row(
     err = capsys.readouterr().err
     assert "line 5" in err and "line 6" in err and "not a normal CPRA" in err
     assert not Path(f"{tmp_path / 'out'}.leads.tsv").exists()
+
+
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        # A blank line is a line: the bad p is on line 4.
+        ("alid\tp\n21:14000167:A:T\t0.1\n\n21:14300055:A:G\tabc\n", "line 4, column p"),
+        # A quoted field may span lines: the bad p is on line 4.
+        (
+            'alid\tnote\tp\n21:14000167:A:T\t"two\nlines"\t0.1\n21:14300055:A:G\tx\tabc\n',
+            "line 4, column p",
+        ),
+    ],
+)
+def test_a_refused_value_names_its_physical_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str, named: str
+) -> None:
+    hits = tmp_path / "hits.tsv"
+    hits.write_text(text, encoding="utf-8")
+    assert _run(TEST_STORE, hits, tmp_path / "out", *_clump_args()) == 2
+    assert named in capsys.readouterr().err
+
+
+def test_two_lines_naming_one_unheld_variant_are_each_absent(tmp_path: Path) -> None:
+    keys, z, p = _hits()
+    unheld = ["chr23:15000000:a:c", "X:15000000:A:C", "chr27:100:a:g", "27:100:A:G"]
+    hits = _input(
+        tmp_path / "hits.tsv",
+        [*keys, *unheld],
+        np.concatenate([z, np.full(len(unheld), 9.0)]),
+        np.concatenate([p, np.full(len(unheld), 1e-19)]),
+    )
+    assert _run(TEST_STORE, hits, tmp_path / "out", *_clump_args()) == 0
+    absent = [
+        (row["input_key"], row["alid"], row["reason"], row["normalised"])
+        for row in _outputs(tmp_path / "out")["absent"]
+    ]
+    assert absent == [
+        (
+            "chr23:15000000:a:c",
+            "X:15000000:A:C",
+            "chromosome_X_not_in_store",
+            "chromosome_chr23_as_X,alleles_upper_cased",
+        ),
+        ("X:15000000:A:C", "X:15000000:A:C", "chromosome_X_not_in_store", ""),
+        (
+            "chr27:100:a:g",
+            "27:100:A:G",
+            "chromosome_27_unsupported",
+            "chromosome_chr27_as_27,alleles_upper_cased",
+        ),
+        ("27:100:A:G", "27:100:A:G", "chromosome_27_unsupported", ""),
+    ]
+
+
+def test_every_refused_line_is_named(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    store_path = cpra_store(tmp_path / "cpra.store")
+    keys, z, p = _hits(25)
+    not_normal = []
+    for cpra in _cpras(keys):
+        chrom, pos, ref, alt = cpra.split(":")
+        not_normal.append(f"{chrom}:{pos}:{ref}C:{alt}C")
+    hits = _input(tmp_path / "hits.tsv", not_normal, z, p, column="cpra")
+    assert _run(store_path, hits, tmp_path / "out", *_clump_args()) == 2
+    named = re.search(r"on lines ([0-9, ]+):", capsys.readouterr().err)
+    assert named is not None
+    assert [int(n) for n in named.group(1).split(", ")] == list(range(2, 27))
