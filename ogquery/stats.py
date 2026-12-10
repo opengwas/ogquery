@@ -205,5 +205,7 @@ def clears_cutoff(z: np.ndarray, threshold: float) -> np.ndarray:
     The one comparison the index build, the Ragged scan and a reader's tier
     agree on; a NaN clears nothing.
     """
-    out: np.ndarray = np.abs(z) >= z_critical(threshold)
+    # float64: a float32 `z` against a Python float would be compared in float32, rounding the
+    # cutoff and keeping a hit whose p is just above `threshold`.
+    out: np.ndarray = np.abs(np.asarray(z, dtype=np.float64)) >= z_critical(threshold)
     return out

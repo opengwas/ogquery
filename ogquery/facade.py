@@ -112,10 +112,11 @@ from ogquery.resolve import resolve_rows
 from ogquery.rho import DenseRhoReader, OverflowOnlyAnalysisError
 from ogquery.top_hits import (
     CLUMPS_THRESHOLD,
+    CoveringTier,
     TierRows,
     TopHitTier,
     TopHitTiers,
-    selects_clumps_tier,
+    threshold_key,
 )
 from ogquery.variant_axis import IdentifierResolution
 
@@ -342,11 +343,11 @@ def _scan_csr_hits(reader: CsrReader, region: Cells | None, threshold: float) ->
     return np.concatenate(hits)
 
 
-def _clearing(record: Associations, threshold: float, tiers: TopHitTiers) -> Associations:
+def _clearing(record: Associations, threshold: float, covering: CoveringTier) -> Associations:
     """`record`, the rows of the tier that answers `threshold`, kept to those clearing it when
     that tier is a looser one, which holds every hit at `threshold`; a tier written for
     `threshold` itself is its answer as stored."""
-    if tiers.is_stored(threshold):
+    if not covering.filtered:
         return record
     return record.where(reader_stats.clears_cutoff(record.z, threshold))
 
@@ -368,10 +369,12 @@ def _ragged_top_hits(
     genomic order. The one choice between the two, for a Ragged release and a Hybrid's
     Overflow; both paths apply `observed_only`, and the caller `limit`. A Ragged
     component may scan where a Dense one may not (#483)."""
-    tier = tiers.covering(threshold)
-    if tier is not None:
-        record = _ragged_tier_record(tier, analysis_index, csr, with_n=with_n, source=source)
-        return _clearing(record, threshold, tiers).observed_only(observed_only)
+    covering = tiers.covering(threshold)
+    if covering is not None:
+        record = _ragged_tier_record(
+            covering.tier, analysis_index, csr, with_n=with_n, source=source
+        )
+        return _clearing(record, threshold, covering).observed_only(observed_only)
     region = None if analysis_index is None else Cells.analysis(analysis_index)
     positions = _scan_csr_hits(reader, region, threshold)
     if len(positions) == 0:
@@ -661,6 +664,20 @@ class _StoreQueryBase:
     def _clump_tiers(self) -> tuple[TopHitTiers, ...]:
         return (self._top_hits,)
 
+    def _stored_clumps_tiers(self, threshold: float) -> list[TopHitTier | None]:
+        """The tier carrying the Clumps, for each component, where the rows read at `threshold`
+        are that tier's own: the Clumps address its rows one for one, so a looser tier the rows
+        are filtered from, or one with a key of its own, has none to read."""
+        found = []
+        for tiers in self._clump_tiers():
+            covering = tiers.covering(threshold)
+            holds = (
+                covering is not None and not covering.filtered
+                and covering.key == threshold_key(CLUMPS_THRESHOLD)
+            )
+            found.append(tiers.clumps_tier() if holds else None)
+        return found
+
     def _clump_writer_order(self, rows: Associations) -> np.ndarray | None:
         return None
 
@@ -679,10 +696,7 @@ class _StoreQueryBase:
             analysis = self._analyses.by_id(analysis_id)
             assert analysis is not None
             analyses = [(index, analysis)]
-        tiers = (
-            [tiers.clumps_tier() for tiers in self._clump_tiers()]
-            if selects_clumps_tier(threshold) else []
-        )
+        tiers = self._stored_clumps_tiers(threshold)
         # Unscored: `top_hits` scores the rows it returns, after `observed_only` and `limit`.
         associations = self._top_hits_associations.unscored(  # type: ignore[attr-defined]
             self, analysis_id=analysis_id, threshold=threshold,
@@ -919,14 +933,12 @@ class StoreQuery(_StoreQueryBase):
         one Analysis, by filtering its rows.
         """
         analysis_index = self._optional_analysis_index(analysis_id)
-        tier = self._top_hits.require(threshold)
+        covering = self._top_hits.require(threshold)
+        tier = covering.tier
         record = self._top_hit_record(
             tier, tier.read(analysis_index, expect_space=tier.index_space)
         )
-        return (
-            _clearing(record, threshold, self._top_hits)
-            .observed_only(observed_only).head(limit)
-        )
+        return _clearing(record, threshold, covering).observed_only(observed_only).head(limit)
 
     def _top_hit_record(self, tier: TopHitTier, rows: TierRows) -> Associations:
         """A tier's rows as a record, each field read once.

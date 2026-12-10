@@ -500,6 +500,17 @@ def declares_clumps_of(declaration: Any, key: str) -> bool:
             and declaration.get("configuration") == CLUMPS_CONFIGURATION)
 
 
+class CoveringTier(NamedTuple):
+    """The tier that answers a threshold: its key, the threshold it was written for, and whether
+    that is looser than the one asked (`filtered`), so its rows are to be kept to p <= the
+    threshold."""
+
+    tier: TopHitTier
+    key: str
+    threshold: float
+    filtered: bool
+
+
 class TopHitTiers:
     """A store's top-hit threshold tiers, each opened once and kept (#244).
 
@@ -527,11 +538,11 @@ class TopHitTiers:
         """The tier for `threshold`, or None when the store has no such tier."""
         return self.by_key(threshold_key(threshold))
 
-    def covering(self, threshold: float) -> TopHitTier | None:
-        """The tier that answers `threshold`: the smallest stored tier at or above it, whose rows
-        hold every hit at `threshold`, to be filtered to p <= `threshold`. None when `threshold`
-        is looser than every stored tier. Compared by the tiers' own thresholds, not their keys,
-        which round to one digit (`threshold_key`)."""
+    def covering(self, threshold: float) -> CoveringTier | None:
+        """The tier that answers `threshold`, selected once: the smallest stored tier at or above
+        it, whose rows hold every hit at `threshold`. None when `threshold` is looser than every
+        stored tier. Compared by the tiers' own thresholds, not their keys, which round to one
+        digit (`threshold_key`)."""
         try:
             group = self._root[TOP_HIT_GROUP]
         except KeyError:
@@ -540,11 +551,12 @@ class TopHitTiers:
             (tier_threshold(key, group[key]), key) for key in group
             if tier_threshold(key, group[key]) >= threshold
         )
-        return self.by_key(above[0][1]) if above else None
-
-    def is_stored(self, threshold: float) -> bool:
-        """Whether a tier was written for exactly `threshold`, so `covering` needs no filter."""
-        return threshold in self.stored_thresholds()
+        if not above:
+            return None
+        found, key = above[0]
+        tier = self.by_key(key)
+        assert tier is not None
+        return CoveringTier(tier, key, found, found > threshold)
 
     def clumps_tier(self) -> TopHitTier | None:
         """Find the only tier that can carry Clumps and check its declaration."""
@@ -591,7 +603,7 @@ class TopHitTiers:
             return []
         return sorted(tier_threshold(key, group[key]) for key in group)
 
-    def require(self, threshold: float) -> TopHitTier:
+    def require(self, threshold: float) -> CoveringTier:
         """The tier that answers `threshold` (`covering`); `UnstoredThresholdError`, naming the
         tiers there are, when `threshold` is looser than every one."""
         tier = self.covering(threshold)
