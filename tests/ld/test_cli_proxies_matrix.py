@@ -232,7 +232,7 @@ def test_a_cpra_store_is_asked_by_cpra(tmp_path: Path, command: str) -> None:
         (["alid"], [["21:14000167:A:T"], ["21:14000167:T:A"]], "lines 2 and 3"),
     ],
 )
-def test_bad_input_exits_2_naming_it_and_writes_nothing(
+def test_bad_input_exits_3_naming_it_and_writes_nothing(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     command: str,
@@ -244,7 +244,7 @@ def test_bad_input_exits_2_naming_it_and_writes_nothing(
     if ranked:
         header, rows = [*header, "p"], [[*row, "0.1"] for row in rows]
     hits = _write(tmp_path / "hits.tsv", header, rows)
-    assert run(TEST_STORE, hits, tmp_path / "out") == 2
+    assert run(TEST_STORE, hits, tmp_path / "out") == 3
     assert named in capsys.readouterr().err
     assert not list(tmp_path.glob("out.*"))
 
@@ -255,7 +255,7 @@ def test_a_blank_line_is_counted(
 ) -> None:
     hits = tmp_path / "hits.tsv"
     hits.write_text("alid\n21:14000167:A:T\n\n21:14300055:A\n", encoding="utf-8")
-    assert COMMANDS[command][0](TEST_STORE, hits, tmp_path / "out") == 2
+    assert COMMANDS[command][0](TEST_STORE, hits, tmp_path / "out") == 3
     assert "line 4, column alid" in capsys.readouterr().err
 
 
@@ -275,7 +275,7 @@ def test_a_store_limit_refuses_r2_naming_it(
 ) -> None:
     hits = _keys_file(tmp_path / "hits.tsv", _hits(5)[0])
     argv = ["ld", "proxies", str(TEST_STORE), str(hits), str(tmp_path / "out")]
-    assert main([*argv, "--r2", "0.001", "--kb", str(PROXY_KB)]) == 2
+    assert main([*argv, "--r2", "0.001", "--kb", str(PROXY_KB)]) == 3
     assert "threshold_below_t_far" in capsys.readouterr().err
     assert not list(tmp_path.glob("out.*"))
 
