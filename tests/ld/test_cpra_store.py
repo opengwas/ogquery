@@ -22,6 +22,7 @@ import zarr
 from store_copies import TEST_STORE, copy_store
 
 import ogquery.ld
+from ogquery.alid import ReversedSnv
 from ogquery.cpra_query import NotNormalCpra
 from ogquery.format import (
     CpraNormalForm,
@@ -172,7 +173,9 @@ def test_a_cpra_is_found_and_its_sorted_spelling_is_absent(built: Path) -> None:
     )
     chrom, pos, ref, alt = snv.split(":")
     sorted_spelling = f"{chrom}:{pos}:{alt}:{ref}"
-    assert store.has([snv, sorted_spelling]).tolist() == [True, False]
+    assert store.has([snv]).tolist() == [True]
+    with pytest.raises(ReversedSnv, match=snv):  # the swap is held, so refused, not Absent
+        store.has([sorted_spelling])
     assert old.has([sorted_spelling]).tolist() == [True]
     # r is read as the store holds it, unflipped: the relabelled store's codes are the Test
     # Store's, so its matrix is the Test Store's for the same rows.
@@ -189,6 +192,22 @@ def test_a_cpra_store_refuses_an_untrimmed_cpra_naming_the_trimmed_one(built: Pa
     padded = f"{chrom}:{pos}:{ref}A:{alt}A"
     with pytest.raises(NotNormalCpra, match=str(variants.cpra[0])):
         store.has([padded])
+
+
+def test_a_cpra_store_refuses_the_swapped_cpra_it_holds_and_reports_another_absent(
+    built: Path,
+) -> None:
+    store = ogquery.ld.open(built)
+    variants = store.variants_in("22", 1, 60_000_000)
+    assert isinstance(variants, CpraVariants)
+    held = {str(k) for k in variants.cpra}
+    chrom, pos, ref, alt = str(variants.cpra[0]).split(":")
+    with pytest.raises(ReversedSnv, match=f"{chrom}:{pos}:{ref}:{alt}"):
+        store.has([f"{chrom}:{pos}:{alt}:{ref}"])
+    # A CPRA whose swap the store does not hold is Absent: a locus it has no variant at.
+    assert not any(k.startswith("22:1:") for k in held)
+    absent = "22:1:C:A"
+    assert store.has([absent]).tolist() == [False]
 
 
 def test_an_old_store_still_reads_as_sorted() -> None:

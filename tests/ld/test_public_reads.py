@@ -18,7 +18,7 @@ from store_copies import copy_store, store_reads
 from support import alids, panel_data, passing_rows
 
 import ogquery.ld
-from ogquery.alid import ReferenceFirstIndel
+from ogquery.alid import ReferenceFirstIndel, ReversedSnv
 
 
 def expected_rows(chrom: str, start: int, stop: int) -> np.ndarray:
@@ -176,3 +176,30 @@ def test_has_refuses_an_indel_spelt_reference_first() -> None:
     chrom, pos, a1, a2 = alids([indel])[0].split(":")
     with pytest.raises(ReferenceFirstIndel, match="reference first"):
         store.has([f"{chrom}:{pos}:{a2}:{a1}"])
+
+
+def _reversed_snv() -> tuple[str, str]:
+    """A passing SNV of the Test Panel: its sorted ALID and the same two alleles reversed."""
+    v = panel_data().variants()
+    snv = next(int(i) for i in passing_rows() if len(v.ref[i]) == len(v.alt[i]) == 1)
+    chrom, pos, a1, a2 = alids([snv])[0].split(":")
+    return f"{chrom}:{pos}:{a1}:{a2}", f"{chrom}:{pos}:{a2}:{a1}"
+
+
+def test_has_refuses_an_snv_spelt_with_its_alleles_reversed() -> None:
+    store = ogquery.ld.open(support.TEST_STORE)
+    held, flipped = _reversed_snv()
+    assert store.has([held]).tolist() == [True]
+    with pytest.raises(ReversedSnv, match=held):
+        store.has([flipped])
+
+
+def test_matrix_proxies_and_clump_refuse_an_snv_spelt_with_its_alleles_reversed() -> None:
+    store = ogquery.ld.open(support.TEST_STORE)
+    _, flipped = _reversed_snv()
+    with pytest.raises(ReversedSnv, match="signed"):
+        store.matrix([flipped])
+    with pytest.raises(ReversedSnv):
+        store.proxies([flipped])
+    with pytest.raises(ReversedSnv):
+        store.clump([flipped], [1.0], r2=0.1, kb=1000)
