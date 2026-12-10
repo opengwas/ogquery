@@ -14,7 +14,9 @@ import pytest
 from store_copies import TEST_STORE
 from support import alids, passing_rows
 from test_cli_clump import (
+    KB,
     NORMALISED,
+    R2,
     UNHELD,
     _clump_args,
     _cpras,
@@ -27,6 +29,7 @@ from test_cpra_store import cpra_store
 
 import ogquery.ld
 from ogquery.cli import main
+from ogquery.ld_clump_cli import clump_hits, read_hits
 
 #: The proxies window: the store's far_bp, so each query has proxies.
 PROXY_KB = 10_000
@@ -171,9 +174,10 @@ def test_normalised_keys_are_recorded_and_unheld_hits_are_absent(
         by_key = {r["alid"]: r for r in _read(Path(f"{prefix}.clumped.tsv"))}
     else:
         # Every held key has a keys row, whether or not it has a proxy: its record is there.
-        by_key = {r["alid"]: r for r in _read(Path(f"{prefix}.keys.tsv"))}
-        assert list(by_key) == keys
-        assert all(r["signed_for"] == r["alid"].split(":")[2] for r in by_key.values())
+        rows = _read(Path(f"{prefix}.keys.tsv"))
+        assert [r["alid"] for r in rows] == keys
+        assert all(r["signed_for"] == r["alid"].split(":")[2] for r in rows)
+        by_key = {r["alid"]: r for r in rows}
     for text, (key, changed) in NORMALISED.items():
         assert (by_key[key]["input_key"], by_key[key]["normalised"]) == (text, changed)
     if command == "matrix":
@@ -205,7 +209,9 @@ def test_a_cpra_store_is_asked_by_cpra(tmp_path: Path, command: str) -> None:
     if command == "matrix":
         with Path(f"{prefix}.matrix.tsv").open(encoding="utf-8") as handle:
             assert handle.readline().rstrip("\n").split("\t") == ["cpra", *cpras]
-        assert [r["cpra"] for r in _read(Path(f"{prefix}.keys.tsv"))] == cpras
+        rows = _read(Path(f"{prefix}.keys.tsv"))
+        assert [r["cpra"] for r in rows] == cpras
+        assert all(r["signed_for"] == r["cpra"].split(":")[3] for r in rows)
         return
     keyed = _read(Path(f"{prefix}.keys.tsv")) if command == "proxies" else []
     assert all(r["signed_for"] == r["cpra"].split(":")[3] for r in keyed)
@@ -271,4 +277,13 @@ def test_a_store_limit_refuses_r2_naming_it(
     argv = ["ld", "proxies", str(TEST_STORE), str(hits), str(tmp_path / "out")]
     assert main([*argv, "--r2", "0.001", "--kb", str(PROXY_KB)]) == 2
     assert "threshold_below_t_far" in capsys.readouterr().err
+    assert not list(tmp_path.glob("out.*"))
+
+
+def test_clump_hits_refuses_unranked_hits_before_writing(tmp_path: Path) -> None:
+    keys = _hits(5)[0]
+    unheld = ["X:15000000:A:G"]
+    hits = read_hits(_keys_file(tmp_path / "hits.tsv", [*keys, *unheld]), ranked=False)
+    with ogquery.ld.open(TEST_STORE) as store, pytest.raises(TypeError, match="RankedHit"):
+        clump_hits(store, hits, str(tmp_path / "out"), r2=R2, kb=KB, p1=None, p2=None)  # type: ignore[arg-type]
     assert not list(tmp_path.glob("out.*"))

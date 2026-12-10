@@ -256,7 +256,14 @@ def clump_hits(
 ) -> Written:
     """Clump `hits` against `store` with `LDStore.clump` and write its answer to
     `<prefix>.leads.tsv`, `.clumped.tsv`, `.absent.tsv` and `.unclumped.tsv` (module docstring).
-    Nothing is written when a key or the request is refused."""
+    Nothing is written when a key or the request is refused, or when a hit is not a `RankedHit`
+    (a `TypeError`, before the store is asked anything)."""
+    unranked = [hit.line for hit in hits.hits if not isinstance(hit, RankedHit)]
+    if unranked:
+        raise TypeError(
+            f"{hits.path}: lines {unranked} were read without p or score (`ranked=False`); "
+            "`clump_hits` needs hits read with `read_hits(path)`, each a RankedHit"
+        )
     spelt, unheld = resolve_hits(store, hits)
     keys = [hit.key for hit in spelt]
     with_p = p1 is not None or p2 is not None
@@ -288,31 +295,26 @@ def clump_hits(
     ]  # fmt: skip
     absent = absent_hits(spelt, unheld, got.absent)
     left_out = {**{key: ABOVE_P2 for key in got.above_p2}, **{key: UNLED for key in got.unled}}
-    unclumped = [
+    unclumped: list[list[object]] = [
         [hit.input_key, hit.key, hit.p_text, repr(hit.score), left_out[hit.key], changes_of(hit)]
         for hit in spelt
         if hit.key in left_out
     ]
-    tables = {
-        "leads": (
-            [key_column, "input_key", "p", "score", "n_in_clump", "signed_for", "normalised"],
-            leads,
-        ),
-        "clumped": (
-            [key_column, "input_key", "p", "score", "lead", "r_with_lead", "signed_for",
-             "lead_signed_for", "is_lead", "normalised"],
-            clumped,
-        ),  # fmt: skip
-        "unclumped": (["input_key", key_column, "p", "score", "reason", "normalised"], unclumped),
-    }
-    for name, (header, rows) in tables.items():
-        write_table(f"{prefix}.{name}.tsv", header, rows)
-    counts = {name: len(rows) for name, (_, rows) in tables.items()}
+    leads_header = [key_column, "input_key", "p", "score", "n_in_clump", "signed_for", "normalised"]
+    clumped_header = [
+        key_column, "input_key", "p", "score", "lead", "r_with_lead", "signed_for",
+        "lead_signed_for", "is_lead", "normalised",
+    ]  # fmt: skip
+    unclumped_header = ["input_key", key_column, "p", "score", "reason", "normalised"]
+    write_table(f"{prefix}.leads.tsv", leads_header, leads)
+    write_table(f"{prefix}.clumped.tsv", clumped_header, clumped)
+    n_absent = write_absent(prefix, key_column, absent, ranked=True)
+    write_table(f"{prefix}.unclumped.tsv", unclumped_header, unclumped)
     counts = {
-        "leads": counts["leads"],
-        "clumped": counts["clumped"],
-        "absent": write_absent(prefix, key_column, absent, ranked=True),
-        "unclumped": counts["unclumped"],
+        "leads": len(leads),
+        "clumped": len(clumped),
+        "absent": n_absent,
+        "unclumped": len(unclumped),
     }
     return Written(counts, prefix, n_normalised(spelt, unheld))
 

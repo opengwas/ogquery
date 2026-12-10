@@ -84,13 +84,13 @@ def matrix_hits(store: LDStore, hits: Hits[Hit], prefix: str) -> Written:
     got = store.matrix([hit.key for hit in spelt])  # fill is never given: NaN stays NaN
     key = key_columns(store.cpra_normal_form).key
     absent = absent_hits(spelt, unheld, got.absent)
-    gone = set(got.absent)
     held = got.variants.keys.tolist()
+    by_key = {hit.key: hit for hit in spelt}  # the matrix's own held keys, in its order
     rows = [[name, *(repr(r) for r in row)] for name, row in zip(held, got.r.tolist(), strict=True)]
     write_table(f"{prefix}.matrix.tsv", [key, *held], rows)
     counts = {
         "matrix": len(held),
-        "keys": _write_keys(store, prefix, key, [h for h in spelt if h.key not in gone]),
+        "keys": _write_keys(store, prefix, key, [by_key[name] for name in held]),
         "absent": write_absent(prefix, key, absent, ranked=False),
     }
     return Written(counts, prefix, n_normalised(spelt, unheld), "matrix")
