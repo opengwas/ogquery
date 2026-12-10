@@ -97,6 +97,8 @@ def test_ld_info_prints_the_genotype_test_store_s_own_limits(
 
 
 @pytest.mark.genotype
+# A CPRA store, opened beside the sorted Test Stores: opening is not a join, so it warns.
+@pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalForms")
 def test_ld_info_names_each_chromosome_whose_t_far_differs(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
