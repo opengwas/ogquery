@@ -1,0 +1,304 @@
+# The ogquery command line
+
+## Status
+
+Accepted on 10 Dec 2026 by the owner, after a design session, for
+[opengwas/ogquery#33](https://github.com/opengwas/ogquery/issues/33), under epic
+[opengwas/opengwasdb#450](https://github.com/opengwas/opengwasdb/issues/450). It amends the
+dependency boundary in `CLAUDE.md` (see *The boundary* below). Nothing in this record is
+built yet.
+
+## Context
+
+A GWAS Store Release is a directory of Zarr arrays, indexes and tables, and an LD Store is
+another. ogquery is what makes them usable, and it answers every query shape they support.
+But it has no command line, so every question needs Python.
+
+opengwasdb's `query-*` commands cover five of the library's shapes, with fewer options. They
+have no observed-only switch and no per-Analysis top hits. They drop the columns a Store
+lacks, and they print a traceback for a malformed identifier. opengwasdb's `ld` commands build
+LD Stores and query none of them.
+
+The owner ruled on 10 Dec 2026 that ogquery has its own command line, for GWAS Stores and LD
+Stores alike, designed for a good user experience and for coverage of everything the library
+answers. opengwasdb may keep its query commands.
+
+**Who uses it.** In order: the analyst at a terminal, then agents, then scripts. Programs keep
+calling the library: opengwasr through reticulate, and the Data API directly. Neither wraps the
+command line.
+
+**What exists to build on:**
+- **The Artifact Root.** It holds `<OGS-ID>/store.opengwasdb` for each GWAS Store and
+  `catalog/current/catalog.sqlite`.
+- **The catalogue.** opengwasdb-stores' `analysis_catalog.build` writes it, with these tables:
+  - `stores`;
+  - `analyses`, keyed `OGS-ID:analysis_id`, with a full-text index;
+  - `ld_resources`, keyed `OGL-ID`;
+  - `selection`, `counts` and `catalog_meta`.
+- **What the Stores themselves carry.** A Store's own `analyses.tsv` carries nearly every
+  `analyses` column, and its manifest carries its `OGS` ID.
+- **LD Stores carry no ID.** The registry assigns `OGL` IDs.
+- **ogquery reads no catalogue** and no environment variable.
+
+## Decision
+
+### Shape
+
+1. **Flat verbs, with the store type detected:** `ogquery phewas …`, not
+   `ogquery gwas phewas …`. A verb the store's type or layout cannot answer is refused by name.
+2. **Every query shape the library answers gets a verb.** A shape the command line needs and
+   the library lacks is added to the library first. The command line only parses its
+   arguments, calls the library and prints.
+3. **The verbs.** Each has one meaning:
+
+   | Verb | Store | Answers |
+   |---|---|---|
+   | `stores` | catalogue | every GWAS and LD resource |
+   | `catalog` | catalogue | version, build time, registry commit, counts, the file's path (`--path`), and `catalog build DIR` |
+   | `info` | either | the catalogue's row joined with the Store's manifest: tiers, Indexed Variant Subsets, Rho, Clumps; for an LD Store its provenance and the limits a request must respect (r² within and beyond `near_bp`, the largest kb) |
+   | `analyses [TEXT]` | GWAS | list Analyses, or search them across Stores |
+   | `variants` | either | the variants a Store holds, by identifier or region |
+   | `phewas` | GWAS | variants × all Analyses |
+   | `region` | GWAS | a region's variants × all Analyses |
+   | `gwas` | GWAS | Analyses × all variants (`--subset NAME` reads an Indexed Variant Subset) |
+   | `lookup` | GWAS | variants × Analyses |
+   | `top-hits` | GWAS | hits at a threshold; Clump Leads by default |
+   | `cis` | GWAS, Ragged | Analyses whose probe or TSS lies in a region |
+   | `rho` | GWAS, Dense or Hybrid | Rho for pairs, one Analysis's row, or the matrix |
+   | `clump` | LD | clump a list of hits |
+   | `proxies` | LD | proxies for variants |
+   | `ld` | LD | r between variants, or across a region |
+
+   `clump` always means clumping a list you supply against an LD Store. A GWAS Store's stored
+   Clumps are read through `top-hits`.
+
+### Naming stores
+
+4. **A store is named by a path, or by a catalogue ID**: `OGS-…` for a GWAS Store, `OGL-…` for
+   an LD Store.
+   - IDs are looked up in the catalogue of the root given by `--root`, or else by
+     `OGQUERY_ROOT`. On IEU hosts that is `/data/opengwasdb/stores-0.4.0`.
+   - An ID with no root, or one the catalogue doesn't hold, is refused by name.
+   - The root is never assumed to be a local directory, except by `catalog build`, so that an
+     `https://` root can be added later. It is out of scope now.
+5. **Stores are given with `-s/--store`, which can be repeated.** Without it:
+   - a GWAS verb asks every served GWAS Store in the catalogue, so `ogquery phewas rs1234`
+     searches everything;
+   - an LD verb uses the catalogue's default LD Store for `--ancestry`, which must then be
+     given.
+
+   With no store, and no catalogue to choose from, the command is refused, saying how to give
+   one.
+6. **Several Stores per call.** These verbs accept several Stores:
+   - `phewas`, `region`, `variants`, `top-hits` and `analyses`;
+   - and, by finding the Store that holds the Analysis, `gwas`, `lookup` and `rho`.
+
+   Each row carries its `store_id`, and each Store's misses are reported. Stores are asked one
+   at a time, in catalogue order, and each Store's rows print as soon as it answers. On a
+   terminal only, progress (`OGS-00012 (3/15)`) goes to stderr. Concurrency waits until it is
+   measured to be needed.
+7. **An Analysis ID held by several Stores is refused**, naming them. `OGS-…:analysis_id`, the
+   catalogue's own key, is accepted wherever an Analysis ID is.
+
+### The catalogue
+
+8. **`ogquery.catalog` reads and builds catalogues**, with the standard library's `sqlite3`
+   (see *The boundary*).
+   - `ogquery catalog build DIR` finds the GWAS and LD Stores under `DIR`. It reads their
+     manifests, their `analyses.tsv` and the LD provenance, and writes
+     `DIR/catalog/catalog.sqlite` in the Artifact Root's schema.
+   - It runs only when asked. A query never writes a file.
+9. **A stale catalogue is refused.** Each Store a command touches is checked to be present,
+   with the catalogue's Release ID. A mismatch is refused, naming the Store and
+   `ogquery catalog build`.
+10. **One owner for the catalogue's schema.**
+    - ogquery owns the schema and the builder for what Stores carry: `stores`, `analyses` and
+      the search index.
+    - opengwasdb-stores' `build_catalog` calls ogquery's builder. It then adds what only the
+      registry knows: `selection`, status, `ld_resources` with their `OGL` IDs (served or
+      default), and licence.
+    - The reader treats those registry tables as optional. Against a catalogue without them,
+      `stores` shows those columns as NA and hides nothing.
+11. **IDs in a catalogue without the registry tables.**
+    - GWAS Stores keep their `OGS` ID, taken from the manifest.
+    - LD Stores are named by label or by path.
+    - `--ancestry` picks the only LD Store for that ancestry. Where there are several, it is
+      refused, asking for `-s`.
+12. **The catalogue verbs.**
+    - `stores` lists GWAS and LD resources in one table. Its columns are: `id`, `kind` (gwas,
+      ld_store, genotype_store, ld_panel), `label`, `status`, ancestry, layout or
+      representation, N or `n_analyses`, completion state, `has_hm3`, `has_rho` and location.
+      - It lists servable resources by default. `--all` adds excluded and retired ones, with
+        the reason.
+      - Filters: `--kind`, `--ancestry` and `--status`.
+    - `analyses [TEXT]` searches the full-text index, with the filters `--store`,
+      `--ancestry` and `--trait`. With `-s PATH` and no catalogue, it lists that Store's
+      `analyses.tsv`.
+    - There is no raw-SQL verb.
+
+### Inputs
+
+13. **Lists of variants and Analyses** can be given in three ways:
+    - as space-separated arguments;
+    - with `--variants-from FILE` or `--analyses-from FILE`, where `FILE` may be `-` for stdin.
+      A file holds one ID per line, or is a TSV or CSV whose column is found from its header
+      (`variant`, `cpra`, `rsid`, `snp`, `analysis_id`), with `--column NAME` otherwise. The
+      header matching may land after the rest;
+    - for `lookup`, variants are positional and Analyses use `-a/--analysis`, which can be
+      repeated.
+
+    So `ogquery top-hits --unclumped OGS-00009:ukb-b-19953 | ogquery phewas --variants-from -`
+    works.
+14. **Identifiers are taken as the library takes them**: rsIDs (lowercase `rs`) and CPRAs, with
+    `chr` stripped and `23` read as X. There is no case correction.
+    - A CPRA with REF and ALT swapped is a miss. Its stderr line names the CPRA the Store
+      holds, and nothing is flipped.
+    - **One exception: the hits `clump`, `proxies` and `ld` read.** They accept a key in either
+      allele order, as people write keys in summary statistics (the owner, 10 Dec 2026, keeping
+      what opengwas/ogquery#43 built). Reading those inputs is a declared step. The output names
+      the allele each r is signed for. The library still refuses a reversed key.
+15. **A region is one argument, `CHR:START-END`.** It is 1-based and inclusive, and allows
+    `chr` and thousands commas. `--around VARIANT` is later.
+
+### Outputs
+
+16. **On a terminal**, the output is an aligned table of the first 50 rows, then a line giving
+    the row count and how to see them all. **Piped or redirected**, it is every row as TSV.
+    `--format table|tsv|json` overrides either. Under `json` the output is JSON Lines, one
+    object per row, and errors and misses also go to stderr as JSON.
+17. **Every table prints all of its columns.** There is no column selection.
+18. **One association schema**, on every Store and every verb:
+    `store_id, analysis_id, analysis_label, rsid, chromosome, position, cpra, ref, alt, z, se,
+    beta, p, log10_p, eaf, n, r2_pred, effective_n, association_status`.
+    - A column a Store lacks is NA, never dropped. For example, `r2_pred` is NA on an
+      Observed-Only Store.
+19. **Imputed cells are returned by default.** `association_status` and `r2_pred` mark them, and
+    `--observed-only` drops them.
+20. **p-values print exactly**, below the range of a double too: for example `3.2e-412`, worked
+    out from log10 p. `log10_p` is printed beside it.
+
+### Top hits and Clumps
+
+21. **`--threshold`** takes any value up to the highest stored tier. The smallest stored tier at
+    or above it is read, and filtered to p ≤ threshold. A value above the highest tier is
+    refused, naming the tiers.
+22. **`top-hits` returns Clump Leads by default**, read from the stored Clumps. `--unclumped`
+    returns every hit.
+    - **Exactness.** Filtering the stored 5e-8 Clumps to a stricter threshold is exact. Every
+      hit's lead is stronger than the hit, so the lead passes any filter the hit passes.
+    - **No stored Clumps, no clumped answer.** Where no Clumps are stored, the clumped default
+      is refused, naming `--unclumped` and `clump`. That covers a threshold looser than 5e-8,
+      and a Store not yet clumped. ogquery manages no pinned LD Store and never clumps on the
+      fly here.
+23. **`top-hits` rows add four columns** to the association schema:
+    - `lead_cpra`, which is the row's own CPRA on a lead row;
+    - `r_with_lead`;
+    - `n_in_clump`;
+    - `ld_store`.
+
+    `--unclumped` keeps those columns, so every hit names its lead.
+
+### LD verbs
+
+24. **`clump`.**
+    - **Input:** hits with a variant column and `z`, or `p` / `log10_p`. `top-hits --unclumped`
+      output works as it is. Hits are ranked by |z|, or else by log10 p.
+    - **plink2's thresholds:** `--p1` (may lead) and `--p2` (may join, not lead).
+    - **Output:** one row per input hit, with its lead, its r with that lead, and a status:
+      `lead`, `clumped`, `below_p2`, or `absent` with the reason (not in the Store, or on a
+      contig the Store doesn't hold). The counts go to stderr.
+    - **Defaults:** the stored Clumps' configuration. That is r² = the LD Store's `t_far`,
+      8,000 kb, and p1 = p2 = 5e-8, so `top-hits --unclumped | clump -` reproduces `top-hits`.
+    - A setting the LD Store cannot answer is refused, naming its limits.
+25. **`proxies VARIANT… --r2 0.8 --window 500kb`** prints one row per pair: variant, proxy, r, r²
+    and distance. GWAS verbs never fall back to proxies; you pipe them instead.
+26. **`ld` and `rho`** print one row per pair: `a, b, r` for `ld`, and `a, b, rho, support` for
+    `rho`. `--square` prints the labelled matrix.
+
+### Failures and stability
+
+27. **No traceback for a user error.** Each refusal is one stderr line that names the problem
+    and the fix. This covers a malformed identifier, an unknown Analysis, an unstored
+    threshold, a shape the layout cannot answer, a stale catalogue and a missing root.
+    `--debug` shows a bug's traceback.
+28. **Exit codes:**
+    - 0: answered;
+    - 1: nothing found (every identifier asked for missed);
+    - 2: a usage error;
+    - 3: refused.
+29. **A contract.** The verbs, their options, the columns and the exit codes are documented. A
+    test pins every verb's header, and changing any of them is a `breaking` changelog entry.
+    Every `--help` ends with a worked example.
+
+### Rendering, and opengwasdb
+
+30. **ogquery owns the rendering**: columns, TSV, JSON Lines, the miss and alias diagnostics,
+    and the exit codes. opengwasdb's `query-*` commands call it and stay. Where they differ
+    from it today, they change to match. That means JSON Lines rather than one array, all
+    columns, and exact p-values rather than `<1e-300`.
+
+### The boundary
+
+31. **argparse, and no new dependency.** The command line uses the standard library's
+    `argparse`, so a Clean Install (`pip install ogquery`) is unchanged and the `ogquery`
+    command is wherever the package is. Typer was considered. It would bring Rich, Pygments,
+    markdown-it-py, mdurl, shellingham and annotated-doc into every environment that holds
+    ogquery, the Data API's and opengwasr's among them, for completion and coloured help.
+32. **One amendment to `CLAUDE.md`'s boundary.** `ogquery/catalog/` alone may import the
+    standard library's `sqlite3`, because the catalogue is SQLite. No Store's read path imports
+    it. `import ogquery`, opening a Store Release and reading one load no `sqlite3`, and
+    `tests/unit/test_store_reader_imports.py` keeps checking that. This is the second exception,
+    after `ogquery/ld/genotypes/` (ADR 0002, amended).
+
+## Starting point: what opengwas/ogquery#46 built
+
+Epic opengwas/ogquery#37's PR, opengwas/ogquery#46, built the first commands before this record
+was written. It added:
+- clumped Top Hits in the library (#38);
+- `clump` with p1 and p2 (#41);
+- public names (#39, #40);
+- `ogquery ld info|clump|proxies|matrix` and `ogquery top-hits` (#42–#45).
+
+Its library work stands. Its commands are where the build starts, and these choices change
+to match this record:
+
+| | #46 | This record |
+|---|---|---|
+| Layout | `ogquery ld info`, `ld clump`, `ld proxies`, `ld matrix` | flat: `info`, `clump`, `proxies`, `ld` (decisions 1, 3) |
+| `clump`, `proxies`, `ld` output | files under `OUT_PREFIX.{…}.tsv` | one table on stdout, counts on stderr (decisions 16, 24) |
+| `--r2`, `--kb` | required | default to the stored Clumps' configuration (decision 24) |
+| `top-hits` | one `--analysis`; clumped only with `--clump`, on the spot against `--ld-store` | clumped by default from stored Clumps only; `--unclumped`; several Analyses and Stores; any threshold up to the highest tier (decisions 13, 21–23) |
+| Naming stores | a path | a path or a catalogue ID (decision 4) |
+| JSON | `--json` | `--format table\|tsv\|json` (decision 16) |
+
+Nobody uses those commands yet, so changing them now breaks no one. Decision 29's contract
+starts with the build of this record.
+
+## Consequences
+
+- **The library gains what the verbs need (decision 2):**
+  - `phewas` over several variants, and `gwas` over several Analyses;
+  - `top_hits` over several Analyses, with any threshold up to the highest tier;
+  - clumped Top Hits over several Analyses, read from stored Clumps. #46 built the library
+    half (#38), and the command line reads only stored Clumps (decision 22);
+  - exact p from log10;
+  - `ogquery.catalog`.
+- **The boundary's wording changes with the code.** The pull request that adds
+  `ogquery/catalog/` also adds decision 32's exception to `CLAUDE.md`, to `CONTRIBUTING.md`
+  ("Dependencies") and to `tests/unit/test_store_reader_imports.py`.
+- **opengwasdb-stores' `build_catalog` changes.** It calls `ogquery.catalog`'s builder for the
+  `stores` and `analyses` tables, and the query walkthrough moves to `ogquery`.
+- **opengwasdb's `query-*` output changes** to ogquery's rendering (decision 30). That is a
+  documentation change in opengwasdb-stores too.
+- **No completion.** There is no shell completion, and help text is the only discoverability,
+  so it carries the examples.
+- **Clumped is the default, so `top-hits` refuses on every Store without stored Clumps.** That
+  is every 0.4.0 Store until opengwas/opengwasdb#570's milestone is met.
+- **ogquery#33's stopgap**, `/data/opengwasdb/ld-clump-panukb/clump_panukb.py`, has a README
+  pointing to the command since #43. It moves to `ogquery clump` with the reshape.
+- **Acceptance:**
+  - every verb works on a published 0.4.0 Store of each layout it serves;
+  - each refusal in decision 27 is observed;
+  - `top-hits --unclumped | clump -` reproduces `top-hits` on a completed Store;
+  - `catalog build` on a copy of two Stores matches the Artifact Root's catalogue rows for
+    them.
