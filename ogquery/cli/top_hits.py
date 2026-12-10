@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -33,11 +33,12 @@ from ogquery.cli.inputs import ANALYSIS_HEADERS, read_identifiers
 from ogquery.clumped_top_hits import (
     ClumpConfiguration,
     ClumpedTopHits,
-    ClumpUnavailable,
+    clump_leads,
+    stored_clumps_of,
     with_stored_leads,
 )
 from ogquery.release import VariantTableReaderRequired
-from ogquery.render import ANSWERED, TOP_HIT_COLUMNS, is_terminal, render_rows
+from ogquery.render import ANSWERED, TOP_HIT_COLUMNS, is_terminal, render_rows, write_error
 from ogquery.top_hits import CLUMPS_THRESHOLD
 
 if TYPE_CHECKING:
@@ -71,7 +72,8 @@ def add_parser(
         "Dense or Hybrid Store refuses a looser one, and a Ragged Store scans for it",
     )  # fmt: skip
     parser.add_argument(
-        "--unclumped", action="store_true",
+        "--unclumped",
+        action="store_true",
         help="every hit with its lead, not only the Clump Leads; the only answer where no "
         "Clumps are stored",
     )
@@ -87,10 +89,13 @@ def _configuration(item: ClumpConfiguration | None) -> str | None:
 
 
 def top_hit_rows(
-    release_store_id: str, query: _StoreQueryBase, answer: ClumpedTopHits
+    release_store_id: str,
+    query: _StoreQueryBase,
+    answer: ClumpedTopHits,
+    sizes: np.ndarray,
 ) -> list[Mapping[str, object]]:
     """The rows of `answer` under `TOP_HIT_COLUMNS`: each hit as `resolve` names it, and its
-    lead's CPRA, r, clump size and LD Store, NA for a hit in no clump."""
+    lead's CPRA, r, clump size (`sizes`, 0 for none) and LD Store, NA for a hit in no clump."""
     resolve = query.resolve
     resolved = list(resolve(answer.associations, include_variant_info=True))
     led = np.flatnonzero(answer.lead_variant_index >= 0)
@@ -105,7 +110,6 @@ def top_hit_rows(
                 "this Store names its variants by ALID, not CPRA, and lead_cpra has no CPRA "
                 "to print: use --unclumped on a Store with no Clumps, or a 0.4.0 Store"
             )
-    sizes = answer.n_in_clump
     rows: list[Mapping[str, object]] = []
     for i, row in enumerate(resolved):
         cells = {k: (None if v == "." else v) for k, v in row.items()}
@@ -119,12 +123,15 @@ def top_hit_rows(
     return rows
 
 
-def _analyses(arguments: argparse.Namespace) -> Sequence[str] | None:
+def _named(arguments: argparse.Namespace) -> list[str] | None:
+    """The Analyses asked for, None for none named (every Analysis). A file with no IDs is
+    refused, not read as every Analysis."""
     named = list(arguments.analyses)
     if arguments.analyses_from is not None:
-        named += read_identifiers(
-            arguments.analyses_from, ANALYSIS_HEADERS, column=arguments.column
-        )
+        found = read_identifiers(arguments.analyses_from, ANALYSIS_HEADERS, column=arguments.column)
+        if not found and not named:
+            raise Refused(f"{arguments.analyses_from} holds no Analysis IDs")
+        named += found
     return named or None
 
 
@@ -137,43 +144,56 @@ def run(arguments: argparse.Namespace) -> int:
     except VariantTableReaderRequired as error:
         raise Refused(f"cannot open {arguments.store}: {error}") from error
     with query:
-        ids = _analyses(arguments)
+        named = _named(arguments)
+        every = [row["analysis_id"] for row in query.analyses_table().values()]
         if arguments.unclumped:
-            answer = with_stored_leads(
-                query.top_hits(analysis_ids=ids, threshold=threshold),
-                _stored_clumps(query, min(threshold, CLUMPS_THRESHOLD), ids),
-            )
+            hits = query.top_hits(analysis_ids=named, threshold=threshold)
+            stored, _ = stored_clumps_of(query, named or every, min(threshold, CLUMPS_THRESHOLD))
+            answer = with_stored_leads(hits, stored)
+            sizes = answer.n_in_clump
         else:
-            answer = _clumped(query, threshold, ids)
-        rows = top_hit_rows(release.manifest.store_id, query, answer)
-        if not arguments.unclumped:  # sized with their members, then the members dropped
-            rows = [row for row, status in zip(rows, answer.clump_status, strict=True)
-                    if status != "member"]
+            stored = _clumped(query, threshold, named, every, format=arguments.format)
+            answer, sizes = clump_leads(stored)
+        rows = top_hit_rows(release.manifest.store_id, query, answer, sizes)
     render_rows(
-        sys.stdout, TOP_HIT_COLUMNS, rows, format=arguments.format,
+        sys.stdout,
+        TOP_HIT_COLUMNS,
+        rows,
+        format=arguments.format,
         terminal=is_terminal(sys.stdout),
     )
     return ANSWERED
 
 
-def _stored_clumps(
-    query: _StoreQueryBase, threshold: float, ids: Sequence[str] | None
-) -> ClumpedTopHits | None:
-    """The stored Clumps at `threshold` (at most the Clumps' tier), None where the Store has
-    none for these Analyses."""
-    try:
-        return query.top_hits(analysis_ids=ids, clump=True, threshold=threshold)
-    except ClumpUnavailable:
-        return None
-
-
-def _clumped(query: _StoreQueryBase, threshold: float, ids: Sequence[str] | None) -> ClumpedTopHits:
+def _clumped(
+    query: _StoreQueryBase,
+    threshold: float,
+    named: list[str] | None,
+    every: list[str],
+    *,
+    format: str | None,
+) -> ClumpedTopHits:
+    """The stored Clumps' answer for the Analyses asked for. An Analysis named and holding none
+    is refused by name; with none named, those holding none are skipped, one stderr line naming
+    them, and a Store where none holds any is refused."""
     how = "use --unclumped for every hit, or `ogquery clump` to clump them against an LD Store"
+    ids = named or every
+    # Above the Clumps' tier there are none to read; a Dense or Hybrid Store above its highest
+    # tier refuses naming its tiers (`UnstoredThresholdError`), asked of one Analysis.
+    stored, missing = stored_clumps_of(
+        query, ids[:1] if threshold > CLUMPS_THRESHOLD else ids, threshold
+    )
     if threshold > CLUMPS_THRESHOLD:
         raise Refused(
             f"Clumps are stored at {STORED} only, and threshold {threshold:g} is looser: {how}"
         )
-    try:
-        return query.top_hits(analysis_ids=ids, clump=True, threshold=threshold)
-    except ClumpUnavailable as error:
-        raise Refused(f"{error}; no Clumps are stored for them: {how}") from error
+    if stored is None or (missing and named):
+        raise Refused(f"no Clumps are stored for {', '.join(missing)}: {how}")
+    if missing:
+        write_error(
+            sys.stderr,
+            f"skipped {len(missing)} Analyses with no stored Clumps: {', '.join(missing)}",
+            format=format,
+            error="skipped",
+        )
+    return stored

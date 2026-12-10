@@ -33,6 +33,7 @@ from ogquery.top_hits import (
 )
 
 if TYPE_CHECKING:
+    from ogquery.facade import _StoreQueryBase
     from ogquery.ld import LDStore
 
 # The lead markers of a clump, as opengwasdb's `clumps.py` stores them (opengwasdb ADR 0106): a
@@ -173,6 +174,32 @@ def concatenate(parts: Sequence[ClumpedTopHits], empty: Associations) -> Clumped
         np.concatenate([part.source for part in parts]),
         tuple(chain.from_iterable(part.ld_store for part in parts)),
     )
+
+
+def stored_clumps_of(
+    query: _StoreQueryBase, analysis_ids: Sequence[str], threshold: float
+) -> tuple[ClumpedTopHits | None, list[str]]:
+    """The stored Clumps' answer at `threshold` for each of `analysis_ids`, in Analysis order,
+    asked one Analysis at a time: an Analysis with none stored (`ClumpUnavailable`) is returned
+    by ID in the second place and answers nothing, and does not hide the others'. None where
+    none of them has any. An unknown Analysis raises `UnknownAnalysisError`."""
+    index = {row["analysis_id"]: i for i, row in query.analyses_table().items()}
+    parts, missing = [], []
+    for one in sorted(set(analysis_ids), key=lambda each: index.get(each, -1)):
+        try:
+            parts.append(query.top_hits(analysis_id=one, clump=True, threshold=threshold))
+        except ClumpUnavailable:
+            missing.append(one)
+    return (concatenate(parts, parts[0].associations) if parts else None), missing
+
+
+def clump_leads(answer: ClumpedTopHits) -> tuple[ClumpedTopHits, np.ndarray]:
+    """The Clump Leads of `answer` and the hits no clump holds (absent from the LD Store,
+    imputed, ambiguous): every row but a member, so a strong hit with no LD is never hidden. The
+    second is each remaining row's `n_in_clump`, counted before the members went."""
+    sizes = answer.n_in_clump
+    kept = np.flatnonzero(answer.clump_status != "member")
+    return answer._take(kept), sizes[kept]
 
 
 def with_stored_leads(hits: Associations, stored: ClumpedTopHits | None) -> ClumpedTopHits:
