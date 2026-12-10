@@ -8,6 +8,11 @@ Accepted on 10 Dec 2026 by the owner, after a design session, for
 dependency boundary in `CLAUDE.md` (see *The boundary* below). Nothing in this record is
 built yet.
 
+It was first numbered 0004, beside [ADR 0004](./0004-the-command-line-is-ogquery-s-and-uses-argparse.md),
+which opengwas/ogquery#46 recorded the same day. It is 0005, and supersedes that record's
+grouping by Store kind and its exit status for a refusal. *The amendment* at the end changes
+decisions 5, 8, 9, 11, 23, 27 and 28.
+
 ## Context
 
 A GWAS Store Release is a directory of Zarr arrays, indexes and tables, and an LD Store is
@@ -302,3 +307,40 @@ starts with the build of this record.
   - `top-hits --unclumped | clump -` reproduces `top-hits` on a completed Store;
   - `catalog build` on a copy of two Stores matches the Artifact Root's catalogue rows for
     them.
+
+## Amendment: settled before the build (10 Dec 2026)
+
+The owner settled these on 10 Dec 2026, when #33 was split into tickets, after the design was
+checked against `main` and the Artifact Root's catalogue. Each overrides the decision it names.
+
+- **No stale-catalogue check for now (decisions 9 and 27).** The catalogue's `stores` table holds
+  no Release ID to compare against, and rebuilding a catalogue is fast. Decision 9 is deferred,
+  and decision 27's stale-catalogue refusal goes with it. What a verb answers is always read from
+  the Store itself: an ID names `<root>/<OGS-ID>/store.opengwasdb`, and each row's columns come
+  from that Store. Only what is read from the catalogue can be out of date: `stores`, `catalog`,
+  `analyses` and `info`'s catalogue row. Adding the check later needs a Release ID column in the
+  schema.
+- **A verb across several Stores skips the Stores that cannot answer it (decisions 1, 5 and 6).**
+  With no `-s`, a GWAS verb asks every served GWAS Store. A Store whose layout cannot answer the
+  verb is skipped: `cis` on a Dense or Hybrid Store, `rho` on a Ragged one, `--subset` on a
+  Ragged one. One stderr line names the Stores skipped and why. A Store named with `-s` that
+  cannot answer is still refused by name (decision 1). Where no Store can answer, the call is
+  refused.
+- **The LD Store for `--ancestry` (decisions 5 and 11).** It is the catalogue's default for that
+  ancestry where one is marked. Otherwise it is the one `ld_resources` row of kind `ld_store` and
+  status `served` for that ancestry. With none or several, the call is refused, naming the
+  candidates and `-s`. Against a catalogue without the registry tables, decision 11 stands.
+- **Where a catalogue lives (decision 8).** IDs are read from `ROOT/catalog/current/catalog.sqlite`.
+  `catalog build DIR` writes that same path, `DIR/catalog/current/catalog.sqlite`, replacing the
+  file atomically, so `--root DIR` reads what it built. Where `DIR/catalog/current` is a symbolic
+  link, the root's catalogue is versioned by opengwasdb-stores, and `catalog build` refuses,
+  naming `build_catalog`.
+- **`n_in_clump` counts the hits that pass the threshold (decision 23).** Filtering the stored
+  5e-8 Clumps to a stricter threshold then gives exactly what clumping from scratch at that
+  threshold gives, with the stored Clumps' configuration. Under `--unclumped` at a threshold
+  looser than 5e-8, a hit no stored Clump holds has NA in `lead_cpra`, `r_with_lead`,
+  `n_in_clump` and `ld_store`.
+- **Exit codes (decision 28).** 1 means only that every identifier asked for missed. An empty
+  answer to a question that names no identifier is 0: no Top Hits at a threshold, an empty
+  region, an `analyses` search that matches nothing. A malformed identifier is a refusal, so it
+  exits 3 (decision 27).
