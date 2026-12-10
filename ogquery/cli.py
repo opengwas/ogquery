@@ -28,6 +28,7 @@ import sys
 from collections.abc import Sequence
 
 import ogquery.ld
+from ogquery import top_hits_cli
 from ogquery.ld.format import InputError, Refusal
 from ogquery.ld.store.reader import PartnerRowsMissing
 from ogquery.ld_clump_cli import clump_hits, read_hits
@@ -200,6 +201,7 @@ def _parser() -> argparse.ArgumentParser:
     matrix.add_argument("hits", help=key_help)
     matrix.add_argument("out_prefix", help="writes OUT_PREFIX.{matrix,absent}.tsv")
     matrix.set_defaults(run=_ld_matrix)
+    top_hits_cli.add_parser(commands).set_defaults(run=top_hits_cli.run)
     return parser
 
 

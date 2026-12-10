@@ -162,6 +162,23 @@ ogquery ld matrix STORE hits.tsv out/bmi
 `--r2` and `--kb` have no default, and a request the store's limits refuse exits 2 with the
 refusal. Each run prints one line to stderr naming each file and its count.
 
+Top Hits come as a TSV on stdout, in genomic order:
+
+```bash
+ogquery top-hits RELEASE --analysis ID [--threshold 5e-8]
+ogquery top-hits RELEASE --analysis ID --clump [--ld-store STORE] [--r2 R2] [--kb KB]
+```
+
+Each row has its key (`alid` or `cpra`, as the release spells it), `z`, `se`, `p` and
+`association_status`: the names `ogquery ld clump` reads, so the output can be piped into it
+unchanged. `--clump` adds `lead_<key>`, the signed `r`, `clump_status`, `source` (`stored` or
+`computed`) and `ld_store` (the LD Store's name, `r2` and `kb`); `lead_<key>` and `r` are empty
+outside a clump. With none of `--ld-store`, `--r2`, `--kb` the stored Clumps are read; an Analysis
+with none and no `--ld-store` is refused. `--threshold` is the library's default, the stored tier, if not given; a Dense or Hybrid
+release refuses a tier it does not store, and a Ragged release scans for it. An unknown Analysis, a
+refused or unopenable release or LD Store, or `--ld-store`, `--r2` or `--kb` without `--clump`
+exits 2 with the reason on stderr.
+
 ## Develop
 
 ```bash
