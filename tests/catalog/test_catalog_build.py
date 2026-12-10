@@ -15,13 +15,14 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
-from catalog_fixture import LD_TEST_STORE, RELEASES, SQL
+from catalog_fixture import LD_TEST_STORE, PLACED, RELEASES, fill
 
 import ogquery.ld
 from ogquery.catalog import CatalogRefusal, build_catalog
@@ -34,16 +35,14 @@ pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalF
 HERE = Path(__file__).resolve().parent
 SCHEMA = HERE / "artifact_root_schema.json"
 ARTIFACT_ROOT = Path("/data/opengwasdb/stores-0.4.0")
-#: The contract-bundle release each OGS ID names here, as `catalog_fixture.PLACED`.
-PLACED = {
-    "OGS-90001": "dense_ranges",
-    "OGS-90002": "hybrid_completed",
-    "OGS-90003": "ragged_observed",
-}
+WINDOWS = sys.platform == "win32"
 
-#: The columns of `stores` only the registry knows: no manifest carries them (the ticket).
+#: The columns of `stores` whose values, given a registry, are the registry's. No manifest carries
+#: them, but for `reference_assembly` and, in a Ragged release, `n_associations`, which are the
+#: manifest's without a registry.
 REGISTRY_STORE_COLUMNS = (
-    "label", "description", "status", "superseded_by", "access_posture", "n_associations",
+    "label", "description", "status", "superseded_by", "access_posture", "reference_assembly",
+    "n_associations",
     "store_bytes", "has_hm3", "has_rho", "n_top_hits", "opengwasdb_version",
     "source_snapshot_id", "accepted_at", "validated_at", "notes",
 )  # fmt: skip
@@ -57,21 +56,25 @@ REGISTRY_ANALYSIS_COLUMNS = (
 #: Each placed Store's `stores` columns, as its manifest and its library open them.
 STORE_ROWS = {
     "OGS-90001": {
-        "layout": "dense", "completion_state": "observed_only", "reference_assembly": "GRCh38",
-        "association_coverage": "gwas", "n_analyses": 1, "n_variants": 8,
-        "format_version": "0.3.0",
+        "layout": "dense", "completion_state": "observed_only", "association_coverage": "gwas",
+        "n_analyses": 1, "n_variants": 8, "format_version": "0.3.0",
     },
     "OGS-90002": {
         "layout": "hybrid", "completion_state": "reference_completed",
-        "reference_assembly": "GRCh38", "association_coverage": "gwas", "n_analyses": 2,
-        "n_variants": 400, "format_version": "0.3.0",
-    },
-    "OGS-90003": {
-        "layout": "ragged", "completion_state": "observed_only", "reference_assembly": "GRCh38",
-        "association_coverage": "cis", "n_analyses": 2, "n_variants": 600,
+        "association_coverage": "gwas", "n_analyses": 2, "n_variants": 400,
         "format_version": "0.3.0",
     },
+    "OGS-90003": {
+        "layout": "ragged", "completion_state": "observed_only", "association_coverage": "cis",
+        "n_analyses": 2, "n_variants": 600, "format_version": "0.3.0",
+    },
 }  # fmt: skip
+#: What each placed Store's manifest gives without a registry, in place of the registry's.
+MANIFEST_ROWS = {
+    "OGS-90001": {"reference_assembly": "GRCh38", "n_associations": None},
+    "OGS-90002": {"reference_assembly": "GRCh38", "n_associations": None},
+    "OGS-90003": {"reference_assembly": "GRCh38", "n_associations": 1196},
+}
 #: The `analyses.tsv` columns the catalogue carries, and each placed Analysis's values in them.
 STORE_ANALYSIS_COLUMNS = (
     "analysis_label", "trait_ontology_id", "trait_ontology_label", "tissue", "context",
@@ -88,14 +91,48 @@ ANALYSIS_ROWS = {
     "OGS-90003:a": {"trait_chr": "1", "trait_bp": 1020000, "sample_size": 50000, **_SD},
     "OGS-90003:b": {"trait_chr": "1", "trait_bp": 1020000, "sample_size": 50000, **_SD},
 }
-#: The three NOT NULLs a catalogue built without the registry drops, and nothing else.
-RELAXED = {
-    '    "status" TEXT NOT NULL,': '    "status" TEXT,',
-    "    \"trait_class\" TEXT NOT NULL CHECK (trait_class IN ('phenotype', 'molecular')),":
-        "    \"trait_class\" TEXT CHECK (trait_class IN ('phenotype', 'molecular')),",
-    '    "label_from_source" INTEGER NOT NULL CHECK (label_from_source IN (0, 1))':
-        '    "label_from_source" INTEGER CHECK (label_from_source IN (0, 1))',
-}  # fmt: skip
+#: `analyses`' DDL without the registry: the Artifact Root's, less the NOT NULLs of `status`,
+#: `trait_class` and `label_from_source`.
+RELAXED_ANALYSES = """CREATE TABLE analyses (
+    "id" TEXT PRIMARY KEY,
+    "store_id" TEXT NOT NULL REFERENCES stores(store_id),
+    "analysis_id" TEXT NOT NULL,
+    "status" TEXT,
+    "listed" INTEGER NOT NULL CHECK (listed IN (0, 1)),
+    "analysis_label" TEXT,
+    "source_label" TEXT,
+    "source_analysis_id" TEXT,
+    "trait_ontology_id" TEXT,
+    "trait_ontology_label" TEXT,
+    "trait_ontology_mapping_method" TEXT,
+    "tissue" TEXT,
+    "context" TEXT,
+    "trait_chr" TEXT,
+    "trait_bp" INTEGER,
+    "assigned_ancestry" TEXT,
+    "ancestry_assignment_method" TEXT,
+    "source_ancestry_label" TEXT,
+    "sample_size_kind" TEXT,
+    "sample_size_scope" TEXT,
+    "sample_size" INTEGER,
+    "n_cases" INTEGER,
+    "n_controls" INTEGER,
+    "stored_effect_scale" TEXT,
+    "original_effect_scale" TEXT,
+    "original_sd" REAL,
+    "original_sd_method" TEXT,
+    "maf_threshold" REAL,
+    "info_score_threshold" REAL,
+    "license" TEXT,
+    "publication_doi" TEXT,
+    "publication_pmid" TEXT,
+    "consortium" TEXT,
+    "first_author" TEXT,
+    "outcome_type" TEXT CHECK (outcome_type IN ('binary', 'continuous')),
+    "trait_class" TEXT CHECK (trait_class IN ('phenotype', 'molecular')),
+    "ancestry_category" TEXT,
+    "label_from_source" INTEGER CHECK (label_from_source IN (0, 1))
+)"""
 
 
 # -- placing Stores and reading catalogues ---------------------------------------------------
@@ -103,8 +140,8 @@ RELAXED = {
 
 def _place(directory: Path, *, ld: dict[str, Path] | None = None, own_ids: bool = True) -> Path:
     """Copy each placed release to `directory/<OGS-ID>/store.opengwasdb`, its manifest's
-    `store_id` made that ID (a contract release's is its own), and link each LD Store in `ld`
-    at `directory/ld/<name>`."""
+    `store_id` made that ID (a contract release's is its own), and each LD Store in `ld` to
+    `directory/<its relative path>`."""
     for store_id, release in PLACED.items():
         target = directory / store_id / "store.opengwasdb"
         shutil.copytree(RELEASES / release, target)
@@ -113,9 +150,8 @@ def _place(directory: Path, *, ld: dict[str, Path] | None = None, own_ids: bool 
             data = json.loads(manifest.read_text(encoding="utf-8"))
             data["store_id"] = store_id
             manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    for name, store in (ld or {}).items():
-        (directory / "ld").mkdir(exist_ok=True)
-        (directory / "ld" / name).symlink_to(store, target_is_directory=True)
+    for relative, store in (ld or {}).items():
+        shutil.copytree(store, directory / relative)
     return directory
 
 
@@ -150,7 +186,7 @@ def fixture_catalogue() -> Iterator[sqlite3.Connection]:
     """`catalog.sql` in memory: the registry's values and the rows they sit in."""
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
-    db.executescript(SQL.read_text(encoding="utf-8"))
+    fill(db)
     yield db
     db.close()
 
@@ -219,6 +255,8 @@ def test_with_the_registry_each_row_is_the_store_s_and_the_registry_s(
         {"store_id": store_id, **registry["stores"][store_id], **STORE_ROWS[store_id]}
         for store_id in PLACED
     ]
+    # The registry's, not the manifest's (1196, GRCh38): `catalog.sql`'s rows say so.
+    assert (stores[2]["n_associations"], stores[2]["reference_assembly"]) == (60, None)
     expected = []
     for id_, own in ANALYSIS_ROWS.items():
         given = registry["analyses"][id_]
@@ -245,6 +283,19 @@ def test_a_registry_that_misses_an_analysis_is_refused(
     assert not (directory / "catalog").exists()
 
 
+def test_an_analysis_with_no_id_is_refused_naming_its_store_and_line(tmp_path: Path) -> None:
+    directory = _place(tmp_path / "root")
+    table = directory / "OGS-90002" / "store.opengwasdb" / "analyses.tsv"
+    lines = table.read_text(encoding="utf-8").splitlines(keepends=True)
+    cells = lines[2].split("\t")
+    cells[1] = " "
+    lines[2] = "\t".join(cells)
+    table.write_text("".join(lines), encoding="utf-8")
+    with pytest.raises(CatalogRefusal, match=r"OGS-90002.*line 3.*analysis_id"):
+        build_catalog(directory)
+    assert not (directory / "catalog").exists()
+
+
 def test_the_registry_s_stores_alone_are_catalogued(
     tmp_path: Path, fixture_catalogue: sqlite3.Connection
 ) -> None:
@@ -264,7 +315,9 @@ def test_the_registry_s_stores_alone_are_catalogued(
 @pytest.fixture(scope="module")
 def built(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The placed Stores and the LD Test Store, built with no registry input."""
-    directory = _place(tmp_path_factory.mktemp("built"), ld={"test-EUR.store": LD_TEST_STORE})
+    directory = _place(
+        tmp_path_factory.mktemp("built"), ld={"ld/test-EUR.store": LD_TEST_STORE}
+    )
     build_catalog(directory)
     return directory
 
@@ -280,12 +333,8 @@ def test_without_the_registry_the_ddl_differs_by_the_three_relaxed_not_nulls(
         if row["name"] != "analyses":
             assert row == expected
             continue
-        assert expected["sql"].count("NOT NULL") == 6  # id's and listed's stay
-        relaxed = expected["sql"]
-        for before, after in RELAXED.items():
-            assert relaxed.count(before) == 1
-            relaxed = relaxed.replace(before, after)
-        assert row["sql"] == relaxed
+        assert row["sql"] == RELAXED_ANALYSES
+        assert expected["sql"].count("NOT NULL") == RELAXED_ANALYSES.count("NOT NULL") + 3
 
 
 def test_without_the_registry_every_store_column_is_the_store_s_and_the_rest_null(
@@ -300,9 +349,12 @@ def test_without_the_registry_every_store_column_is_the_store_s_and_the_rest_nul
             {"key": "registry", "value": "none"}
         ]
     assert stores == [
-        {"store_id": store_id, **dict.fromkeys(REGISTRY_STORE_COLUMNS), **STORE_ROWS[store_id]}
+        {
+            "store_id": store_id, **dict.fromkeys(REGISTRY_STORE_COLUMNS),
+            **STORE_ROWS[store_id], **MANIFEST_ROWS[store_id],
+        }
         for store_id in PLACED
-    ]
+    ]  # fmt: skip
     assert [row["id"] for row in analyses] == list(ANALYSIS_ROWS)
     for row in analyses:
         own = ANALYSIS_ROWS[row["id"]]
@@ -319,7 +371,7 @@ def test_without_the_registry_an_ld_store_is_a_row_keyed_by_its_label(built: Pat
         (row,) = _rows(db, "SELECT * FROM ld_resources")
     given = {key: value for key, value in row.items() if value is not None}
     assert given == {
-        "ld_id": "test-EUR", "label": "test-EUR", "kind": "ld_store", "ancestry": "EUR",
+        "ld_id": "ld/test-EUR", "label": "ld/test-EUR", "kind": "ld_store", "ancestry": "EUR",
         "location": str(built / "ld" / "test-EUR.store"), "near_bp": 3000000,
         "far_bp": 10000000, "t_far": 0.027421052631578947, "t_partner": 0.01,
     }  # fmt: skip
@@ -347,6 +399,7 @@ def test_a_rebuild_replaces_the_catalogue(tmp_path: Path) -> None:
         assert [row["id"] for row in catalog.resources()] == ["OGS-90001", "OGS-90002"]
 
 
+@pytest.mark.skipif(WINDOWS, reason="a symbolic link needs a privilege on Windows")
 def test_a_symlinked_current_is_refused_naming_build_catalog(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -388,7 +441,7 @@ def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> list[str]:
 def test_catalog_build_prints_what_it_built(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    directory = _place(tmp_path / "root", ld={"test-EUR.store": LD_TEST_STORE})
+    directory = _place(tmp_path / "root", ld={"ld/test-EUR.store": LD_TEST_STORE})
     record = json.loads(
         "\n".join(_run(capsys, "catalog", "build", str(directory), "--format", "json"))
     )
@@ -409,7 +462,8 @@ def test_root_on_the_built_directory_answers_stores(
         f"{built}/OGS-90002/store.opengwasdb\tNA",
         f"OGS-90003\tgwas\tNA\tNA\tNA\tragged\t2\tobserved_only\tNA\tNA\t"
         f"{built}/OGS-90003/store.opengwasdb\tNA",
-        f"test-EUR\tld_store\ttest-EUR\tNA\tEUR\tNA\tNA\tNA\tNA\tNA\t{built}/ld/test-EUR.store\tNA",
+        "ld/test-EUR\tld_store\tld/test-EUR\tNA\tEUR\tNA\tNA\tNA\tNA\tNA\t"
+        f"{built / 'ld' / 'test-EUR.store'}\tNA",
     ]
 
 
@@ -451,32 +505,66 @@ def test_ancestry_picks_the_only_ld_store_for_it(
     assert (by_ancestry.out, by_ancestry.err) == (by_path.out, by_path.err)
     assert len(by_ancestry.out.splitlines()) == 4
     with Catalog(str(built)) as catalog:
-        assert catalog.ld_store_for("EUR") == "test-EUR"
+        assert catalog.ld_store_for("EUR") == "ld/test-EUR"
         with pytest.raises(CatalogRefusal, match="AFR"):
             catalog.ld_store_for("AFR")
 
 
+def test_an_ld_store_is_named_by_its_label(
+    capsys: pytest.CaptureFixture[str], built: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the registry, `-s LABEL` names the LD Store with that label (decision 11), where
+    LABEL is no path."""
+    monkeypatch.chdir(built.parent)
+    keys = _keys()
+    assert main(["ld", "--root", str(built), "-s", "ld/test-EUR", *keys]) == ANSWERED
+    by_label = capsys.readouterr()
+    assert main(["ld", "-s", str(LD_TEST_STORE), *keys]) == ANSWERED
+    by_path = capsys.readouterr()
+    assert (by_label.out, by_label.err) == (by_path.out, by_path.err)
+    assert len(by_label.out.splitlines()) == 4
+
+
 @pytest.mark.genotype
-def test_ancestry_with_two_ld_stores_for_it_is_refused_naming_them(
+def test_ancestry_passes_over_a_genotype_store(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The LD Store and the Genotype Store are both EUR: without the registry, neither is
-    chosen."""
+    """The LD Store and the Genotype Store are both EUR, and a Genotype Store is no candidate:
+    `--ancestry EUR` is the LD Store, as the registry's rule picks an `ld_store`."""
     import genotype_answers  # tests/ld's: a copy beside the inputs it pins, their mtimes kept
 
-    genotypes = genotype_answers.place(tmp_path / "genotypes")
-    directory = _place(
-        tmp_path / "root",
-        ld={"test-EUR.store": LD_TEST_STORE, "test-EUR-genotypes.store": genotypes},
-    )
+    directory = _place(tmp_path / "root", ld={"ld/test-EUR.store": LD_TEST_STORE})
+    genotype_answers.place(directory / "genotypes")
     build_catalog(directory)
     with Catalog(str(directory)) as catalog:
         kinds = {row["id"]: row["kind"] for row in catalog.resources()}
-    assert kinds["test-EUR-genotypes"] == "genotype_store"
+        assert catalog.ld_store_for("EUR") == "ld/test-EUR"
+    assert kinds["genotypes/genotype-store"] == "genotype_store"
+    keys = _keys()
+    assert main(["ld", "--root", str(directory), "--ancestry", "EUR", *keys]) == ANSWERED
+    by_ancestry = capsys.readouterr()
+    assert main(["ld", "-s", str(LD_TEST_STORE), *keys]) == ANSWERED
+    assert by_ancestry.out == capsys.readouterr().out
+
+
+def test_two_ld_stores_with_one_name_build_and_ancestry_refuses_naming_them(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """As the published EUR LD Store and Genotype Store share `hgdp1kgp-v2-EUR-k10.store`: each
+    is labelled by its path under DIR. Two EUR LD Stores leave `--ancestry EUR` to `-s`."""
+    directory = _place(
+        tmp_path / "root",
+        ld={"a/test-EUR.store": LD_TEST_STORE, "b/test-EUR.store": LD_TEST_STORE},
+    )
+    build_catalog(directory)
+    with Catalog(str(directory)) as catalog:
+        assert [row["id"] for row in catalog.resources(kind="ld_store")] == [
+            "a/test-EUR", "b/test-EUR",
+        ]  # fmt: skip
     assert main(["ld", "--root", str(directory), "--ancestry", "EUR", *_keys()]) == REFUSED
     err = capsys.readouterr().err
-    assert "test-EUR (ld_store" in err
-    assert "test-EUR-genotypes (genotype_store" in err
+    assert "a/test-EUR (ld_store" in err
+    assert "b/test-EUR (ld_store" in err
     assert "-s" in err
     assert err.count("\n") == 1
 
@@ -494,11 +582,9 @@ PUBLISHED = ["OGS-00011", "OGS-00012"]
 )
 def test_the_artifact_root_s_rows_are_reproduced(tmp_path: Path) -> None:
     """With the registry's values for two published Stores, the builder writes the Artifact
-    Root catalogue's schema and its rows for them, but for `stores.reference_assembly`: today's
-    catalogue reads it from Validation Records, which hold none (opengwasdb#294), and the
-    builder from the manifest, which holds GRCh38."""
+    Root catalogue's schema and its rows for them, whole."""
     directory = tmp_path / "root"
-    for store_id in PUBLISHED:
+    for store_id in PUBLISHED:  # linked, not copied: a Store is gigabytes, and IEU hosts are Linux
         (directory / store_id).mkdir(parents=True)
         (directory / store_id / "store.opengwasdb").symlink_to(
             ARTIFACT_ROOT / store_id / "store.opengwasdb", target_is_directory=True
@@ -521,8 +607,6 @@ def test_the_artifact_root_s_rows_are_reproduced(tmp_path: Path) -> None:
         stores = _rows(db, "SELECT * FROM stores ORDER BY store_id")
         analyses = _rows(db, "SELECT * FROM analyses ORDER BY rowid")
         assert _rows(db, "SELECT * FROM selection ORDER BY rowid") == registry["selection"]
-    assert [row.pop("reference_assembly") for row in stores] == ["GRCh38", "GRCh38"]
-    assert [row.pop("reference_assembly") for row in want_stores] == [None, None]
     assert stores == want_stores
     assert len(analyses) == 3317 + 1669
     assert analyses == want_analyses

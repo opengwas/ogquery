@@ -56,6 +56,16 @@ def is_catalog_id(name: str) -> bool:
     return _ID.fullmatch(name) is not None
 
 
+def is_gwas_id(name: str) -> bool:
+    """Whether `name` is a GWAS Store's catalogue ID, `OGS-…`."""
+    return is_catalog_id(name) and name.startswith("OGS-")
+
+
+def gwas_location(root: str, store_id: str) -> str:
+    """Where the root `root` holds the GWAS Store `store_id`: `ROOT/<OGS-ID>/store.opengwasdb`."""
+    return f"{root.rstrip('/')}/{store_id}/store.opengwasdb"
+
+
 def build_catalog(directory: str | Path, registry: Registry | None = None) -> Path:
     """Write the catalogue of the Stores under `directory` to
     `directory/catalog/current/catalog.sqlite`, with the registry's values or without them, and

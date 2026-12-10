@@ -17,8 +17,9 @@ the registry's `selection`, `ld_resources` and registry-only columns, which may 
 
 A catalogue `ogquery catalog build` wrote without the registry's values carries `NO_REGISTRY` in
 `catalog_meta` (opengwas/ogquery#55): its registry columns are NULL, so NA, `selection` is empty,
-hiding nothing, and each LD Store is keyed by its label. `--ancestry` then picks the only LD
-Store or Genotype Store for that ancestry, whatever its status (decision 11).
+hiding nothing, and each LD Store is keyed by its label, which `-s LABEL` names
+(`label_location`). `--ancestry` then picks the only `ld_store` for that ancestry, whatever its
+status (decision 11).
 
 `resources()` hides what is not servable unless `every`: a GWAS Store whose `selection` decision
 is `excluded` or `refused`, and a `retired` LD resource. What is read from the catalogue can be out
@@ -40,6 +41,7 @@ from ogquery.catalog import (
     NO_REGISTRY,
     STORE_COLUMNS,
     CatalogRefusal,
+    gwas_location,
 )  # fmt: skip
 from ogquery.opening import is_http
 
@@ -180,7 +182,7 @@ class Catalog:
         return None
 
     def _gwas_location(self, store_id: str) -> str:
-        return f"{self.root.rstrip('/')}/{store_id}/store.opengwasdb"
+        return gwas_location(self.root, store_id)
 
     def _ld_row(self, ld_id: str) -> dict[str, Any] | None:
         if not self._has("ld_resources"):
@@ -211,9 +213,9 @@ class Catalog:
     def ld_store_for(self, ancestry: str) -> str:
         """The `OGL` ID of the LD Store `--ancestry ancestry` names (the amendment): the one
         marked default for it, or else the one `ld_store` that is `served`; in a catalogue built
-        without the registry, the label of its one LD Store or Genotype Store for that ancestry
-        (decision 11). With none or several, refused, naming the candidates (its LD and
-        Genotype Stores) and `-s`."""
+        without the registry, the label of its one `ld_store` for that ancestry, whatever its
+        status (decision 11): a Genotype Store is named with `-s`, as there. With none or
+        several, refused, naming the candidates (its LD and Genotype Stores) and `-s`."""
         if not self._has("ld_resources"):
             raise CatalogRefusal(
                 f"the catalogue at {self.path} holds no LD resources, so none for --ancestry "
@@ -225,7 +227,8 @@ class Catalog:
         ))  # fmt: skip
         defaults = [row for row in rows if row["default"] == 1]
         served = [row for row in rows if row["kind"] == "ld_store" and row["status"] == "served"]
-        chosen = rows if self.without_registry else defaults if defaults else served
+        stores = [row for row in rows if row["kind"] == "ld_store"]
+        chosen = stores if self.without_registry else defaults if defaults else served
         if len(chosen) == 1:
             return str(chosen[0]["ld_id"])
         if self.without_registry:
@@ -404,3 +407,17 @@ class Catalog:
         order = "rank, a.id" if match is not None else "a.id"
         sql = f"SELECT {listed} FROM {source} WHERE {' AND '.join(where)} ORDER BY {order}"
         return list(self._rows(sql, tuple(parameters)))
+
+
+def label_location(root: str, name: str) -> str | None:
+    """Where the LD Store labelled `name` is, in the catalogue `root` holds where it was built
+    without the registry (decision 11: an LD Store is named by its label or its path). None where
+    the root holds no catalogue, the catalogue has the registry's IDs, or no store has that
+    label: `name` is then a path, for its opener to refuse."""
+    if is_http(root) or not Path(f"{root.rstrip('/')}/{CATALOG_FILE}").is_file():
+        return None
+    with Catalog(root) as catalog:
+        if not catalog.without_registry:
+            return None
+        row = catalog._ld_row(name)
+    return None if row is None else str(row["location"])

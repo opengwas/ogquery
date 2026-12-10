@@ -345,18 +345,24 @@ checked against `main` and the Artifact Root's catalogue. Each overrides the dec
   2. What only the registry knows is an input to the public `ogquery.catalog.build_catalog`,
      never guessed: the `analyses` columns no `analyses.tsv` carries (`status`, `listed`,
      `source_label` and nine more), the `stores` columns no manifest carries, `selection`,
-     `counts`, `ld_resources` and the registry's `catalog_meta`. The Store gives the rest, its
-     `reference_assembly` among them, and `id` and `store_id` follow from it.
+     `counts`, `ld_resources` and the registry's `catalog_meta`. So are `stores.reference_assembly`
+     and `stores.n_associations`, which today's catalogue reads from the registry (NULL and the
+     Validation Record's count today), so that its rows stay today's. The Store gives the rest,
+     and `id` and `store_id` follow from it.
   3. `catalog build DIR` has no registry input, so it cannot fill `status`, `trait_class` or
      `label_from_source` without inventing data (4,443 molecular Analyses have no `trait_chr`).
      Its catalogue drops NOT NULL on those three and is otherwise the same DDL. It writes NULL
      in every registry column but `listed`, which is 1, so nothing is hidden, and
-     `catalog_meta` marks it (`registry` = `none`).
+     `reference_assembly` and `n_associations`, which it reads from the manifest (the latter
+     where its provenance records one, as a Ragged release's does). `catalog_meta` marks it
+     (`registry` = `none`).
   4. Without the registry each LD Store or Genotype Store under `DIR` is an `ld_resources` row
-     keyed by its label, its directory's name less `.store`. Its `kind`, `ancestry`, `location`
-     and limits come from its provenance and `LDStore`; nothing is marked default. On the
-     marker, the reader applies decision 11: `--ancestry` picks the only LD Store or Genotype
-     Store for that ancestry, whatever its status.
+     keyed by its label, its path under `DIR` less `.store`, unique by construction (the
+     published EUR LD Store and Genotype Store share a directory name). Its `kind`, `ancestry`,
+     `location` and limits come from its provenance and `LDStore`; nothing is marked default. On
+     the marker, the reader applies decision 11: `-s LABEL` names a store by its label, where
+     LABEL is no path, and `--ancestry` picks the only row of kind `ld_store` for that ancestry,
+     whatever its status, as the registry's rule does. A Genotype Store is named with `-s`.
 - **`n_in_clump` counts the hits that pass the threshold (decision 23).** Filtering the stored
   5e-8 Clumps to a stricter threshold then gives exactly what clumping from scratch at that
   threshold gives, with the stored Clumps' configuration. Under `--unclumped` at a threshold

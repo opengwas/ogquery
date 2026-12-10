@@ -7,14 +7,16 @@ before it called this one, so the catalogue it now builds through ogquery is tod
 `ogquery.catalog.reader` reads either.
 
 What a Store carries is read from the Store, opened by the library: each GWAS Store at
-`DIRECTORY/<OGS-ID>/store.opengwasdb` gives its `stores` row's `STORE_COLUMNS` from its manifest
-(`n_analyses` its `analyses.tsv`'s rows, `n_variants` its Variant Axis's length) and its
-`analyses` rows' `STORE_ANALYSIS_COLUMNS` from its `analyses.tsv`. What only the registry knows is
-`registry`, given by the caller and never guessed:
+`DIRECTORY/<OGS-ID>/store.opengwasdb` gives its `stores` row's layout, completion state, coverage
+and format version from its manifest, `n_analyses` from its `analyses.tsv`'s rows and
+`n_variants` from its Variant Axis's length, and its `analyses` rows' `STORE_ANALYSIS_COLUMNS`
+from its `analyses.tsv`; an Analysis with no `analysis_id` is refused. What only the registry
+knows is `registry`, given by the caller and never guessed:
 
-- `stores`: by Store ID, each Store's `REGISTRY_STORE_COLUMNS`. Its Stores are the ones
-  catalogued: one under the directory it does not list (an excluded one) is left out, and one it
-  lists that the directory does not hold is refused;
+- `stores`: by Store ID, each Store's `REGISTRY_STORE_COLUMNS`, `reference_assembly` and
+  `n_associations` among them, as today's catalogue has them (the owner, 10 Dec 2026). Its
+  Stores are the ones catalogued: one under the directory it does not list (an excluded one) is
+  left out, and one it lists that the directory does not hold is refused;
 - `analyses`: by catalogue ID (`OGS-…:analysis_id`), each Analysis's `REGISTRY_ANALYSIS_COLUMNS`,
   for exactly the catalogued Stores' Analyses. Where its `label_from_source` is 1, the Analysis's
   label is its `source_label` (its Release Manifest gave none);
@@ -22,14 +24,16 @@ What a Store carries is read from the Store, opened by the library: each GWAS St
   in the order given; `catalog_meta`: its keys and values.
 
 Without `registry` (decision 10, settled for #55), every GWAS Store under the directory is
-catalogued and every registry column is NULL but `listed`, which is 1: nothing is hidden. Three
-columns the registry alone fills, `status`, `trait_class` and `label_from_source`, lose their NOT
-NULL, and nothing else in the DDL changes. `catalog_meta` holds `built_at` and the `NO_REGISTRY`
-marker, by which the reader applies decision 11. Each LD Store or Genotype Store under the
-directory, outside the GWAS Stores and `catalog/`, is opened with `ogquery.ld.open` and is an
-`ld_resources` row keyed by its label, its directory's name less `.store`: its `kind`, its
-panel's `ancestry`, its `location`, and its limits `near_bp`, `far_bp`, `t_far` and `t_partner`
-(NULL for a store with no Partner Rows). Nothing is a default.
+catalogued. Every registry column is NULL, but `listed`, which is 1, so nothing is hidden, and
+`reference_assembly` and `n_associations`, which are the manifest's (`n_associations` where its
+provenance records one, as a Ragged release's does). Three columns the registry alone fills,
+`status`, `trait_class` and `label_from_source`, lose their NOT NULL, and nothing else in the DDL
+changes. `catalog_meta` holds `built_at` and the `NO_REGISTRY` marker, by which the reader applies
+decision 11. Each LD Store or Genotype Store under the directory, outside the GWAS Stores and
+`catalog/`, is opened with `ogquery.ld.open` and is an `ld_resources` row keyed by its label, its
+path under the directory less `.store` (`ld/hgdp1kgp-v2-EUR-k10`), unique by construction: its
+`kind`, its panel's `ancestry`, its `location`, and its limits `near_bp`, `far_bp`, `t_far` and
+`t_partner` (NULL for a store with no Partner Rows). Nothing is a default.
 
 The file is written beside its target and moved over it (`os.replace`), so a reader sees the old
 catalogue or the new one. A `catalog/current` that is a symbolic link is opengwasdb-stores'
@@ -40,9 +44,7 @@ written.
 
 from __future__ import annotations
 
-import json
 import os
-import re
 import sqlite3
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
@@ -54,13 +56,16 @@ from typing import Any, TypedDict
 
 import ogquery.ld
 from ogquery.analyses import read_analyses
-from ogquery.catalog import CATALOG_FILE, NO_REGISTRY, CatalogRefusal
-from ogquery.encoding.plan import UnsupportedEncoding
-from ogquery.format import UnsupportedFormatVersion
-from ogquery.guard import ReleaseIdUnknown
+from ogquery.catalog import (
+    CATALOG_FILE,
+    NO_REGISTRY,
+    CatalogRefusal,
+    gwas_location,
+    is_gwas_id,
+)  # fmt: skip
+from ogquery.cli.common import OPENING_REFUSALS
 from ogquery.ld.store.reader import PartnerRowsMissing
 from ogquery.release import StoreRelease, open_release
-from ogquery.rsid_index import MalformedRsidIndex
 
 #: The Artifact Root's DDL, verbatim (`sqlite_master` of catalogue version 9d839832983a0a34):
 #: its tables, then the search index over the rows, then its indexes and the listing view.
@@ -215,14 +220,12 @@ RELAXED = {
     '"label_from_source" INTEGER NOT NULL CHECK': '"label_from_source" INTEGER CHECK',
 }
 
-#: The `stores` columns a Store's manifest and library give.
-STORE_COLUMNS = (
-    "store_id", "layout", "completion_state", "reference_assembly", "association_coverage",
-    "n_analyses", "n_variants", "format_version",
-)  # fmt: skip
-#: The `stores` columns only the registry knows.
+#: The `stores` columns whose values, given a registry, are the registry's: those no manifest
+#: carries, and `reference_assembly` and `n_associations`, which today's catalogue reads from the
+#: registry and a catalogue built without it from the manifest (module docstring).
 REGISTRY_STORE_COLUMNS = (
-    "label", "description", "status", "superseded_by", "access_posture", "n_associations",
+    "label", "description", "status", "superseded_by", "access_posture", "reference_assembly",
+    "n_associations",
     "store_bytes", "has_hm3", "has_rho", "n_top_hits", "opengwasdb_version",
     "source_snapshot_id", "accepted_at", "validated_at", "notes",
 )  # fmt: skip
@@ -245,17 +248,7 @@ REGISTRY_ANALYSIS_COLUMNS = (
     "trait_class", "ancestry_category", "label_from_source",
 )  # fmt: skip
 
-_STORE_ID = re.compile(r"OGS-[0-9]+")
 _INT64 = (-(2**63), 2**63 - 1)
-#: What refuses opening a Store Release (as `ogquery.cli.common.OPENING_REFUSALS`).
-_OPENING_REFUSALS = (
-    OSError,
-    json.JSONDecodeError,
-    UnsupportedFormatVersion,
-    UnsupportedEncoding,
-    ReleaseIdUnknown,
-    MalformedRsidIndex,
-)
 #: Who versions a catalogue whose `catalog/current` is a symbolic link.
 VERSIONED_BY = "opengwasdb-stores' `build_catalog`"
 
@@ -304,7 +297,6 @@ def build_catalog(directory: str | Path, registry: Registry | None = None) -> Pa
         meta = {"built_at": built_at, NO_REGISTRY[0]: NO_REGISTRY[1]}
     else:
         meta = registry["catalog_meta"]
-    tables = TABLES if registry is not None else tuple(_relaxed(sql) for sql in TABLES)
     current.mkdir(parents=True, exist_ok=True)
     target = root / CATALOG_FILE
     handle, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=current)
@@ -312,8 +304,7 @@ def build_catalog(directory: str | Path, registry: Registry | None = None) -> Pa
     try:
         db = sqlite3.connect(temporary)
         try:
-            for sql in tables:
-                db.execute(sql)
+            create_tables(db, relaxed=registry is None)
             _insert(db, "stores", store_rows)
             _insert(db, "analyses", analysis_rows)
             _insert(db, "ld_resources", ld_rows, complete=registry is None)
@@ -321,8 +312,7 @@ def build_catalog(directory: str | Path, registry: Registry | None = None) -> Pa
                 _insert(db, "selection", registry["selection"])
                 _insert(db, "counts", registry["counts"])
             _insert(db, "catalog_meta", [{"key": k, "value": v} for k, v in meta.items()])
-            for sql in (*SEARCH, *INDEXES):
-                db.execute(sql)
+            index(db)
             db.commit()
         except sqlite3.IntegrityError as error:
             raise CatalogRefusal(f"a value the catalogue's schema refuses: {error}") from error
@@ -335,10 +325,20 @@ def build_catalog(directory: str | Path, registry: Registry | None = None) -> Pa
     return target
 
 
-def _relaxed(sql: str) -> str:
-    for before, after in RELAXED.items():
-        sql = sql.replace(before, after)
-    return sql
+def create_tables(db: sqlite3.Connection, *, relaxed: bool = False) -> None:
+    """Create the catalogue's tables in `db`, `TABLES`; `relaxed`, a catalogue built without the
+    registry, drops the NOT NULLs only the registry fills (`RELAXED`)."""
+    for sql in TABLES:
+        for before, after in RELAXED.items() if relaxed else ():
+            sql = sql.replace(before, after)
+        db.execute(sql)
+
+
+def index(db: sqlite3.Connection) -> None:
+    """Build the search index over the rows `db` holds, then the indexes and the listing view:
+    `SEARCH` and `INDEXES`, after the rows, as today's builder does."""
+    for sql in (*SEARCH, *INDEXES):
+        db.execute(sql)
 
 
 def _insert(
@@ -371,22 +371,19 @@ def _insert(
 
 def _gwas_directories(root: Path) -> list[str]:
     """The names of `root`'s `OGS-…` entries, in order."""
-    return sorted(name for name in os.listdir(root) if _STORE_ID.fullmatch(name))
+    return sorted(name for name in os.listdir(root) if is_gwas_id(name))
 
 
 def _gwas_stores(root: Path) -> dict[str, Path]:
-    """Every `ROOT/<OGS-ID>/store.opengwasdb`, by its ID."""
-    return {
-        name: root / name / "store.opengwasdb"
-        for name in _gwas_directories(root)
-        if (root / name / "store.opengwasdb").is_dir()
-    }
+    """Every GWAS Store the root holds where the reader finds it (`gwas_location`), by its ID."""
+    locations = {name: Path(gwas_location(str(root), name)) for name in _gwas_directories(root)}
+    return {name: path for name, path in locations.items() if path.is_dir()}
 
 
 def _open(store_id: str, path: Path) -> StoreRelease:
     try:
         release = open_release(path)
-    except _OPENING_REFUSALS as error:
+    except OPENING_REFUSALS as error:
         raise CatalogRefusal(f"cannot open {store_id} at {path}: {error}") from error
     if release.manifest.store_id != store_id:
         raise CatalogRefusal(
@@ -409,7 +406,6 @@ def _gwas_rows(
             "store_id": store_id,
             "layout": manifest.primary_layout.value,
             "completion_state": manifest.completion_state.value,
-            "reference_assembly": manifest.reference_assembly,
             "association_coverage": manifest.association_coverage.value,
             "n_analyses": len(table),
             "n_variants": release.variant_axis(aliases=False).n_variants,
@@ -417,8 +413,11 @@ def _gwas_rows(
         }
         given = None if registry is None else registry["stores"][store_id]
         own = _registry_values("stores", store_id, given, REGISTRY_STORE_COLUMNS)
+        if given is None:
+            own["reference_assembly"] = manifest.reference_assembly
+            own["n_associations"] = _recorded_count(store_id, manifest.provenance)
         store_rows.append({**store, **own})
-        analysis_rows.extend(_analysis_rows(store_id, table, registry))
+        analysis_rows.extend(_analysis_rows(store_id, release.analyses_path, table, registry))
     if registry is not None:
         catalogued = {row["id"] for row in analysis_rows}
         unknown = sorted(set(registry["analyses"]) - catalogued)
@@ -428,6 +427,19 @@ def _gwas_rows(
                 + (f" and {len(unknown) - 5} more" if len(unknown) > 5 else "")
             )
     return store_rows, analysis_rows
+
+
+def _recorded_count(store_id: str, provenance: Mapping[str, Any]) -> int | None:
+    """The `n_associations` a manifest's provenance records, None where it records none; one
+    that is no count is refused."""
+    count = provenance.get("n_associations")
+    if count is None:
+        return None
+    if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= _INT64[1]:
+        raise CatalogRefusal(
+            f"{store_id}'s manifest records n_associations {count!r}, which is no count"
+        )
+    return count
 
 
 def _registry_values(
@@ -450,10 +462,15 @@ def _registry_values(
 
 
 def _analysis_rows(
-    store_id: str, table: Sequence[Mapping[str, str]], registry: Registry | None
+    store_id: str, source: Path, table: Sequence[Mapping[str, str]], registry: Registry | None
 ) -> Iterator[dict[str, Any]]:
-    for row in table:
+    for line, row in enumerate(table, start=2):
         analysis_id = (row.get("analysis_id") or "").strip()
+        if not analysis_id:
+            raise CatalogRefusal(
+                f"{store_id}: {source}, line {line}, has no analysis_id, and an Analysis is "
+                "catalogued by its ID"
+            )
         id_ = f"{store_id}:{analysis_id}"
         given = None
         if registry is not None:
@@ -505,7 +522,7 @@ def _typed(id_: str, column: str, kind: str, cell: str | None) -> Any:
 def _ld_locations(root: Path) -> Iterator[Path]:
     """Every directory under `root` that holds a `zarr.json`, outside the GWAS Stores and
     `catalog/`, a linked one included; none beneath one."""
-    skipped = {root / "catalog", *(root / name for name in _gwas_directories(root))}
+    skipped = {root / Path(CATALOG_FILE).parts[0], *map(root.joinpath, _gwas_directories(root))}
     pending = [root]
     while pending:
         directory = pending.pop()
@@ -519,15 +536,8 @@ def _ld_locations(root: Path) -> Iterator[Path]:
 
 
 def _ld_rows(root: Path) -> Iterator[dict[str, Any]]:
-    labels: dict[str, Path] = {}
     for location in sorted(_ld_locations(root)):
-        label = location.name.removesuffix(".store")
-        if label in labels:
-            raise CatalogRefusal(
-                f"two LD Stores are labelled {label}, {labels[label]} and {location}: an LD "
-                "Store's label is its directory's name less .store, and names one store"
-            )
-        labels[label] = location
+        label = location.relative_to(root).as_posix().removesuffix(".store")
         with ogquery.ld.open(str(location)) as store:
             try:
                 t_partner: float | None = store.t_partner
