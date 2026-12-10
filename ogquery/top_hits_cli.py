@@ -67,8 +67,9 @@ def add_parser(
     parser.add_argument("--analysis", required=True, metavar="ID", help="the analysis_id")
     parser.add_argument(
         "--threshold", type=float, default=None,
-        help="the p-value tier; the library's default, the stored tier, if not given. A Dense or "
-        "Hybrid release refuses a tier it does not store; a Ragged release scans for it",
+        help="the p-value threshold; the library's default, 5e-8, if not given. It is read from "
+        "the tightest stored tier at or above it and cut there. A Dense or Hybrid release "
+        "refuses one looser than every tier it stores; a Ragged release scans for it",
     )
     parser.add_argument("--clump", action="store_true", help="clump the Top Hits")
     parser.add_argument("--ld-store", metavar="STORE", help="clump against this LD Store")

@@ -410,7 +410,13 @@ class TopHitClumper:
         analysis: Mapping[str, str],
         *,
         writer_order: np.ndarray | None,
+        whole: bool = True,
     ) -> ClumpedTopHits:
+        """One Analysis's Top Hits, clumped: by its stored Clumps (`parts`) where they answer,
+        else on the fly. `whole` says whether `associations` are the stored Clumps' rows, every
+        row of the tier's slice; when not -- a tighter threshold cut some -- the stored Clumps
+        only say how to clump (their window, and the ancestry an Unassigned Analysis is
+        clumped as), and the rows are clumped on the fly (#59)."""
         require_space(self.axis.index_space, associations.variant_space, "Top-Hit variants")
         require_space(
             IndexSpace(self.release.manifest.identity, ANALYSIS),
@@ -432,7 +438,7 @@ class TopHitClumper:
             associations, held, writer_order=writer_order, identity=identity,
             ancestry=ancestry, kb=kb,
             reference_assembly=self.release.manifest.reference_assembly, where=where,
-        )
+        ) if whole else None
         primary = self.options.ld_store or self.options.ld_stores.get(ancestry)
         secondary = {
             chrom: store for chrom, stores in (

@@ -89,6 +89,8 @@ PUBLIC_NAMES: dict[str, tuple[str, ...]] = {
         "NOT_CLUMPED",
     ),
     "ogquery.ld.format": ("ReleaseForm",),
+    # ogquery's own (#59): the query semantics the Data API and a Local Source share.
+    "ogquery.ordering": ("Rank", "genome_key", "rank_top_hits", "strength"),
     "ogquery.associations": (
         "Associations",
         "Cells",

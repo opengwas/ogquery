@@ -29,18 +29,23 @@ TOP_HIT_THRESHOLDS = (5e-8, 5e-6, 5e-4)
 
 
 class UnstoredThresholdError(ValueError):
-    """A Dense or Hybrid query named a threshold the release stores no Top-Hit tier for.
+    """A Dense or Hybrid query named a threshold looser than every Top-Hit tier the release
+    stores.
 
     A Dense or Hybrid release answers `top_hits` from its tiers and never scans the grid
-    (#483): at OGS-00016's scale a scan is hours. The error names the thresholds
-    the release does store, so the caller can ask one of them. `fields` is what a reader
-    of the Store Reader contract compares (#474); the message is for people.
+    (#483): at OGS-00016's scale a scan is hours. Any threshold at or below a stored tier is
+    answered, from the tightest such tier, cut at the threshold (`index_tier`, #59); only one
+    no tier is that loose is refused. The error names the thresholds the release does store,
+    so the caller can ask within them. `fields` is what a reader of the Store Reader contract
+    compares (#474); the message is for people.
     """
 
     def __init__(self, threshold: float, stored: list[float]) -> None:
         self.threshold = threshold
         self.stored = list(stored)
         named = ", ".join(f"{t:g}" for t in self.stored) or "none"
+        # The contract bundle holds this message word for word (`tests/contract/expected/`):
+        # it changes only with opengwasdb's bundle.
         super().__init__(
             f"threshold {threshold:g} is not a stored top-hit tier of this release "
             f"(stored: {named}); a Dense or Hybrid release answers top_hits at a "
@@ -52,6 +57,19 @@ class UnstoredThresholdError(ValueError):
         return {"threshold": self.threshold, "stored": self.stored}
 
 
+def index_tier(threshold: float, stored: Iterable[float] = TOP_HIT_THRESHOLDS) -> float | None:
+    """The stored tier a query at `threshold` reads: the tightest at or above it, None when no
+    tier of `stored` is that loose (#59).
+
+    The tier holds every hit with two-sided p at or below its own threshold, so cutting its rows
+    at `threshold` (|z| >= `ogquery.stats.z_critical`) gives exactly the hits with p <=
+    `threshold`, as the index build would place them. A tier is never chosen by rounding the
+    threshold to its key: 4.6e-8 would read the 5e-8 tier whole, and 1e-7 no tier at all.
+    """
+    looser = [tier for tier in stored if tier >= threshold]
+    return min(looser) if looser else None
+
+
 def threshold_key(threshold: float) -> str:
     """Stable Zarr group key for a p-value threshold."""
 
@@ -59,9 +77,11 @@ def threshold_key(threshold: float) -> str:
 
 
 def selects_clumps_tier(threshold: float) -> bool:
-    """Whether `threshold` selects the tier that can carry Clumps: the tier a query reads is
-    chosen by its key (`threshold_key`), so any threshold keyed as `CLUMPS_THRESHOLD` is."""
-    return threshold_key(threshold) == threshold_key(CLUMPS_THRESHOLD)
+    """Whether a query at `threshold` reads the tier that can carry Clumps: the tier
+    `index_tier` chooses for it is `CLUMPS_THRESHOLD`'s. A threshold below that reads the tier
+    cut, and its stored Clumps answer only an Analysis whose rows the cut left whole: they are
+    the Clumps of every row of the tier (#59)."""
+    return index_tier(threshold) == CLUMPS_THRESHOLD
 
 
 def tier_threshold(key: str, group: Any, *, missing: float | None = None) -> float:
@@ -571,6 +591,28 @@ class TopHitTiers:
         except KeyError:
             return []
         return sorted(tier_threshold(key, group[key]) for key in group)
+
+    def at_or_above(self, threshold: float) -> tuple[float, TopHitTier] | None:
+        """The tier a query at `threshold` reads (`index_tier`), with the threshold it was
+        written for; None when the store has no tier that loose, or no Top-Hit Index."""
+        try:
+            group = self._root[TOP_HIT_GROUP]
+        except KeyError:
+            return None
+        by_threshold = {tier_threshold(key, group[key]): key for key in group}
+        chosen = index_tier(threshold, by_threshold)
+        if chosen is None:
+            return None
+        tier = self.by_key(by_threshold[chosen])
+        assert tier is not None  # a member of the group just listed
+        return chosen, tier
+
+    def require_at_or_above(self, threshold: float) -> tuple[float, TopHitTier]:
+        """`at_or_above`; `UnstoredThresholdError` when no stored tier is that loose."""
+        found = self.at_or_above(threshold)
+        if found is None:
+            raise UnstoredThresholdError(threshold, self.stored_thresholds())
+        return found
 
     def require(self, threshold: float) -> TopHitTier:
         """The tier for `threshold`; `UnstoredThresholdError` when there is none."""

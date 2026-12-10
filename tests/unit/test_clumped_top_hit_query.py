@@ -491,6 +491,28 @@ def test_an_unassigned_analysis_is_clumped_as_the_recorded_unassigned_as(
     assert {item.kb for item in computed.ld_store if item is not None} == {kb}
 
 
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("kb", WINDOWS_KB)
+def test_a_threshold_that_cuts_the_stored_rows_is_clumped_on_the_fly_as_they_record(
+    prepared: Prepared, layout: str, kb: int,
+) -> None:
+    """1e-20 reads the 5e-8 tier and keeps LEAD (z = -11), not MEMBER (z = 8): the stored
+    Clumps are of both, so they do not answer it, but how they were made still does (#59)."""
+    fixture = prepared(layout, kb, unassigned_as="EUR")
+    with open_release(fixture.path).query() as query, ld.open(LD_STORE) as panel:
+        with pytest.raises(ClumpUnavailable, match="unassigned_as ancestry 'EUR'"):
+            query.top_hits(analysis_id=NO_ANCESTRY, threshold=1e-20, clump=True)
+        computed = query.top_hits(
+            analysis_id=NO_ANCESTRY, threshold=1e-20, clump=True,
+            clump_options=TopHitClumpOptions(ld_stores={"EUR": panel}),
+        )
+        [lead] = query.variants([LEAD])
+    assert computed.associations.variant_index.tolist() == [lead]
+    assert computed.clump_status.tolist() == ["lead"]
+    assert computed.source.tolist() == ["computed"]
+    assert {item.kb for item in computed.ld_store if item is not None} == {kb}
+
+
 def test_refuses_a_declared_component_without_its_tier(clumped_release: ClumpedFixture) -> None:
     data = zarr.open_group(clumped_release.path / "data.zarr", mode="r+")
     del data["top_hits/p_5e_08"]
