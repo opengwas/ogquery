@@ -7,7 +7,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import chain
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
@@ -187,8 +187,16 @@ def _stored_entries(
     return entries
 
 
-def _recorded(attribute: Mapping[str, Any], where: str) -> tuple[int, str | None]:
-    """The stored Clumps' window, kb, and the ancestry Unassigned Analyses were clumped as.
+class _Recorded(NamedTuple):
+    """What the stored Clumps' attribute records of how they were made: the Clumping Window,
+    kb, and the ancestry Unassigned Analyses were clumped as, if any."""
+
+    kb: int
+    unassigned_as: str | None
+
+
+def _recorded(attribute: Mapping[str, Any], where: str) -> _Recorded:
+    """The stored Clumps' `_Recorded` configuration.
 
     The window is one opengwasdb has written (`CLUMPS_WRITTEN_KB`), else `MalformedClumps`
     names it. `unassigned_as` is a non-empty string, else none, as opengwasdb reads it back
@@ -199,7 +207,26 @@ def _recorded(attribute: Mapping[str, Any], where: str) -> tuple[int, str | None
             f"{where}: stored Clumps window kb {kb!r} is not one of {list(CLUMPS_WRITTEN_KB)}"
         )
     unassigned_as = attribute.get(CLUMPS_UNASSIGNED_AS)
-    return int(kb), unassigned_as if isinstance(unassigned_as, str) and unassigned_as else None
+    return _Recorded(
+        int(kb), unassigned_as if isinstance(unassigned_as, str) and unassigned_as else None,
+    )
+
+
+def _held_clumps(
+    parts: Sequence[TierClumps | None], where: str,
+) -> tuple[list[TierClumps], _Recorded | None]:
+    """An Analysis's stored Clumps in every component that holds them, and their recorded
+    configuration, parsed once; None for an Analysis read with no stored Clumps. A Hybrid's
+    components must all hold them and record the same configuration."""
+    held = [part for part in parts if part is not None]
+    if not held:
+        return held, None
+    if len(held) != len(parts):
+        raise MalformedClumps(f"{where}: stored Clumps missing from a Hybrid component")
+    recorded = _recorded(held[0].attribute, where)
+    if any(_recorded(part.attribute, where) != recorded for part in held[1:]):
+        raise MalformedClumps(f"{where}: stored Clumps configurations disagree across components")
+    return held, recorded
 
 
 def _checked_stored_entry(
@@ -231,7 +258,7 @@ def _checked_stored_entry(
 
 def _read_stored_clumps(
     associations: Associations,
-    parts: Sequence[TierClumps | None],
+    held: Sequence[TierClumps],
     *,
     writer_order: np.ndarray | None,
     identity: Mapping[str, np.ndarray],
@@ -240,18 +267,13 @@ def _read_stored_clumps(
     reference_assembly: str,
     where: str,
 ) -> _StoredClumps | None:
-    """Read all parts of an Analysis together, at their stored window `kb`. Hybrid offsets
-    address the writer's order."""
-    held = [part for part in parts if part is not None]
+    """Read all held parts of an Analysis together (`_held_clumps`), at their stored window
+    `kb`. Hybrid offsets address the writer's order."""
     if not held:
         return None
-    if len(held) != len(parts):
-        raise MalformedClumps(f"{where}: stored Clumps missing from a Hybrid component")
     entries = _stored_entries(held[0].attribute, ancestry, reference_assembly, where)
-    recorded = _recorded(held[0].attribute, where)
     if any(
         _stored_entries(part.attribute, ancestry, reference_assembly, where) != entries
-        or _recorded(part.attribute, where) != recorded
         for part in held[1:]
     ):
         raise MalformedClumps(f"{where}: stored Clumps configurations disagree across components")
@@ -388,18 +410,18 @@ class TopHitClumper:
             "Top-Hit Analyses",
         )
         where = f"{self.release.path}, Analysis {analysis['analysis_id']!r}"
-        held = [part for part in parts if part is not None]
-        window, unassigned_as = _recorded(held[0].attribute, where) if held else (None, None)
+        held, recorded = _held_clumps(parts, where)
         # opengwasdb's lookup (its `clumped_ancestries`): the Analysis's own Assigned
         # Ancestry, else the ancestry the stored Clumps record Unassigned Analyses as.
         assigned = analysis.get("assigned_ancestry", "").strip()
+        unassigned_as = None if recorded is None else recorded.unassigned_as
         ancestry = assigned or (unassigned_as or "")
-        kb = CLUMPS_KB if window is None else window
+        kb = CLUMPS_KB if recorded is None else recorded.kb
         identity = self.axis.identity_by_indices(
             associations.variant_index, expect_space=self.axis.index_space,
         )
         stored = _read_stored_clumps(
-            associations, parts, writer_order=writer_order, identity=identity,
+            associations, held, writer_order=writer_order, identity=identity,
             ancestry=ancestry, kb=kb,
             reference_assembly=self.release.manifest.reference_assembly, where=where,
         )
@@ -415,10 +437,10 @@ class TopHitClumper:
                 return stored.result
             if not ancestry:
                 raise ClumpUnavailable(
-                    f"{where}: no Assigned Ancestry, no unassigned_as recorded by stored "
-                    "Clumps, and no LD Store named"
+                    f"{where}: no Assigned Ancestry, no {CLUMPS_UNASSIGNED_AS} recorded by "
+                    "stored Clumps, and no LD Store named"
                 )
-            kind = "Assigned Ancestry" if assigned else "unassigned_as ancestry"
+            kind = "Assigned Ancestry" if assigned else f"{CLUMPS_UNASSIGNED_AS} ancestry"
             raise ClumpUnavailable(f"{where}: no LD Store available for {kind} {ancestry!r}")
 
         requests = {"": self._request(primary, kb)}
