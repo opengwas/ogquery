@@ -162,7 +162,7 @@ def test_a_cpra_store_reads_back_its_cpras_ref_alt_and_alt_frequency(built: Path
     assert store.has(swapped).all()
 
 
-def test_a_cpra_is_found_and_its_sorted_spelling_is_absent(built: Path) -> None:
+def test_a_cpra_is_found_and_its_sorted_spelling_is_refused_not_absent(built: Path) -> None:
     store = ogquery.ld.open(built)
     old = ogquery.ld.open(TEST_STORE)
     variants = store.variants_in("22", 1, 60_000_000)
@@ -174,7 +174,8 @@ def test_a_cpra_is_found_and_its_sorted_spelling_is_absent(built: Path) -> None:
     chrom, pos, ref, alt = snv.split(":")
     sorted_spelling = f"{chrom}:{pos}:{alt}:{ref}"
     assert store.has([snv]).tolist() == [True]
-    with pytest.raises(ReversedSnv, match=snv):  # the swap is held, so refused, not Absent
+    # The swap is held, so refused, not Absent; r there is signed for the held CPRA's ALT.
+    with pytest.raises(ReversedSnv, match=rf"{sorted_spelling}.*{snv}.*signed for {alt}\b"):
         store.has([sorted_spelling])
     assert old.has([sorted_spelling]).tolist() == [True]
     # r is read as the store holds it, unflipped: the relabelled store's codes are the Test
@@ -202,8 +203,10 @@ def test_a_cpra_store_refuses_the_swapped_cpra_it_holds_and_reports_another_abse
     assert isinstance(variants, CpraVariants)
     held = {str(k) for k in variants.cpra}
     chrom, pos, ref, alt = str(variants.cpra[0]).split(":")
-    with pytest.raises(ReversedSnv, match=f"{chrom}:{pos}:{ref}:{alt}"):
-        store.has([f"{chrom}:{pos}:{alt}:{ref}"])
+    asked = f"{chrom}:{pos}:{alt}:{ref}"
+    held_cpra = f"{chrom}:{pos}:{ref}:{alt}"
+    with pytest.raises(ReversedSnv, match=rf"{asked}.*{held_cpra}.*signed for {alt}\b"):
+        store.has([asked])
     # A CPRA whose swap the store does not hold is Absent: a locus it has no variant at.
     assert not any(k.startswith("22:1:") for k in held)
     absent = "22:1:C:A"

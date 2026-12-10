@@ -39,7 +39,7 @@ from ogquery.alid import (
     sorted_alid_locus,
 )
 from ogquery.cpra import trim_alleles
-from ogquery.cpra_query import NotNormalCpra
+from ogquery.cpra_query import NotNormalCpra, parse_cpra
 from ogquery.format import CpraNormalForm
 from ogquery.ld.format import InputError, Provenance
 from ogquery.ld.format.geometry import (
@@ -362,11 +362,12 @@ class VariantTable:
             raise NotNormalCpra(
                 key, f"{locus[0]}:{position}:{trimmed_ref}:{trimmed_alt}"
             )
-        swapped = f"{locus[0]}:{locus[1]}:{alt}:{ref}"
+        swapped = parse_cpra(key).swapped()
         if self._found_rows([swapped])[0] >= 0:
             raise ReversedSnv(
                 f"{key} spells a CPRA with REF and ALT reversed, but the Store at "
-                f"{self.location} holds {swapped}, where r is signed against {alt}, not {ref}"
+                f"{self.location} holds {swapped}, and r there is signed for {ref}, the "
+                f"stored ALT, not {alt}"
             )
 
     def _found_rows(self, alids: Sequence[str]) -> npt.NDArray[np.int64]:

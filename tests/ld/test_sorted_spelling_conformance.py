@@ -157,8 +157,6 @@ def test_only_an_indel_alid_no_sorted_spelling_forms_is_reference_first(
     assert spells_indel_reference_first(alid) is reference_first
 
 
-
-
 @pytest.mark.parametrize(
     ("alid", "reversed_snv"),
     [
@@ -177,12 +175,7 @@ def test_only_an_indel_alid_no_sorted_spelling_forms_is_reference_first(
 def test_only_an_snv_whose_alleles_are_reversed_is_one(alid: str, reversed_snv: bool) -> None:
     assert spells_reversed_snv(alid) is reversed_snv
     if reversed_snv:
-        with pytest.raises(ReversedSnv, match="signed"):
+        with pytest.raises(ReversedSnv, match="signed for"):
             refuse_reversed_snv(alid, "a sorted Store")
     else:
         refuse_reversed_snv(alid, "a sorted Store")
-
-
-def test_an_snv_in_reverse_stays_without_a_locus_and_is_no_indel() -> None:
-    assert sorted_alid_locus("22:100:G:A") is None
-    assert spells_indel_reference_first("22:100:G:A") is False

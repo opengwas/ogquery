@@ -138,12 +138,12 @@ class ReferenceFirstIndel(VariantNormalisationError):
 
 
 class ReversedSnv(VariantNormalisationError):
-    """A key that spells an SNV with its alleles reversed, where the Store holds it the other way.
+    """A key that spells an SNV with its alleles reversed from the way the Store spells them.
 
     A sorted Store spells an SNV `chr:pos:A1:A2` with A1 before A2, so a reversed one names no
-    row there, yet the Store may hold the variant under the sorted spelling, where r is signed
-    for the other allele. A CPRA Store holds a CPRA as REF and ALT, and refuses the key whose
-    REF and ALT it holds exchanged. Absent would read as "not in the panel".
+    row there. Whether or not the Store holds the sorted spelling, r there is signed for the
+    other allele, the stored A1. A CPRA Store holds a CPRA as REF and ALT, and refuses the key
+    whose REF and ALT a held CPRA exchanges. Absent would read as "not in the panel".
     """
 
     reason = "snv_alleles_reversed"
@@ -221,9 +221,9 @@ def refuse_reversed_snv(alid: str, where: str) -> None:
     if spells_reversed_snv(alid):
         chrom, pos, a1, a2 = alid.split(":")
         raise ReversedSnv(
-            f"{alid} spells an SNV with its alleles reversed, but {where} spells ALIDs sorted, "
-            f"so it would hold this variant as {chrom}:{pos}:{a2}:{a1}, where r is signed "
-            f"against the other allele, {a1}, not {a2}"
+            f"{alid} spells an SNV with its alleles reversed, but {where} spells ALIDs sorted: "
+            f"it spells this variant {chrom}:{pos}:{a2}:{a1}, and r there is signed for {a2}, "
+            f"not {a1}"
         )
 
 
