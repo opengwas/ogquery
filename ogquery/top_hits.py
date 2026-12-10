@@ -58,6 +58,12 @@ def threshold_key(threshold: float) -> str:
     return f"p_{threshold:.0e}".replace("-", "_").replace("+", "")
 
 
+def selects_clumps_tier(threshold: float) -> bool:
+    """Whether `threshold` selects the tier that can carry Clumps: the tier a query reads is
+    chosen by its key (`threshold_key`), so any threshold keyed as `CLUMPS_THRESHOLD` is."""
+    return threshold_key(threshold) == threshold_key(CLUMPS_THRESHOLD)
+
+
 def tier_threshold(key: str, group: Any, *, missing: float | None = None) -> float:
     """The p-value threshold a tier was written for.
 
@@ -159,6 +165,15 @@ class TierRows(NamedTuple):
 #: The Clumps of the 5e-8 tier (spec §18.1, ADR 0106): a `clumps/` group inside the tier,
 #: holding the one stored Clumping Configuration, `default/`, with `lead` and `r` parallel
 #: to the tier and the provenance in its `clumps` attribute.
+CLUMPS_THRESHOLD = 5e-8
+#: The Clumping Window, kb, opengwasdb writes the stored Clumps at: 8,000 since
+#: opengwas/opengwasdb#566, and the default of an on-the-fly clump with no stored window
+#: to follow. `CLUMPS_WRITTEN_KB` is every window opengwasdb has written (its `WRITTEN_KB`,
+#: 10,000 before #566): a release is read at the window its `clumps` attribute records.
+CLUMPS_KB = 8_000
+CLUMPS_WRITTEN_KB = (10_000, CLUMPS_KB)
+#: The `clumps` attribute's optional key: the ancestry an Unassigned Analysis was clumped as.
+CLUMPS_UNASSIGNED_AS = "unassigned_as"
 CLUMPS_GROUP = "clumps"
 CLUMPS_CONFIGURATION = "default"
 CLUMPS_ATTRIBUTE = "clumps"
@@ -511,6 +526,22 @@ class TopHitTiers:
     def tier(self, threshold: float) -> TopHitTier | None:
         """The tier for `threshold`, or None when the store has no such tier."""
         return self.by_key(threshold_key(threshold))
+
+    def clumps_tier(self) -> TopHitTier | None:
+        """Find the only tier that can carry Clumps and check its declaration."""
+        key = threshold_key(CLUMPS_THRESHOLD)
+        tier = self.by_key(key)
+        if self._clumps is not None:
+            if not declares_clumps_of(self._clumps, key):
+                raise MalformedClumps(f"{self.identity}: malformed Clumps declaration")
+            if tier is None:
+                raise MalformedClumps(f"{self.identity} declares Clumps but has no Top-Hit tier")
+        if (
+            tier is not None and not tier.has_offsets
+            and (tier.clumps_declared or tier.has_clumps())
+        ):
+            raise MalformedClumps(f"{self.identity}: Clumps require Top-Hit analysis_offsets")
+        return tier
 
     def keys(self) -> list[str]:
         """Every tier group's key, sorted, whether or not its threshold parses."""
