@@ -64,7 +64,8 @@ def resolve_rows(
     `chromosome, position, alid, effect_allele, other_allele` at 0.3.0 and
     `chromosome, position, ref, alt, cpra` at 0.4.0; `include_variant_info=True` adds
     `rsid` and `source_alid` (0.3.0) or `source_cpra` (0.4.0), "." when the store has
-    none for that association, matching the Store Variant Table's own missing marker. beta, pval and log10_p
+    none for that association, matching the Store Variant Table's own missing marker.
+    beta, pval and log10_p
     are the query record's own (`statistics_of`, ADR 0104): NaN for a missing
     association or an infinite SE, and `pval` 0.0 where p is below float64's
     range while `log10_p` stays exact. `rsid` is omitted from the row

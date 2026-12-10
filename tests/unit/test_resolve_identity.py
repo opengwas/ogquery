@@ -1,4 +1,5 @@
-"""`resolve(..., include_variant_info=True)` is the public identity of each Top Hit (opengwas/ogquery#39).
+"""`resolve(..., include_variant_info=True)` is the public identity of each Top Hit
+(opengwas/ogquery#39).
 
 The convention is stated by the key column's name: `alid` (with `effect_allele`,
 `other_allele`) at 0.3.0, `cpra` (with `ref`, `alt`) at 0.4.0. Expected keys are read from
