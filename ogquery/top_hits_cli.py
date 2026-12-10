@@ -33,18 +33,30 @@ from ogquery.clumped_top_hits import (
     ClumpUnavailable,
     TopHitClumpOptions,
 )
-from ogquery.format import carries_cpra
+from ogquery.format import CpraNormalFormMismatch, UnsupportedFormatVersion
 from ogquery.release import open_release
 from ogquery.top_hits import MalformedClumps, UnstoredThresholdError
 
 if TYPE_CHECKING:
     from ogquery.facade import _StoreQueryBase
+    from ogquery.ld import LDStore
 
-#: What the library refuses a Top-Hit request with, beyond `Refusal` and `InputError`.
-REQUEST_REFUSALS = (UnstoredThresholdError, UnknownAnalysisError, ClumpUnavailable, MalformedClumps)
+#: What refuses opening a release or its query: a path the system cannot open, a format this
+#: build cannot read (`UnsupportedFormatVersion`), and every `ValueError` or `KeyError` of a
+#: malformed manifest or release (`VariantTableReaderRequired`, `ReleaseIdUnknown`,
+#: `MalformedRsidIndex`, an unreadable manifest). Caught around opening only.
+OPENING_REFUSALS = (OSError, UnsupportedFormatVersion, ValueError, KeyError)
+#: What the library refuses a Top-Hit request with, beyond `Refusal` and `InputError`; they share
+#: no base class. `CpraNormalFormMismatch` is computed clumping's.
+REQUEST_REFUSALS = (
+    UnstoredThresholdError,
+    UnknownAnalysisError,
+    ClumpUnavailable,
+    MalformedClumps,
+    CpraNormalFormMismatch,
+)
 _PLAIN = ("z", "se", "p", "association_status")
-#: The threshold `top_hits` itself defaults to: the stored tier opengwasdb always writes.
-DEFAULT_THRESHOLD = 5e-8
+_KEYS = ("alid", "cpra")
 
 
 def add_parser(
@@ -54,8 +66,9 @@ def add_parser(
     parser.add_argument("release", help="the Store Release's directory")
     parser.add_argument("--analysis", required=True, metavar="ID", help="the analysis_id")
     parser.add_argument(
-        "--threshold", type=float, default=DEFAULT_THRESHOLD,
-        help="the p-value tier (default 5e-8); a tier the release does not store is refused",
+        "--threshold", type=float, default=None,
+        help="the p-value tier; the library's default, the stored tier, if not given. A Dense or "
+        "Hybrid release refuses a tier it does not store; a Ragged release scans for it",
     )
     parser.add_argument("--clump", action="store_true", help="clump the Top Hits")
     parser.add_argument("--ld-store", metavar="STORE", help="clump against this LD Store")
@@ -64,56 +77,19 @@ def add_parser(
     return parser
 
 
+def _window(kb: float) -> str:
+    """`kb` as one number, whether the Clumps were stored or computed: `8000`, not `8000.0`."""
+    return str(int(kb)) if float(kb).is_integer() else repr(float(kb))
+
+
 def _configuration(item: ClumpConfiguration | None) -> str:
     if item is None:
         return ""
-    return f"{item.name} r2={item.r2!r} kb={item.kb!r}"
+    return f"{item.name} r2={item.r2!r} kb={_window(item.kb)}"
 
 
-def _number(value: float) -> object:
+def _blank_if_nan(value: float) -> object:
     return "" if math.isnan(value) else value
-
-
-def top_hit_rows(
-    q: _StoreQueryBase,
-    key: str,
-    arguments: argparse.Namespace,
-    stack: ExitStack,
-) -> tuple[list[str], list[dict[str, object]]]:
-    """The header and rows `top-hits` writes for `arguments`; `key` is the release's key
-    column, so an Analysis with no Top Hits still writes its header."""
-    if not arguments.clump:
-        if arguments.ld_store or arguments.r2 is not None or arguments.kb is not None:
-            raise argparse.ArgumentTypeError("--ld-store, --r2 and --kb need --clump")
-        hits = q.top_hits(analysis_id=arguments.analysis, threshold=arguments.threshold)
-        return [key, *_PLAIN], [_row(r, key) for r in q.resolve(hits)]
-    options = TopHitClumpOptions(
-        ld_store=ogquery.ld.open(arguments.ld_store) if arguments.ld_store else None,
-        r2=arguments.r2,
-        kb=arguments.kb,
-    )
-    if options.ld_store is not None:
-        stack.enter_context(options.ld_store)
-    clumped: ClumpedTopHits = q.top_hits(
-        analysis_id=arguments.analysis, threshold=arguments.threshold, clump=True,
-        clump_options=options,
-    )
-    led = np.flatnonzero(clumped.lead_variant_index >= 0)
-    leads = dataclasses.replace(
-        clumped.associations.take(led), variant_index=clumped.lead_variant_index[led]
-    )
-    lead_keys = {int(i): str(r[key]) for i, r in zip(led, q.resolve(leads), strict=True)}
-    columns = [key, *_PLAIN, f"lead_{key}", "r", "clump_status", "source", "ld_store"]
-    rows = []
-    for i, resolved_row in enumerate(q.resolve(clumped.associations)):
-        row = _row(resolved_row, key)
-        row[f"lead_{key}"] = lead_keys.get(i, "")
-        row["r"] = _number(float(clumped.r[i]))
-        row["clump_status"] = str(clumped.clump_status[i])
-        row["source"] = str(clumped.source[i])
-        row["ld_store"] = _configuration(clumped.ld_store[i])
-        rows.append(row)
-    return columns, rows
 
 
 def _row(resolved: dict[str, object], key: str) -> dict[str, object]:
@@ -126,26 +102,64 @@ def _row(resolved: dict[str, object], key: str) -> dict[str, object]:
     }
 
 
+def top_hit_rows(
+    q: _StoreQueryBase, arguments: argparse.Namespace, ld_store: LDStore | None
+) -> tuple[list[str], list[dict[str, object]]]:
+    """The header and rows `top-hits` writes. The key column is the one `resolve` names, so an
+    Analysis with no Top Hits still writes its header. `threshold` is passed only when given, so
+    `top_hits`'s own default applies."""
+    key = next(c for c in q._variant_axis.identity_columns if c in _KEYS)
+    threshold = {} if arguments.threshold is None else {"threshold": arguments.threshold}
+    if not arguments.clump:
+        hits = q.top_hits(analysis_id=arguments.analysis, **threshold)
+        return [key, *_PLAIN], [_row(r, key) for r in q.resolve(hits)]
+    clumped: ClumpedTopHits = q.top_hits(
+        analysis_id=arguments.analysis, clump=True, **threshold,
+        clump_options=TopHitClumpOptions(ld_store=ld_store, r2=arguments.r2, kb=arguments.kb),
+    )
+    led = np.flatnonzero(clumped.lead_variant_index >= 0)
+    leads = dataclasses.replace(
+        clumped.associations.take(led), variant_index=clumped.lead_variant_index[led]
+    )
+    lead_keys = {int(i): str(r[key]) for i, r in zip(led, q.resolve(leads), strict=True)}
+    columns = [key, *_PLAIN, f"lead_{key}", "r", "clump_status", "source", "ld_store"]
+    rows = []
+    for i, resolved_row in enumerate(q.resolve(clumped.associations)):
+        row = _row(resolved_row, key)
+        row[f"lead_{key}"] = lead_keys.get(i, "")
+        row["r"] = _blank_if_nan(float(clumped.r[i]))
+        row["clump_status"] = str(clumped.clump_status[i])
+        row["source"] = str(clumped.source[i])
+        row["ld_store"] = _configuration(clumped.ld_store[i])
+        rows.append(row)
+    return columns, rows
+
+
 def run(arguments: argparse.Namespace) -> int:
-    """Write the TSV; library refusals propagate to `cli.main`'s handling."""
+    """Write the TSV. A refusal in opening the release or the LD Store, or in the request, exits
+    2; an `OSError` after opening is not translated."""
     from ogquery.cli import _refused
 
-    try:
-        release = open_release(arguments.release)
-    except OSError as error:
-        return _refused(f"cannot open {arguments.release}: {error}")
-    try:
-        with ExitStack() as stack:
+    if not arguments.clump and (
+        arguments.ld_store is not None or arguments.r2 is not None or arguments.kb is not None
+    ):
+        return _refused("--ld-store, --r2 and --kb need --clump")
+    with ExitStack() as stack:
+        try:
+            release = open_release(arguments.release)
             query = stack.enter_context(release.query())
-            key = "cpra" if carries_cpra(release.manifest.format_version) else "alid"
+        except OPENING_REFUSALS as error:
+            return _refused(f"cannot open {arguments.release}: {error}")
+        ld_store = None
+        if arguments.ld_store is not None:
             try:
-                columns, rows = top_hit_rows(query, key, arguments, stack)
-            except REQUEST_REFUSALS as error:
-                return _refused(str(error))
-            except argparse.ArgumentTypeError as error:
-                return _refused(str(error))
-    except OSError as error:
-        return _refused(f"cannot open {arguments.ld_store or arguments.release}: {error}")
+                ld_store = stack.enter_context(ogquery.ld.open(arguments.ld_store))
+            except OSError as error:  # the file system's, or an http(s) connection's
+                return _refused(f"cannot open {arguments.ld_store}: {error}")
+        try:
+            columns, rows = top_hit_rows(query, arguments, ld_store)
+        except REQUEST_REFUSALS as error:
+            return _refused(str(error))
     writer = csv.DictWriter(sys.stdout, fieldnames=columns, delimiter="\t", lineterminator="\n")
     writer.writeheader()
     writer.writerows(rows)

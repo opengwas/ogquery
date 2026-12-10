@@ -8,26 +8,34 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import math
+import shutil
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 
-import numpy as np
 import pytest
 from contract_reader import RELEASES, release_names
+from format_0_2 import copy_as_0_2
 from format_0_4 import copy_as_0_4
-from test_clumped_top_hit_query import (
+from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by name
     ANALYSIS,
-    LAYOUTS,
     LD_STORE,
     ClumpedFixture,
     _clumped_release,
+    layout_release,
+    prepared,
     remove_stored_clumps,
 )
+from test_cpra_store import cpra_store
 
+import ogquery.facade
+import ogquery.top_hits_cli
 from ogquery import ld
 from ogquery.cli import main
 from ogquery.clumped_top_hits import TopHitClumpOptions
+from ogquery.ld.format.identity import cpra_entry
 from ogquery.release import open_release
 from ogquery.top_hits import CLUMPS_KB
 
@@ -87,67 +95,81 @@ def test_a_cpra_release_names_its_key_cpra(run: Run, tmp_path: Path) -> None:
     _same(rows, _expected(path, analysis, "cpra"))
 
 
-@pytest.fixture(scope="module", params=LAYOUTS)
-def clumped(
-    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
-) -> ClumpedFixture:
-    """Each layout's clumped release; read only."""
-    return _clumped_release(tmp_path_factory.mktemp("cli-clumped"), request.param, CLUMPS_KB)
-
-
-def _clumped_expected(path: Path) -> list[dict[str, object]]:
-    with open_release(path).query() as query:
-        hits = query.top_hits(analysis_id=ANALYSIS, clump=True)
+def _clumped_expected(path: Path, **options: object) -> list[dict[str, object]]:
+    """What `--clump` must write, from `top_hits(clump=True)` and `resolve`; an `ld_store` option
+    is a path the test opens."""
+    with ExitStack() as stack:
+        store = options.pop("ld_store", None)
+        panel = None if store is None else stack.enter_context(ld.open(store))  # type: ignore[arg-type]
+        query = stack.enter_context(open_release(path).query())
+        hits = query.top_hits(
+            analysis_id=ANALYSIS, clump=True,
+            clump_options=TopHitClumpOptions(ld_store=panel, **options),  # type: ignore[arg-type]
+        )
         resolved = list(query.resolve(hits.associations))
-        leads = {
+        keys = {
             int(v): r["alid"]
             for v, r in zip(hits.associations.variant_index, resolved, strict=True)
         }
-        out = []
+        out: list[dict[str, object]] = []
         for i, r in enumerate(resolved):
             lead = int(hits.lead_variant_index[i])
             config = hits.ld_store[i]
             out.append({
                 "alid": r["alid"], "z": r["z"], "se": r["se"], "p": r["pval"],
                 "association_status": r["association_status"],
-                "lead_alid": leads[lead] if lead >= 0 else "",
+                "lead_alid": keys[lead] if lead >= 0 else "",
                 "r": "" if math.isnan(hits.r[i]) else hits.r[i],
                 "clump_status": str(hits.clump_status[i]), "source": str(hits.source[i]),
                 "ld_store": (
-                    "" if config is None else f"{config.name} r2={config.r2!r} kb={config.kb!r}"
+                    "" if config is None
+                    else f"{config.name} r2={config.r2!r} kb={int(config.kb)}"
                 ),
             })
         return out
 
 
-def test_clump_reads_the_stored_clumps_and_says_so(run: Run, clumped: ClumpedFixture) -> None:
-    status, rows, err = run(str(clumped.path), "--analysis", ANALYSIS, "--clump")
+def test_clump_reads_the_stored_clumps_and_says_so(
+    run: Run, layout_release: ClumpedFixture,  # noqa: F811 -- the imported fixture
+) -> None:
+    status, rows, err = run(str(layout_release.path), "--analysis", ANALYSIS, "--clump")
     assert (status, err) == (0, "")
-    _same(rows, _clumped_expected(clumped.path))
+    _same(rows, _clumped_expected(layout_release.path))
     assert {r["source"] for r in rows} == {"stored"}
     assert [r["clump_status"] for r in rows] == [
         "imputed", "member", "lead", "absent", "ambiguous", "ambiguous",
     ]
     assert rows[1]["lead_alid"] == rows[2]["alid"] and rows[1]["lead_alid"] != ""
     assert float(rows[1]["r"]) == pytest.approx(-408 / 511) and rows[0]["r"] == ""
-    named = clumped.provenance
-    assert rows[1]["ld_store"] == f"{named['name']} r2={named['r2']!r} kb={CLUMPS_KB}"
+    named = layout_release.provenance
+    assert rows[1]["ld_store"] == f"{named['name']} r2={named['r2']!r} kb={layout_release.kb}"
 
 
-def test_clump_with_an_ld_store_computes_and_says_so(run: Run, clumped: ClumpedFixture) -> None:
+def test_clump_with_an_ld_store_computes_every_column_row_for_row(
+    run: Run, layout_release: ClumpedFixture,  # noqa: F811 -- the imported fixture
+) -> None:
     status, rows, _ = run(
-        str(clumped.path), "--analysis", ANALYSIS, "--clump", "--ld-store", str(LD_STORE),
+        str(layout_release.path), "--analysis", ANALYSIS, "--clump", "--ld-store", str(LD_STORE),
         "--r2", "0.5", "--kb", "5000",
     )
     assert status == 0
-    with open_release(clumped.path).query() as query, ld.open(LD_STORE) as panel:
-        hits = query.top_hits(
-            analysis_id=ANALYSIS, clump=True,
-            clump_options=TopHitClumpOptions(ld_store=panel, r2=0.5, kb=5000),
-        )
-    assert [r["clump_status"] for r in rows] == hits.clump_status.tolist()
-    assert {r["source"] for r in rows} == set(hits.source.tolist())
-    assert rows[1]["ld_store"].endswith(" r2=0.5 kb=5000.0")
+    expected = _clumped_expected(layout_release.path, ld_store=LD_STORE, r2=0.5, kb=5000)
+    _same(rows, expected)
+    assert {r["source"] for r in rows} == {"computed"}
+    assert rows[1]["ld_store"].endswith(" r2=0.5 kb=5000")
+
+
+def test_the_same_window_prints_alike_stored_and_computed(
+    run: Run, layout_release: ClumpedFixture,  # noqa: F811 -- the imported fixture
+) -> None:
+    window = layout_release.kb
+    _, stored, _ = run(str(layout_release.path), "--analysis", ANALYSIS, "--clump")
+    _, computed, _ = run(
+        str(layout_release.path), "--analysis", ANALYSIS, "--clump",
+        "--ld-store", str(LD_STORE), "--kb", str(window),
+    )
+    assert stored[1]["ld_store"].endswith(f" kb={window}")
+    assert computed[1]["ld_store"].endswith(f" kb={window}")
 
 
 def test_clump_without_stored_clumps_or_an_ld_store_is_refused(
@@ -173,19 +195,85 @@ def test_refusals_exit_2_with_the_message(run: Run) -> None:
         ((str(path), "--analysis", "no-such-analysis"), "no-such-analysis"),
         ((str(path / "nowhere"), "--analysis", analysis), "nowhere"),
         ((str(path), "--analysis", analysis, "--ld-store", str(LD_STORE)), "--clump"),
+        ((str(path), "--analysis", analysis, "--ld-store", ""), "--clump"),
+        ((str(path), "--analysis", analysis, "--clump", "--ld-store", ""), "no LD Store"),
     ):
         status, rows, err = run(*argv)
         assert (status, rows) == (2, []), argv
         assert err.startswith("ogquery: ") and text in err, (argv, err)
 
 
+def test_a_format_this_build_cannot_read_exits_2(run: Run, tmp_path: Path) -> None:
+    path = Path(shutil.copytree(RELEASES / "dense_observed", tmp_path / "future"))
+    manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+    (path / "manifest.json").write_text(
+        json.dumps({**manifest, "format_version": "9.9.9"}), encoding="utf-8"
+    )
+    status, rows, err = run(str(path), "--analysis", "a")
+    assert (status, rows) == (2, []) and err.startswith("ogquery: ") and "9.9.9" in err
+
+
+def test_a_0_2_release_with_no_table_reader_exits_2(run: Run, tmp_path: Path) -> None:
+    path = copy_as_0_2(RELEASES / "dense_observed", tmp_path, "0.2.3")
+    status, rows, err = run(str(path), "--analysis", "a")
+    assert (status, rows) == (2, []) and "ogdb rewrite-release" in err
+
+
+def test_a_malformed_manifest_exits_2(run: Run, tmp_path: Path) -> None:
+    path = Path(shutil.copytree(RELEASES / "dense_observed", tmp_path / "broken"))
+    (path / "manifest.json").write_text("{not json", encoding="utf-8")
+    status, rows, err = run(str(path), "--analysis", "a")
+    assert (status, rows) == (2, []) and err.startswith("ogquery: cannot open ")
+
+
+def test_an_ld_store_of_another_cpra_form_exits_2(run: Run, tmp_path: Path) -> None:
+    path = copy_as_0_4(RELEASES / "dense_observed", tmp_path)
+    store = cpra_store(tmp_path / "cpra-ld", form=cpra_entry("0" * 64))
+    status, rows, err = run(
+        str(path), "--analysis", _first_analysis(path), "--clump", "--ld-store", str(store)
+    )
+    assert (status, rows) == (2, []) and err.startswith("ogquery: ")
+
+
+def test_an_oserror_while_querying_is_not_a_refusal(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_: object, **__: object) -> None:
+        raise OSError("disk fault")
+
+    monkeypatch.setattr(ogquery.top_hits_cli, "top_hit_rows", fail)
+    with pytest.raises(OSError, match="disk fault"):
+        run(str(RELEASES / "dense_observed"), "--analysis", "a")
+
+
+def test_the_threshold_is_passed_only_when_given(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[dict[str, object]] = []
+    real = ogquery.facade._StoreQueryBase.top_hits
+
+    def spy(self: object, **kwargs: object) -> object:
+        seen.append(kwargs)
+        return real(self, **kwargs)  # type: ignore[call-overload, arg-type]
+
+    monkeypatch.setattr(ogquery.facade._StoreQueryBase, "top_hits", spy)
+    path = str(RELEASES / "dense_observed")
+    assert run(path, "--analysis", "a")[0] == 0
+    assert run(path, "--analysis", "a", "--threshold", "5e-6")[0] == 0
+    assert ["threshold" in kwargs for kwargs in seen] == [False, True]
+
+
 def test_the_output_is_accepted_unchanged_by_ld_clump(
-    run: Run, clumped: ClumpedFixture, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    layout_release: ClumpedFixture,  # noqa: F811 -- the imported fixture
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     pytest.importorskip("ogquery.ld_clump_cli", reason="#43 has not merged into this branch")
-    status = main(["top-hits", str(clumped.path), "--analysis", ANALYSIS])
+    status = main(["top-hits", str(layout_release.path), "--analysis", ANALYSIS])
     assert status == 0
     hits = tmp_path / "hits.tsv"
     hits.write_text(capsys.readouterr().out, encoding="utf-8")
-    assert main(["ld", "clump", str(LD_STORE), str(hits), str(tmp_path / "out")]) == 0
-    assert np.array(list((tmp_path).glob("out*"))).size > 0
+    prefix = tmp_path / "out"
+    argv = ["ld", "clump", str(LD_STORE), str(hits), str(prefix), "--r2", "0.5", "--kb", "5000"]
+    assert main(argv) == 0
+    assert list(tmp_path.glob("out*"))

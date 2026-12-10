@@ -129,8 +129,10 @@ Each row has its key (`alid` or `cpra`, as the release spells it), `z`, `se`, `p
 unchanged. `--clump` adds `lead_<key>`, the signed `r`, `clump_status`, `source` (`stored` or
 `computed`) and `ld_store` (the LD Store's name, `r2` and `kb`); `lead_<key>` and `r` are empty
 outside a clump. With none of `--ld-store`, `--r2`, `--kb` the stored Clumps are read; an Analysis
-with none and no `--ld-store` is refused. An unstored threshold, an unknown Analysis or a release
-it cannot open exits 2 with the reason on stderr.
+with none and no `--ld-store` is refused. `--threshold` is the library's default, the stored tier, if not given; a Dense or Hybrid
+release refuses a tier it does not store, and a Ragged release scans for it. An unknown Analysis, a
+refused or unopenable release or LD Store, or `--ld-store`, `--r2` or `--kb` without `--clump`
+exits 2 with the reason on stderr.
 
 ## Develop
 
