@@ -22,7 +22,13 @@ from typing import Any
 
 import pytest
 
-from ogquery.alid import sorted_alid_locus, spells_indel_reference_first
+from ogquery.alid import (
+    ReversedSnv,
+    refuse_reversed_snv,
+    sorted_alid_locus,
+    spells_indel_reference_first,
+    spells_reversed_snv,
+)
 from ogquery.identity import VariantNormalisationError, normalise_chromosome
 
 DATA = Path(__file__).resolve().parent / "data" / "identity"
@@ -151,3 +157,25 @@ def test_only_an_indel_alid_no_sorted_spelling_forms_is_reference_first(
     assert spells_indel_reference_first(alid) is reference_first
 
 
+@pytest.mark.parametrize(
+    ("alid", "reversed_snv"),
+    [
+        ("22:100:G:A", True),  # the row above: not a reference-first indel, yet refused as an SNV
+        ("1:5:T:C", True),
+        ("22:100:A:G", False),  # sorted
+        ("22:100:A:A", False),  # one allele
+        ("22:100:G:AT", False),  # an indel: spells_indel_reference_first's
+        ("22:400:CAA:CA", False),
+        ("27:100:G:A", False),  # no chromosome of the format
+        ("22:0:G:A", False),
+        ("22:100:G:N", False),
+        ("22:100:G", False),
+    ],
+)
+def test_only_an_snv_whose_alleles_are_reversed_is_one(alid: str, reversed_snv: bool) -> None:
+    assert spells_reversed_snv(alid) is reversed_snv
+    if reversed_snv:
+        with pytest.raises(ReversedSnv, match="signed for"):
+            refuse_reversed_snv(alid, "a sorted Store")
+    else:
+        refuse_reversed_snv(alid, "a sorted Store")

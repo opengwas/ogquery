@@ -5,9 +5,17 @@ Every association-returning method on `StoreQuery`/`RaggedStoreQuery`/
 arrays (ADR-0020) -- `variant_index`/`analysis_index` rather than variant/
 analysis identity. `resolve_rows()` is the join back to identity.
 
-chromosome/position/effect_allele/other_allele/alid come from
-`variant_axis.identity_by_indices()` -- an ALID *is*
-`chromosome:position:effect_allele:other_allele`, and that method recovers
+The public identity of each row (a Top Hit's too: `resolve(top_hits(...))`) is its key
+column, and the column's name states the convention: `alid` (with `effect_allele`,
+`other_allele`) at 0.3.0, `cpra` (with `ref`, `alt`) at 0.4.0, each after `chromosome` and
+`position`. A row never carries both. `include_variant_info=True` adds `rsid` and
+`source_alid` (`source_cpra` at 0.4.0). An index outside the release's Variant Index space
+is refused: `ReleaseMismatchError` for a result from another release, `ValueError` for a
+row the release lacks.
+
+The identity columns come from the Variant Axis's key index (`identity_columns`,
+`identity_by_indices`) -- an ALID *is*
+`chromosome:position:effect_allele:other_allele`, and the index recovers
 it from the store's already-loaded mmap'd ALID search index with zero
 `variants.tsv.gz` I/O. rsid is the one identity field that index can't
 produce (it isn't part of the alid), so it's resolved via
@@ -51,11 +59,13 @@ def resolve_rows(
 ) -> Iterator[dict[str, object]]:
     """Yield one human-readable row per association in `result`.
 
-    Each row carries analysis_id/analysis_label, variant identity
-    (chromosome/position/alid/alleles, plus rsid and source_alid when
-    `include_variant_info=True` -- "." when the store has none for that
-    association, matching the Store Variant Table's own missing marker), eaf,
-    z, se, beta, pval, log10_p, and association_status. beta, pval and log10_p
+    Each row carries analysis_id/analysis_label, variant identity, eaf,
+    z, se, beta, pval, log10_p, and association_status. The identity columns are
+    `chromosome, position, alid, effect_allele, other_allele` at 0.3.0 and
+    `chromosome, position, ref, alt, cpra` at 0.4.0; `include_variant_info=True` adds
+    `rsid` and `source_alid` (0.3.0) or `source_cpra` (0.4.0), "." when the store has
+    none for that association, matching the Store Variant Table's own missing marker.
+    beta, pval and log10_p
     are the query record's own (`statistics_of`, ADR 0104): NaN for a missing
     association or an infinite SE, and `pval` 0.0 where p is below float64's
     range while `log10_p` stays exact. `rsid` is omitted from the row
