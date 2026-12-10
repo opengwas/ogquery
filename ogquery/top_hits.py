@@ -58,6 +58,12 @@ def threshold_key(threshold: float) -> str:
     return f"p_{threshold:.0e}".replace("-", "_").replace("+", "")
 
 
+def selects_clumps_tier(threshold: float) -> bool:
+    """Whether `threshold` selects the tier that can carry Clumps: the tier a query reads is
+    chosen by its key (`threshold_key`), so any threshold keyed as `CLUMPS_THRESHOLD` is."""
+    return threshold_key(threshold) == threshold_key(CLUMPS_THRESHOLD)
+
+
 def tier_threshold(key: str, group: Any, *, missing: float | None = None) -> float:
     """The p-value threshold a tier was written for.
 

@@ -110,7 +110,7 @@ from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
 from ogquery.release import StoreRelease
 from ogquery.resolve import resolve_rows
 from ogquery.rho import DenseRhoReader, OverflowOnlyAnalysisError
-from ogquery.top_hits import CLUMPS_THRESHOLD, TierRows, TopHitTier, TopHitTiers
+from ogquery.top_hits import TierRows, TopHitTier, TopHitTiers, selects_clumps_tier
 from ogquery.variant_axis import IdentifierResolution
 
 log = logging.getLogger(__name__)
@@ -628,7 +628,7 @@ class _StoreQueryBase:
             analyses = [(index, analysis)]
         tiers = (
             [tiers.clumps_tier() for tiers in self._clump_tiers()]
-            if threshold == CLUMPS_THRESHOLD else []
+            if selects_clumps_tier(threshold) else []
         )
         # Unscored: `top_hits` scores the rows it returns, after `observed_only` and `limit`.
         associations = self._top_hits_associations.unscored(  # type: ignore[attr-defined]

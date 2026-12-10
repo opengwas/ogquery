@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import shutil
 from dataclasses import dataclass, replace
@@ -421,15 +422,19 @@ def test_unassigned_analysis_refusal_and_explicit_ld_override(
 
 @pytest.mark.parametrize("layout", ["dense", "ragged", "hybrid"])
 @pytest.mark.parametrize("kb", WINDOWS_KB)
+@pytest.mark.parametrize(
+    "threshold", [THRESHOLD, math.nextafter(THRESHOLD, 0)], ids=["5e-8", "keyed-as-5e-8"],
+)
 def test_an_unassigned_analysis_is_clumped_as_the_recorded_unassigned_as(
-    tmp_path: Path, layout: str, kb: int,
+    tmp_path: Path, layout: str, kb: int, threshold: float,
 ) -> None:
+    """Any threshold that selects the 5e-8 tier's rows (by its key) reads its Clumps too."""
     fixture = _clumped_release(tmp_path, layout, kb, unassigned_as="EUR")
     with open_release(fixture.path).query() as query, ld.open(LD_STORE) as panel:
-        stored = query.top_hits(analysis_id=NO_ANCESTRY, clump=True)
+        stored = query.top_hits(analysis_id=NO_ANCESTRY, threshold=threshold, clump=True)
         # Recomputed from the ancestry mapping alone: EUR is the ancestry it is clumped as.
         computed = query.top_hits(
-            analysis_id=NO_ANCESTRY, clump=True,
+            analysis_id=NO_ANCESTRY, threshold=threshold, clump=True,
             clump_options=TopHitClumpOptions(ld_stores={"EUR": panel}, r2=0.5),
         )
         named = query.variants([MEMBER, LEAD])
@@ -441,6 +446,7 @@ def test_an_unassigned_analysis_is_clumped_as_the_recorded_unassigned_as(
     assert stored.source.tolist() == ["stored"] * 2
     assert computed.source.tolist() == ["computed"] * 2
     assert {item.kb for item in stored.ld_store if item is not None} == {kb}
+    assert {item.kb for item in computed.ld_store if item is not None} == {kb}
 
 
 def test_refuses_a_declared_component_without_its_tier(clumped_release: ClumpedFixture) -> None:
