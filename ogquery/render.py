@@ -1,0 +1,225 @@
+"""How every answer is printed: the command line's, and opengwasdb's `query-*` commands' (ADR 0005,
+decisions 16-18, 20, 28 and 30; opengwas/ogquery#48).
+
+It imports no argparse, so a caller with its own command line uses it as it is. Its entry points:
+
+- `render_rows`: rows under fixed columns. On a terminal an aligned table of the first
+  `TERMINAL_ROWS` rows, then a line with the row count and how to see them all; through a pipe
+  every row as TSV with a header. `format` (`table`, `tsv` or `json`) overrides either, and
+  `json` is JSON Lines, one object per row.
+- `render_record`: one record, such as `ogquery info`'s, a field per line (a table or TSV) or one
+  JSON object.
+- `write_diagnostics`: the Variant Misses and Rsid Aliases of an answer, on stderr, one line
+  each, or one JSON object each under `json`.
+- `write_error`: a refusal's one stderr line, as JSON under `json`.
+- `ASSOCIATION_COLUMNS`, the one association schema, every column always printed; `NA`, what a
+  value a Store lacks prints as (null in JSON); and the exit codes `ANSWERED`, `NOTHING_FOUND`,
+  `USAGE_ERROR` and `REFUSED`.
+
+A `p` column beside `log10_p` is written from `log10_p` (`ogquery.stats.p_text_from_log10`), so a
+p below a double's range prints exactly: `3.2e-412`. It is text in JSON too, since a JSON reader
+would read that number as 0. A float prints as Python's shortest repr; NaN and None print as NA.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from itertools import islice
+from typing import TYPE_CHECKING, Any, TextIO
+
+import numpy as np
+
+from ogquery.stats import p_text_from_log10
+
+if TYPE_CHECKING:
+    from ogquery.cpra_query import RsidAlias, VariantMiss
+
+#: The association schema, on every Store and every verb (ADR 0005, decision 18). A column a
+#: Store lacks is NA, never dropped.
+ASSOCIATION_COLUMNS: tuple[str, ...] = (
+    "store_id", "analysis_id", "analysis_label", "rsid", "chromosome", "position", "cpra",
+    "ref", "alt", "z", "se", "beta", "p", "log10_p", "eaf", "n", "r2_pred", "effective_n",
+    "association_status",
+)  # fmt: skip
+#: What a value a Store lacks prints as in a table or TSV; JSON writes null.
+NA = "NA"
+#: The rows a terminal is shown before the count line.
+TERMINAL_ROWS = 50
+#: The formats `format` may name; None chooses by the terminal check.
+FORMATS = ("table", "tsv", "json")
+
+#: The exit codes (ADR 0005, decision 28, as amended): answered; every identifier asked for
+#: missed; a usage error; refused.
+ANSWERED = 0
+NOTHING_FOUND = 1
+USAGE_ERROR = 2
+REFUSED = 3
+
+_GAP = "  "
+
+
+def _plain(value: object) -> object:
+    """`value` with numpy scalars as Python's, and NaN as None: what both text and JSON print."""
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    return value
+
+
+def _jsonable(value: object) -> object:
+    value = _plain(value)
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, list | tuple | np.ndarray):
+        return [_jsonable(item) for item in value]
+    return value
+
+
+def _text(value: object) -> str:
+    value = _plain(value)
+    if value is None:
+        return NA
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, Mapping):
+        return json.dumps(_jsonable(value), allow_nan=False)
+    if isinstance(value, list | tuple | np.ndarray):
+        return " ".join(_text(item) for item in value)
+    return str(value)
+
+
+def _cells(columns: Sequence[str], row: Mapping[str, object]) -> dict[str, object]:
+    """`row` under `columns`, absent ones None, with `p` written from `log10_p` where both are
+    columns and the row has a `log10_p`."""
+    cells = {column: row.get(column) for column in columns}
+    if "p" in cells and "log10_p" in cells and "log10_p" in row:
+        log10_p = _plain(row["log10_p"])
+        if log10_p is not None and not isinstance(log10_p, int | float):
+            raise TypeError(f"log10_p is a number, not {log10_p!r}")
+        cells["p"] = None if log10_p is None else p_text_from_log10(float(log10_p))
+    return cells
+
+
+def _chosen(format: str | None, terminal: bool) -> str:
+    if format is None:
+        return "table" if terminal else "tsv"
+    if format not in FORMATS:
+        raise ValueError(f"format is one of {', '.join(FORMATS)}, not {format!r}")
+    return format
+
+
+def _aligned(lines: list[list[str]]) -> Iterator[str]:
+    widths = [max(len(line[i]) for line in lines) for i in range(len(lines[0]))]
+    for line in lines:
+        padded = (cell.ljust(width) for cell, width in zip(line, widths, strict=True))
+        yield _GAP.join(padded).rstrip()
+
+
+def _count_line(n: int, shown: int) -> str:
+    if n > shown:
+        return (f"{n:,} rows; the first {shown} shown. "
+                "To see them all: --format tsv, or pipe the output.")
+    return "1 row" if n == 1 else f"{n:,} rows"
+
+
+def render_rows(
+    out: TextIO,
+    columns: Sequence[str],
+    rows: Iterable[Mapping[str, object]],
+    *,
+    format: str | None,
+    terminal: bool,
+) -> int:
+    """Write `rows` under `columns` to `out` (module docstring), and return how many there were.
+
+    `terminal` is whether `out` is one (`is_terminal`); with `format` None it chooses a table or
+    TSV. A table on a terminal shows the first `TERMINAL_ROWS` rows, then the count line; a table
+    elsewhere shows every row and no count. Every column is printed, a value a row lacks as NA."""
+    chosen = _chosen(format, terminal)
+    iterator = iter(rows)
+    if chosen == "table":
+        limit = TERMINAL_ROWS if terminal else None
+        shown = [[_text(v) for v in _cells(columns, row).values()]
+                 for row in islice(iterator, limit)]
+        for line in _aligned([list(columns), *shown]):
+            out.write(line + "\n")
+        n = len(shown) + sum(1 for _ in iterator)
+        if terminal:
+            out.write(_count_line(n, len(shown)) + "\n")
+        return n
+    n = 0
+    if chosen == "tsv":
+        out.write("\t".join(columns) + "\n")
+    for row in iterator:
+        cells = _cells(columns, row)
+        if chosen == "tsv":
+            out.write("\t".join(_text(value) for value in cells.values()) + "\n")
+        else:
+            out.write(json.dumps(_jsonable(cells), allow_nan=False) + "\n")
+        n += 1
+    return n
+
+
+def render_record(
+    out: TextIO, record: Mapping[str, object], *, format: str | None, terminal: bool
+) -> None:
+    """Write one record to `out`: a `field value` line per field, aligned in a table and
+    tab-separated in TSV, or one JSON object. A list prints space-separated and a mapping as JSON
+    in a table or TSV."""
+    chosen = _chosen(format, terminal)
+    if chosen == "json":
+        out.write(json.dumps(_jsonable(record), allow_nan=False) + "\n")
+        return
+    lines = [[str(key), _text(value)] for key, value in record.items()]
+    written = _aligned(lines) if chosen == "table" else ("\t".join(line) for line in lines)
+    for line in written:
+        out.write(line + "\n")
+
+
+def write_diagnostics(
+    err: TextIO,
+    misses: Iterable[VariantMiss],
+    aliases: Iterable[RsidAlias],
+    *,
+    format: str | None,
+) -> None:
+    """Write each Variant Miss and Rsid Alias to `err`: under `json` one object each, with
+    `diagnostic` `miss` or `rsid_alias`; otherwise one `ogquery: ` line each, as the library
+    describes it."""
+    for miss in misses:
+        if format == "json":
+            err.write(json.dumps({
+                "diagnostic": "miss", "identifier": miss.identifier,
+                "release_id": miss.release_id, "reason": miss.reason, "cpra": miss.cpra,
+                "variant_index": miss.variant_index,
+            }) + "\n")  # fmt: skip
+        else:
+            err.write(f"ogquery: miss: {miss.describe()}\n")
+    for alias in aliases:
+        if format == "json":
+            err.write(json.dumps({
+                "diagnostic": "rsid_alias", "identifier": alias.identifier, "rsid": alias.rsid,
+                "release_id": alias.release_id,
+            }) + "\n")  # fmt: skip
+        else:
+            err.write(f"ogquery: rsid merged: {alias.describe()}\n")
+
+
+def write_error(err: TextIO, message: str, *, format: str | None) -> None:
+    """Write a refusal to `err` as one line: `ogquery: <message>`, or under `json` one object,
+    `{"error": "refused", "message": ...}`."""
+    if format == "json":
+        err.write(json.dumps({"error": "refused", "message": message}) + "\n")
+    else:
+        err.write(f"ogquery: {message}\n")
+
+
+def is_terminal(stream: Any) -> bool:
+    """Whether `stream` is a terminal: what chooses a table over TSV when no format is named."""
+    isatty = getattr(stream, "isatty", None)
+    return bool(isatty is not None and isatty())

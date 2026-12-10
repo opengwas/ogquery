@@ -1,0 +1,161 @@
+"""The renderer every verb prints through, and opengwasdb's `query-*` commands call (ADR 0005,
+decisions 16-18, 20 and 30; opengwas/ogquery#48).
+
+Rows, a format and whether the output is a terminal go in; text comes out. Every expected value
+is a literal.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import math
+
+import pytest
+
+from ogquery.render import ASSOCIATION_COLUMNS, NA, render_record, render_rows, write_diagnostics
+from ogquery.stats import p_text_from_log10
+
+HEADER = (
+    "store_id\tanalysis_id\tanalysis_label\trsid\tchromosome\tposition\tcpra\tref\talt\tz\tse\t"
+    "beta\tp\tlog10_p\teaf\tn\tr2_pred\teffective_n\tassociation_status"
+)
+
+
+def _rendered(rows: list[dict[str, object]], fmt: str | None, *, terminal: bool,
+              columns: tuple[str, ...] = ASSOCIATION_COLUMNS) -> str:
+    out = io.StringIO()
+    render_rows(out, columns, rows, format=fmt, terminal=terminal)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("log10_p", "text"),
+    [
+        (-411.49485, "3.2e-412"),
+        (-7.30103, "5.0e-08"),
+        (-1.0, "1.0e-01"),
+        (0.0, "1.0e+00"),
+        (-2.000001, "1.0e-02"),  # 9.99998e-03 rounds up into the next decade
+        (-1000.0, "1.0e-1000"),
+        (-math.inf, "0.0e+00"),
+    ],
+)
+def test_p_is_written_exactly_from_log10(log10_p: float, text: str) -> None:
+    assert p_text_from_log10(log10_p) == text
+
+
+def test_p_text_from_log10_refuses_nan() -> None:
+    with pytest.raises(ValueError, match="NaN"):
+        p_text_from_log10(math.nan)
+
+
+def test_the_association_header_is_pinned_and_every_column_is_present() -> None:
+    text = _rendered([{"cpra": "1:100:A:G", "z": 2.5}], "tsv", terminal=False)
+    header, row = text.splitlines()
+    assert header == HEADER
+    assert row.split("\t") == [
+        "NA", "NA", "NA", "NA", "NA", "NA", "1:100:A:G", "NA", "NA", "2.5", "NA",
+        "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA",
+    ]  # fmt: skip
+
+
+def test_p_is_printed_from_log10_p_beside_it_even_below_a_double() -> None:
+    row = {"cpra": "1:100:A:G", "p": 0.0, "log10_p": -411.49485, "r2_pred": math.nan}
+    fields = dict(zip(HEADER.split("\t"), _rendered([row], "tsv", terminal=False)
+                      .splitlines()[1].split("\t"), strict=True))
+    assert fields["p"] == "3.2e-412"
+    assert fields["log10_p"] == "-411.49485"
+    assert fields["r2_pred"] == "NA"
+
+
+def test_json_lines_one_object_per_row_with_null_for_na_and_p_as_text() -> None:
+    rows = [{"cpra": "1:100:A:G", "log10_p": -411.49485, "n": 1000},
+            {"cpra": "1:200:C:T", "log10_p": math.nan}]
+    lines = _rendered(rows, "json", terminal=True).splitlines()
+    assert len(lines) == 2
+    first = json.loads(lines[0])
+    assert list(first) == list(ASSOCIATION_COLUMNS)
+    assert first["p"] == "3.2e-412" and first["log10_p"] == -411.49485 and first["n"] == 1000
+    assert first["z"] is None and first["store_id"] is None
+    second = json.loads(lines[1])
+    assert second["p"] is None and second["log10_p"] is None
+
+
+def test_a_terminal_gets_an_aligned_table_of_50_rows_and_a_count_line() -> None:
+    rows = [{"a": str(i), "bb": "x" * (i % 3) or None} for i in range(120)]
+    lines = _rendered(rows, None, terminal=True, columns=("a", "bb")).splitlines()
+    assert lines[0] == "a   bb"  # aligned to the 50 rows shown: "49" is the widest a
+    assert lines[1] == "0   NA"
+    assert lines[3] == "2   xx"
+    assert lines[50] == "49  x"
+    assert len(lines) == 52
+    assert lines[51] == (
+        "120 rows; the first 50 shown. To see them all: --format tsv, or pipe the output."
+    )
+
+
+def test_a_short_table_on_a_terminal_still_counts_its_rows() -> None:
+    lines = _rendered([{"a": "1"}], None, terminal=True, columns=("a",)).splitlines()
+    assert lines == ["a", "1", "1 row"]
+
+
+def test_through_a_pipe_every_row_is_tsv() -> None:
+    rows = [{"a": str(i)} for i in range(120)]
+    lines = _rendered(rows, None, terminal=False, columns=("a",)).splitlines()
+    assert lines == ["a", *(str(i) for i in range(120))]
+
+
+def test_format_overrides_the_terminal_check() -> None:
+    rows = [{"a": str(i)} for i in range(60)]
+    assert _rendered(rows, "tsv", terminal=True, columns=("a",)).splitlines()[-1] == "59"
+    table = _rendered(rows, "table", terminal=False, columns=("a",)).splitlines()
+    assert len(table) == 61 and table[-1] == "59"
+
+
+def test_a_record_prints_one_field_per_line_or_one_json_object() -> None:
+    record = {"kind": "gwas", "tiers": [5e-08, 0.0005], "rho": False, "clumps": None,
+              "form": {"alleles": "ref_alt"}}
+    out = io.StringIO()
+    render_record(out, record, format="tsv", terminal=False)
+    assert out.getvalue().splitlines() == [
+        "kind\tgwas", "tiers\t5e-08 0.0005", "rho\tfalse", "clumps\tNA",
+        'form\t{"alleles": "ref_alt"}',
+    ]
+    out = io.StringIO()
+    render_record(out, record, format=None, terminal=True)
+    assert out.getvalue().splitlines()[1] == "tiers   5e-08 0.0005"
+    out = io.StringIO()
+    render_record(out, {**record, "t": math.nan}, format="json", terminal=True)
+    assert out.getvalue().count("\n") == 1
+    assert json.loads(out.getvalue()) == {**record, "t": None}
+
+
+def test_misses_and_aliases_go_to_stderr_as_lines_or_as_json() -> None:
+    from ogquery.cpra_query import RsidAlias, VariantMiss
+    from ogquery.format import CpraNormalForm
+
+    form = CpraNormalForm(alleles="ref_alt", signed_for="alt", indels="left_aligned",
+                          sequence=None)
+    miss = VariantMiss("1:100:G:A", "OGS-00009", "swapped_alleles", "1:100:A:G", 7, form)
+    alias = RsidAlias("rs10", "rs20", "OGS-00009")
+    err = io.StringIO()
+    write_diagnostics(err, [miss], [alias], format="tsv")
+    assert err.getvalue().splitlines() == [
+        "ogquery: miss: identifier=1:100:G:A release_id=OGS-00009 reason=swapped_alleles "
+        "cpra=1:100:A:G variant_index=7 cpra_normal_form=(alleles=ref_alt, signed_for=alt, "
+        "indels=left_aligned, no recorded sequence)",
+        "ogquery: rsid merged: identifier=rs10 rsid=rs20 release_id=OGS-00009",
+    ]
+    err = io.StringIO()
+    write_diagnostics(err, [miss], [alias], format="json")
+    assert [json.loads(line) for line in err.getvalue().splitlines()] == [
+        {"diagnostic": "miss", "identifier": "1:100:G:A", "release_id": "OGS-00009",
+         "reason": "swapped_alleles", "cpra": "1:100:A:G", "variant_index": 7},
+        {"diagnostic": "rsid_alias", "identifier": "rs10", "rsid": "rs20",
+         "release_id": "OGS-00009"},
+    ]
+
+
+def test_na_is_the_literal_na() -> None:
+    assert NA == "NA"
