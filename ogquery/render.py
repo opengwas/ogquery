@@ -179,9 +179,9 @@ class RowStream:
         self._shown = 0
         self.n = 0
 
-    def write(self, rows: Iterable[Mapping[str, object]]) -> None:
-        """Print `rows`, and the header before the first part."""
-        iterator = iter(rows)
+    def write(self, part: Iterable[Mapping[str, object]]) -> None:
+        """Print the rows of `part`, and the header before the first part."""
+        iterator = iter(part)
         if self._chosen == "table":
             room = None if self._limit is None else self._limit - self._shown
             shown = [[_text(v) for v in _cells(self.columns, row).values()]
