@@ -20,12 +20,11 @@ import csv
 import dataclasses
 import math
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-import ogquery.ld
 from ogquery.analyses import UnknownAnalysisError
 from ogquery.clumped_top_hits import (
     ClumpConfiguration,
@@ -33,19 +32,21 @@ from ogquery.clumped_top_hits import (
     ClumpUnavailable,
     TopHitClumpOptions,
 )
+from ogquery.encoding.plan import UnsupportedEncoding
 from ogquery.format import CpraNormalFormMismatch, UnsupportedFormatVersion
-from ogquery.release import open_release
+from ogquery.ld_clump_cli import KEY_COLUMNS
+from ogquery.release import VariantTableReaderRequired, open_release
 from ogquery.top_hits import MalformedClumps, UnstoredThresholdError
 
 if TYPE_CHECKING:
     from ogquery.facade import _StoreQueryBase
     from ogquery.ld import LDStore
 
-#: What refuses opening a release or its query: a path the system cannot open, a format this
-#: build cannot read (`UnsupportedFormatVersion`), and every `ValueError` or `KeyError` of a
-#: malformed manifest or release (`VariantTableReaderRequired`, `ReleaseIdUnknown`,
-#: `MalformedRsidIndex`, an unreadable manifest). Caught around opening only.
-OPENING_REFUSALS = (OSError, UnsupportedFormatVersion, ValueError, KeyError)
+#: What refuses `open_release`: a path the system cannot open, a format this build cannot read
+#: (`UnsupportedFormatVersion`), a manifest with no `encoding` block (`UnsupportedEncoding`), and
+#: every `ValueError` or `KeyError` of a malformed manifest or release (`ReleaseIdUnknown`,
+#: `MalformedRsidIndex`, an unreadable manifest). Caught around `open_release` alone.
+OPENING_REFUSALS = (OSError, UnsupportedFormatVersion, UnsupportedEncoding, ValueError, KeyError)
 #: What the library refuses a Top-Hit request with, beyond `Refusal` and `InputError`; they share
 #: no base class. `CpraNormalFormMismatch` is computed clumping's.
 REQUEST_REFUSALS = (
@@ -56,7 +57,6 @@ REQUEST_REFUSALS = (
     CpraNormalFormMismatch,
 )
 _PLAIN = ("z", "se", "p", "association_status")
-_KEYS = ("alid", "cpra")
 
 
 def add_parser(
@@ -103,12 +103,11 @@ def _row(resolved: dict[str, object], key: str) -> dict[str, object]:
 
 
 def top_hit_rows(
-    q: _StoreQueryBase, arguments: argparse.Namespace, ld_store: LDStore | None
+    q: _StoreQueryBase, key: str, arguments: argparse.Namespace, ld_store: LDStore | None
 ) -> tuple[list[str], list[dict[str, object]]]:
-    """The header and rows `top-hits` writes. The key column is the one `resolve` names, so an
-    Analysis with no Top Hits still writes its header. `threshold` is passed only when given, so
-    `top_hits`'s own default applies."""
-    key = next(c for c in q._variant_axis.identity_columns if c in _KEYS)
+    """The header and rows `top-hits` writes. `key` is the column `resolve` names for the
+    release, so an Analysis with no Top Hits still writes its header. `threshold` is passed only when
+    given, so `top_hits`'s own default applies."""
     threshold = {} if arguments.threshold is None else {"threshold": arguments.threshold}
     if not arguments.clump:
         hits = q.top_hits(analysis_id=arguments.analysis, **threshold)
@@ -138,7 +137,7 @@ def top_hit_rows(
 def run(arguments: argparse.Namespace) -> int:
     """Write the TSV. A refusal in opening the release or the LD Store, or in the request, exits
     2; an `OSError` after opening is not translated."""
-    from ogquery.cli import _refused
+    from ogquery.cli import _opened, _refused
 
     if not arguments.clump and (
         arguments.ld_store is not None or arguments.r2 is not None or arguments.kb is not None
@@ -147,17 +146,19 @@ def run(arguments: argparse.Namespace) -> int:
     with ExitStack() as stack:
         try:
             release = open_release(arguments.release)
-            query = stack.enter_context(release.query())
         except OPENING_REFUSALS as error:
             return _refused(f"cannot open {arguments.release}: {error}")
+        try:  # a 0.2 release with no Variant Table reader refuses its query and its axis
+            query = stack.enter_context(release.query())
+            axis = stack.enter_context(closing(release.variant_axis(aliases=False)))
+        except VariantTableReaderRequired as error:
+            return _refused(f"cannot open {arguments.release}: {error}")
+        key = next(c for c in axis.identity_columns if c in KEY_COLUMNS)
         ld_store = None
         if arguments.ld_store is not None:
-            try:
-                ld_store = stack.enter_context(ogquery.ld.open(arguments.ld_store))
-            except OSError as error:  # the file system's, or an http(s) connection's
-                return _refused(f"cannot open {arguments.ld_store}: {error}")
+            ld_store = stack.enter_context(_opened(arguments.ld_store))
         try:
-            columns, rows = top_hit_rows(query, arguments, ld_store)
+            columns, rows = top_hit_rows(query, key, arguments, ld_store)
         except REQUEST_REFUSALS as error:
             return _refused(str(error))
     writer = csv.DictWriter(sys.stdout, fieldnames=columns, delimiter="\t", lineterminator="\n")

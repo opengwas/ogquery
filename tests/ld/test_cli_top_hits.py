@@ -31,6 +31,7 @@ from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by 
 from test_cpra_store import cpra_store
 
 import ogquery.facade
+import ogquery.release
 import ogquery.top_hits_cli
 from ogquery import ld
 from ogquery.cli import main
@@ -233,6 +234,26 @@ def test_an_ld_store_of_another_cpra_form_exits_2(run: Run, tmp_path: Path) -> N
         str(path), "--analysis", _first_analysis(path), "--clump", "--ld-store", str(store)
     )
     assert (status, rows) == (2, []) and err.startswith("ogquery: ")
+
+
+def test_a_manifest_without_its_encoding_block_exits_2(run: Run, tmp_path: Path) -> None:
+    path = Path(shutil.copytree(RELEASES / "dense_observed", tmp_path / "unencoded"))
+    manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+    del manifest["encoding"]
+    (path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    status, rows, err = run(str(path), "--analysis", "a")
+    assert (status, rows) == (2, []) and err.startswith("ogquery: ") and "encoding" in err
+
+
+def test_a_keyerror_from_building_the_query_is_not_a_refusal(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(self: object) -> None:
+        raise KeyError("planted")
+
+    monkeypatch.setattr(ogquery.release.StoreRelease, "query", fail)
+    with pytest.raises(KeyError, match="planted"):
+        run(str(RELEASES / "dense_observed"), "--analysis", "a")
 
 
 def test_an_oserror_while_querying_is_not_a_refusal(
