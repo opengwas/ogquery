@@ -44,19 +44,19 @@ def test_a_malformed_identifier_is_refused(
 
 
 def test_an_unknown_analysis_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
-    err = _refused(capsys, ["top-hits", DENSE, "--analysis", "no-such-analysis"])
+    err = _refused(capsys, ["top-hits", "-s", DENSE, "no-such-analysis"])
     assert "no-such-analysis" in err
 
 
 def test_an_unstored_threshold_is_refused_naming_the_tiers(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    err = _refused(capsys, ["top-hits", DENSE, "--analysis", "a", "--threshold", "1e-3"])
+    err = _refused(capsys, ["top-hits", "-s", DENSE, "--unclumped", "--threshold", "1e-3"])
     assert "threshold 0.001 is not a stored top-hit tier" in err and "5e-08" in err
 
 
 def test_a_gwas_verb_on_an_ld_store_is_refused_by_name(capsys: pytest.CaptureFixture[str]) -> None:
-    err = _refused(capsys, ["top-hits", str(TEST_STORE), "--analysis", "a"])
+    err = _refused(capsys, ["top-hits", "-s", str(TEST_STORE)])
     assert err == (
         f"ogquery: top-hits answers a GWAS Store, and {TEST_STORE} is an LD Store or a Genotype "
         "Store: name a GWAS Store\n"
@@ -94,9 +94,9 @@ def test_a_usage_error_exits_2(capsys: pytest.CaptureFixture[str], argv: list[st
 
 
 def test_arguments_that_do_not_go_together_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["top-hits", DENSE, "--analysis", "a", "--r2", "0.1"]) == 2
-    out = capsys.readouterr()
-    assert out.err == "ogquery top-hits: error: --ld-store, --r2 and --kb need --clump\n"
+    with pytest.raises(SystemExit) as stopped:  # `--clump` went with #50: the command never clumps
+        main(["top-hits", "-s", DENSE, "--clump"])
+    assert stopped.value.code == 2 and "--clump" in capsys.readouterr().err
 
 
 def _planted(store: object) -> dict[str, object]:
