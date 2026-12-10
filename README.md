@@ -117,6 +117,34 @@ chromosomes held, the CPRA normal form and the provenance; `LDStore` has each
 as a property. A store with no Partner Rows shows `t_partner: none` and the
 rest. A store it cannot open, or one it refuses, exits 2 with the reason on stderr ([ADR 0004](./docs/adr/0004-the-command-line-is-ogquery-s-and-uses-argparse.md)).
 
+Then clump a list of hits against it:
+
+```bash
+ogquery ld clump STORE hits.tsv out/bmi --r2 0.001 --kb 8000 [--p1 5e-8 --p2 5e-8]
+```
+
+`hits.tsv` is tab-separated with a header: a key column named `alid` or `cpra`, `p`, and
+optionally `z`. `|z|` ranks the hits, or `-log10(p)` without a `z` column. `--r2` and `--kb`
+have no default; `--p1` and `--p2` go together, as `LDStore.clump`'s `p1` and `p2`, and without
+them every present hit is clumped. A key may have a `chr` prefix, `23` for X, lower-case alleles
+and either allele order: the store is asked by the key as given, and where it refuses the key as
+the other spelling of a variant it spells (`ReversedSnv`, `ReferenceFirstIndel`) the spelling it
+names is used. Each change is recorded in the hit's `normalised` column. It writes four files:
+
+| file | contents |
+|---|---|
+| `out/bmi.leads.tsv` | each lead, strongest first, with the size of its clump |
+| `out/bmi.clumped.tsv` | each clumped hit with its lead and its r with that lead, and the allele each r is signed for: the stored A1 in a sorted store, ALT in a CPRA store |
+| `out/bmi.absent.tsv` | each hit the store does not hold, with its reason: `variant_not_in_store`, `chromosome_<c>_not_in_store` (an alt contig, Y, MT, X where the store has none) or `chromosome_<c>_unsupported` |
+| `out/bmi.unclumped.tsv` | each hit `--p2` left out (`above_p2`) or no lead reached (`unled`) |
+
+An absent hit's LD is unknown: it has not been shown independent. Nothing is written when the
+run exits 2: a column named twice exits naming the column; a malformed value, or a p of 0 with
+no `z`, naming its line and column; two lines naming one variant the store is asked for, naming
+both lines; keys the store refuses otherwise, naming every affected line; and a request the
+store's limits refuse, with the refusal. Each output's key column is named as the store names
+its keys, `alid` or `cpra`.
+
 ## Develop
 
 ```bash

@@ -4,6 +4,10 @@
 respect, and the store's provenance, each read from `LDStore`'s own properties: nothing here
 derives a limit. `ld_info` builds the answer; the plain text and `--json` outputs render it.
 
+`ogquery ld clump STORE IN.tsv OUT_PREFIX --r2 R2 --kb KB [--p1 P1 --p2 P2]` clumps a list of hits
+with `LDStore.clump` (opengwas/ogquery#43); reading the hits and writing the answer are
+`ogquery.ld_clump_cli`'s. A key or a value it refuses exits 2 as a Refusal does.
+
 It uses `argparse`, so a Clean Install still needs only numpy, zarr and numcodecs. A store that
 cannot be opened, a Refusal or an `InputError` exits 2, as opengwasdb's command line does, with the
 library's message on stderr; so does a missing `http` or `genotype` extra, whose message names it,
@@ -22,6 +26,7 @@ from collections.abc import Sequence
 import ogquery.ld
 from ogquery.ld.format import InputError, Refusal
 from ogquery.ld.store.reader import PartnerRowsMissing
+from ogquery.ld_clump_cli import clump_hits, read_hits
 from ogquery.opening import GenotypeExtraMissing, HttpExtraMissing
 
 #: The exit status of a request the library refuses, as opengwasdb's command line and argparse's
@@ -96,17 +101,33 @@ def _text(info: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
-def _ld_info(arguments: argparse.Namespace) -> int:
+def _opened(location: str) -> ogquery.ld.LDStore:
+    """The store at `location`, or an `InputError` naming it when the system cannot open it, which
+    `main` exits 2 with."""
     try:
-        opened = ogquery.ld.open(arguments.store)
+        return ogquery.ld.open(location)
     except OSError as error:  # the file system's, or an http(s) connection's (aiohttp's)
-        return _refused(f"cannot open {arguments.store}: {error}")
-    with opened as store:
+        raise InputError(f"cannot open {location}: {error}") from error
+
+
+def _ld_info(arguments: argparse.Namespace) -> int:
+    with _opened(arguments.store) as store:
         info = ld_info(store)
     if arguments.json:
         print(json.dumps(_null_nan(info), indent=2, allow_nan=False))
     else:
         print(_text(info))
+    return 0
+
+
+def _ld_clump(arguments: argparse.Namespace) -> int:
+    hits = read_hits(arguments.hits)
+    with _opened(arguments.store) as store:
+        written = clump_hits(
+            store, hits, arguments.out_prefix,
+            r2=arguments.r2, kb=arguments.kb, p1=arguments.p1, p2=arguments.p2,
+        )  # fmt: skip
+    print(written.summary(), file=sys.stderr)
     return 0
 
 
@@ -124,6 +145,22 @@ def _parser() -> argparse.ArgumentParser:
     )
     info.add_argument("--json", action="store_true", help="print JSON, NaN as null")
     info.set_defaults(run=_ld_info)
+    clump = ld_commands.add_parser(
+        "clump",
+        help="clump a list of hits, writing leads, clumped, absent and unclumped hits",
+    )
+    clump.add_argument(
+        "store", help="the LD Store's path or http(s) URL, or a Genotype Store's path"
+    )
+    clump.add_argument(
+        "hits", help="a TSV with a header: an alid or a cpra column, p, and optionally z"
+    )
+    clump.add_argument("out_prefix", help="writes OUT_PREFIX.{leads,clumped,absent,unclumped}.tsv")
+    clump.add_argument("--r2", type=float, required=True, help="join at r² above this")
+    clump.add_argument("--kb", type=float, required=True, help="within this many kb")
+    clump.add_argument("--p1", type=float, help="only a hit with p below this may lead (with --p2)")
+    clump.add_argument("--p2", type=float, help="only a hit with p below this may join (with --p1)")
+    clump.set_defaults(run=_ld_clump)
     return parser
 
 
