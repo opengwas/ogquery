@@ -5,8 +5,9 @@
 Accepted on 10 Dec 2026 by the owner, after a design session, for
 [opengwas/ogquery#33](https://github.com/opengwas/ogquery/issues/33), under epic
 [opengwas/opengwasdb#450](https://github.com/opengwas/opengwasdb/issues/450). It amends the
-dependency boundary in `CLAUDE.md` (see *The boundary* below). Nothing in this record is
-built yet.
+dependency boundary in `CLAUDE.md` (see *The boundary* below). Built under
+[opengwas/ogquery#33](https://github.com/opengwas/ogquery/issues/33) (opengwas/ogquery#56), as
+amended at the end. *Columns, as built* lists every verb's output.
 
 It was first numbered 0004, beside [ADR 0004](./0004-the-command-line-is-ogquery-s-and-uses-argparse.md),
 which opengwas/ogquery#46 recorded the same day. It is 0005, and supersedes that record's
@@ -390,3 +391,45 @@ checked against `main` and the Artifact Root's catalogue. Each overrides the dec
   #46's `--kb` (the owner, 10 Dec 2026).
 - **`clump`'s status adds `unled` (decision 24).** A hit with p1 < p ≤ p2 that no lead reaches
   (only when p1 ≠ p2).
+- **p prints to six significant digits (decision 20; #48).** It is worked out from log10 p, so a p
+  below the range of a double still prints (`3.2e-412`), with trailing zeros trimmed. Two digits
+  would print 5.02e-8 as `5.0e-08`, which reads as passing 5e-8. Under `--format json`, `p` is a
+  string, for the same reason, and `log10_p` is a number.
+- **A bug exits 70 (decision 28; #48).** sysexits' `EX_SOFTWARE`, since 1 already means "nothing
+  found". `--debug` shows its traceback.
+- **A stdout closed early, as by `| head`, is not an error.**
+- **`clump` takes one Analysis at a time (decision 24; #49).** One clump is of one Analysis, so
+  hits from several are refused, naming the fix: keep one `analysis_id`.
+- **With no `-s`, clumped `top-hits` skips a Store without stored Clumps** (as an Analysis without
+  Clumps is skipped), one stderr line naming it. Named with `-s`, it is refused (#54).
+- **What `stores` hides (decision 12; #52).** A GWAS Store's `status` is its Release Status
+  (`validated`, `superseded`, …). Whether it is listed is the registry's `selection` decision,
+  whose reason is `reason`. `--all` adds the excluded Stores and the retired LD resources.
+
+## Columns, as built
+
+Each list is in order and pinned by a test (decision 29). A GWAS verb's rows are the association
+schema (decision 18). Where a verb asks several GWAS Stores, `store_id` is the first column.
+
+| Verb | Columns |
+|---|---|
+| `lookup`, `phewas`, `gwas`, `region`, `cis` | the association schema |
+| `top-hits` | the association schema, then `lead_cpra, r_with_lead, n_in_clump, ld_store` |
+| `clump` | KEY, `input_key, p, score, status, lead, r_with_lead, signed_for, lead_signed_for, reason, normalised` |
+| `proxies` | KEY, `input_key, proxy_`KEY`, r, r2, distance, signed_for, proxy_signed_for, normalised` |
+| `ld` | `a, b, r, a_signed_for, b_signed_for` |
+| `ld --square` | KEY, `signed_for`, then one column per variant |
+| `rho`, `rho --row`, `rho --matrix` | `store_id, a, b, rho, support` |
+| `rho --square` | `store_id, analysis_id`, then one column per Analysis |
+| `variants` on a GWAS Store | `store_id, chromosome, position, cpra, ref, alt, rsid` |
+| `variants VARIANT…` on an LD or Genotype Store | `variant, held` |
+| `variants --region` on an LD or Genotype Store | `chrom, position`, KEY and its alleles and frequency (below) |
+| `stores` | `id, kind, label, status, ancestry, layout, n, completion_state, has_hm3, has_rho, location, reason` |
+| `analyses` | `id, store_id, analysis_id, analysis_label, trait_ontology_id, trait_ontology_label, ancestry, sample_size, n_cases, n_controls, stored_effect_scale, consortium, first_author, publication_pmid` |
+| `info`, `catalog` | a record, one `field value` line per field (one JSON object under `json`), not a table |
+
+KEY is the LD Store's identity column: `cpra` (with `ref, alt, alt_frequency`) on a Store keyed by
+CPRA, `alid` (with `a1, a2, a1_frequency`) on a Store keyed by sorted alleles. `signed_for` names
+the allele r is signed for. `normalised` names what was changed to match the Store's keys, such as
+a CPRA's alleles swapped. A miss, an absent variant and the counts go to stderr, never into these
+columns.
