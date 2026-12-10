@@ -194,28 +194,30 @@ INSERT INTO analyses (id, store_id, analysis_id, status, listed, analysis_label,
 -- AFR: one retired ld_store. AMR: two served ld_stores. EAS: one built genotype_store.
 -- SAS: two served ld_stores, one of them marked the default.
 INSERT INTO ld_resources (ld_id, label, kind, status, ancestry, representation, n, location,
-    near_bp, far_bp, t_far, t_partner, licence, "default") VALUES
+    near_bp, far_bp, t_far, t_partner, licence, "default", notes) VALUES
     ('OGL-90001', 'test-EUR', 'ld_store', 'served', 'EUR', 'pairwise r (Near Band, Far Pairs)',
-     100, '/stores/ld/test-EUR.store', 250000, 8000000, 0.1, 0.8, 'CC-BY-4.0', NULL),
+     100, '/stores/ld/test-EUR.store', 250000, 8000000, 0.1, 0.8, 'CC-BY-4.0', NULL, NULL),
     ('OGL-90002', 'test-AFR', 'ld_store', 'retired', 'AFR', 'pairwise r (Near Band, Far Pairs)',
-     90, '/stores/ld/test-AFR.store', NULL, NULL, NULL, NULL, NULL, NULL),
+     90, '/stores/ld/test-AFR.store', NULL, NULL, NULL, NULL, NULL, NULL,
+     'Retired 2026-11-30: superseded by a Genotype Store'),
     ('OGL-90003', 'test-AMR-1', 'ld_store', 'served', 'AMR', 'pairwise r', 80,
-     '/stores/ld/test-AMR-1.store', NULL, NULL, NULL, NULL, NULL, NULL),
+     '/stores/ld/test-AMR-1.store', NULL, NULL, NULL, NULL, NULL, NULL, NULL),
     ('OGL-90004', 'test-AMR-2', 'ld_store', 'served', 'AMR', 'pairwise r', 81,
-     '/stores/ld/test-AMR-2.store', NULL, NULL, NULL, NULL, NULL, NULL),
+     '/stores/ld/test-AMR-2.store', NULL, NULL, NULL, NULL, NULL, NULL, NULL),
     ('OGL-90005', 'test-EAS', 'genotype_store', 'built', 'EAS', 'pgen + sidecar', 70,
-     '/stores/ld/test-EAS.store', NULL, NULL, NULL, NULL, NULL, NULL),
+     '/stores/ld/test-EAS.store', NULL, NULL, NULL, NULL, NULL, NULL, NULL),
     ('OGL-90006', 'test-SAS-default', 'ld_store', 'served', 'SAS', 'pairwise r', 60,
-     '/stores/ld/test-SAS-1.store', NULL, NULL, NULL, NULL, NULL, 1),
+     '/stores/ld/test-SAS-1.store', NULL, NULL, NULL, NULL, NULL, 1, NULL),
     ('OGL-90007', 'test-SAS', 'ld_store', 'served', 'SAS', 'pairwise r', 61,
-     '/stores/ld/test-SAS-2.store', NULL, NULL, NULL, NULL, NULL, NULL),
+     '/stores/ld/test-SAS-2.store', NULL, NULL, NULL, NULL, NULL, NULL, NULL),
     ('OGL-90008', 'test-EUR (Partner Rows)', 'ld_store', 'reference', 'EUR', 'pairwise r', 100,
-     '/stores/ld/test-EUR-partner.store', NULL, NULL, NULL, NULL, NULL, NULL),
+     '/stores/ld/test-EUR-partner.store', NULL, NULL, NULL, NULL, NULL, NULL, NULL),
     ('OGL-90009', 'test-panel-EUR', 'ld_panel', 'available', 'EUR', 'per-block eigendecomposition',
-     50, '/reference/ld/EUR', NULL, NULL, NULL, NULL, NULL, NULL);
+     50, '/reference/ld/EUR', NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 
 INSERT INTO counts VALUES
     ('store', 'OGS-90001', 1), ('store', 'OGS-90002', 2), ('store', 'OGS-90003', 2),
-    ('ancestry', NULL, 0), ('ancestry', 'AFR', 1), ('ancestry', 'EUR', 3), ('ancestry', 'META', 1);
+    ('ancestry', NULL, 0), ('ancestry', 'AFR', 1), ('ancestry', 'EUR', 3), ('ancestry', 'META', 1),
+    ('tissue', '', 5);
 
 INSERT INTO analysis_search(analysis_search) VALUES ('rebuild');

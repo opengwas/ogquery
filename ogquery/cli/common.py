@@ -183,7 +183,10 @@ def resolve_store(arguments: argparse.Namespace) -> None:
         with open_catalog(
             arguments, f"--ancestry {ancestry} picks an LD Store from a catalogue"
         ) as catalog:
-            named = catalog.ld_store_for(ancestry)
+            ld_id = catalog.ld_store_for(ancestry)
+            arguments.store = catalog.location(ld_id)
+        arguments.store_id = ld_id
+        return
     if not is_catalog_id(named):
         return
     with open_catalog(arguments, f"{named} is a catalogue ID") as catalog:

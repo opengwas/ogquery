@@ -59,12 +59,12 @@ def test_stores_prints_every_servable_resource(
     lines = _run(capsys, "stores", "--root", str(root), "--kind", "gwas")
     assert lines == [
         STORES_HEADER,
-        f"OGS-90001\tgwas\tranges-dense\tlisted\tEUR\tdense\t1\tobserved_only\tfalse\tNA\t"
+        f"OGS-90001\tgwas\tranges-dense\tvalidated\tEUR\tdense\t1\tobserved_only\tfalse\tNA\t"
         f"{root}/OGS-90001/store.opengwasdb\tRelease Status is validated, Access Posture is public",
-        f"OGS-90002\tgwas\tcompleted-hybrid\tlisted\tAFR,META\thybrid\t2\treference_completed\t"
+        f"OGS-90002\tgwas\tcompleted-hybrid\tvalidated\tAFR,META\thybrid\t2\treference_completed\t"
         f"true\ttrue\t{root}/OGS-90002/store.opengwasdb\t"
         "Release Status is validated, Access Posture is public",
-        f"OGS-90003\tgwas\tobserved-ragged\tplaceholder\tEUR\tragged\t2\tobserved_only\tfalse\t"
+        f"OGS-90003\tgwas\tobserved-ragged\tsuperseded\tEUR\tragged\t2\tobserved_only\tfalse\t"
         f"false\t{root}/OGS-90003/store.opengwasdb\tRelease Status is superseded or withdrawn",
     ]
     lines = _run(capsys, "stores", "--root", str(root), "--kind", "ld_store", "--ancestry", "EUR")
@@ -80,13 +80,17 @@ def test_stores_prints_every_servable_resource(
 def test_stores_all_adds_excluded_and_retired_with_the_reason(
     capsys: pytest.CaptureFixture[str], root: Path
 ) -> None:
-    lines = _run(capsys, "stores", "--root", str(root), "--all", "--status", "excluded")
-    assert lines == [
-        STORES_HEADER,
-        f"OGS-90004\tgwas\tNA\texcluded\tNA\tNA\tNA\tNA\tNA\tNA\t"
-        f"{root}/OGS-90004/store.opengwasdb\tTrial Store Release",
-    ]
+    lines = _run(capsys, "stores", "--root", str(root), "--all", "--kind", "gwas")
+    assert lines[-1] == (
+        f"OGS-90004\tgwas\tNA\tNA\tNA\tNA\tNA\tNA\tNA\tNA\t"
+        f"{root}/OGS-90004/store.opengwasdb\tTrial Store Release"
+    )
     assert _run(capsys, "stores", "--root", str(root), "--status", "retired") == [STORES_HEADER]
+    assert _run(capsys, "stores", "--root", str(root), "--all", "--status", "retired") == [
+        STORES_HEADER,
+        "OGL-90002\tld_store\ttest-AFR\tretired\tAFR\tpairwise r (Near Band, Far Pairs)\t90\tNA\t"
+        "NA\tNA\t/stores/ld/test-AFR.store\tRetired 2026-11-30: superseded by a Genotype Store",
+    ]
     assert len(_run(capsys, "stores", "--root", str(root), "--all")) == 1 + 4 + 9
 
 
@@ -166,9 +170,13 @@ def test_analyses_of_a_store_s_path_lists_its_analyses_tsv(
     ]
 
 
-def test_analyses_of_a_path_refuses_a_search(capsys: pytest.CaptureFixture[str]) -> None:
+def test_analyses_of_a_path_refuses_a_search_before_printing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     assert main(["analyses", "BMI", "-s", str(RELEASES / "dense_ranges")]) == USAGE_ERROR
-    assert "search a catalogue" in capsys.readouterr().err
+    out = capsys.readouterr()
+    assert "search a catalogue" in out.err
+    assert out.out == "", "no header before the error"
 
 
 def test_info_by_id_adds_the_catalogue_s_row(
@@ -182,7 +190,28 @@ def test_info_by_id_adds_the_catalogue_s_row(
     catalogue = json.loads(row)
     assert catalogue["label"] == "ranges-dense"
     assert catalogue["decision"] == "listed"
+    assert catalogue["status"] == "validated"
     assert catalogue["notes"] == "a note\nover two lines"
+
+
+def test_info_by_the_path_of_a_catalogue_store_adds_its_row(
+    capsys: pytest.CaptureFixture[str], root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    by_id = _run(capsys, "info", "--root", str(root), "-s", "OGS-90001")
+    path = str(root / "OGS-90001" / "store.opengwasdb")
+    assert _run(capsys, "info", "--root", str(root), "-s", path) == by_id
+    monkeypatch.setenv("OGQUERY_ROOT", str(root))
+    assert _run(capsys, "info", "-s", path) == by_id
+
+
+def test_info_by_a_path_no_catalogue_store_is_at_adds_no_row(
+    capsys: pytest.CaptureFixture[str], root: Path
+) -> None:
+    by_path = _run(capsys, "info", "-s", str(RELEASES / "dense_ranges"))
+    assert _run(capsys, "info", "--root", str(root), "-s", str(RELEASES / "dense_ranges")) == (
+        by_path
+    )
+    assert by_path[-1].split("\t")[0] != "catalog"
 
 
 def test_info_of_an_ld_store_by_id(capsys: pytest.CaptureFixture[str], root: Path) -> None:
@@ -197,6 +226,13 @@ def test_an_unknown_id_is_refused(capsys: pytest.CaptureFixture[str], root: Path
     assert "OGS-99999" in err
     assert "ogquery stores --all" in err
     assert "OGS-99999" in _refused(capsys, "analyses", "--root", str(root), "-s", "OGS-99999")
+
+
+@pytest.mark.parametrize("store_id", ["OGS-99999", "OGL-90001"])
+def test_an_id_a_catalogue_without_the_registry_does_not_hold_is_refused(
+    capsys: pytest.CaptureFixture[str], bare_root: Path, store_id: str
+) -> None:
+    assert store_id in _refused(capsys, "info", "--root", str(bare_root), "-s", store_id)
 
 
 def test_an_id_with_no_root_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
@@ -318,3 +354,12 @@ def test_ancestry_beside_a_store_is_a_usage_error(
         status=USAGE_ERROR,
     )  # fmt: skip
     assert "--ancestry" in err
+
+
+@pytest.mark.parametrize("ancestry", [(), ("--ancestry", "EUR")])
+def test_without_the_registry_a_missing_or_unservable_ancestry_is_refused(
+    capsys: pytest.CaptureFixture[str], bare_root: Path, ancestry: tuple[str, ...]
+) -> None:
+    err = _with_verb(capsys, _print_store, "probe", "--root", str(bare_root), *ancestry)
+    assert "-s" in err
+    assert err.count("\n") == 1

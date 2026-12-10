@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Iterator
 
 from ogquery.analyses import read_analyses
 from ogquery.catalog import ANALYSIS_COLUMNS
@@ -52,7 +51,7 @@ def add_parser(
 
 def run(arguments: argparse.Namespace) -> int:
     if arguments.store is not None and arguments.store_id is None:
-        rows: list[dict[str, object]] | Iterator[dict[str, object]] = _of_path(arguments)
+        rows: list[dict[str, object]] = _of_path(arguments)
     else:
         with open_catalog(arguments, "analyses without -s PATH reads a catalogue") as catalog:
             rows = catalog.analyses(
@@ -69,8 +68,9 @@ def run(arguments: argparse.Namespace) -> int:
     return ANSWERED
 
 
-def _of_path(arguments: argparse.Namespace) -> Iterator[dict[str, object]]:
-    """The Analyses of the GWAS Store at `-s PATH`, read from the `analyses.tsv` it reads."""
+def _of_path(arguments: argparse.Namespace) -> list[dict[str, object]]:
+    """The Analyses of the GWAS Store at `-s PATH`, read from the `analyses.tsv` it reads, all
+    of them before anything is printed: a refusal comes before the header."""
     if arguments.text is not None or arguments.ancestry is not None or arguments.trait is not None:
         raise UsageError(
             "TEXT, --ancestry and --trait search a catalogue: name the Store by its ID, or "
@@ -79,10 +79,12 @@ def _of_path(arguments: argparse.Namespace) -> Iterator[dict[str, object]]:
     require_kind("analyses", arguments.store, "gwas")
     release = open_gwas(arguments.store)
     store_id = release.manifest.store_id
+    rows = []
     for row in read_analyses(release.analyses_path).rows:
         cells: dict[str, object] = {column: row.get(column) or None for column in ANALYSIS_COLUMNS}
         cells.update({
             "id": f"{store_id}:{row['analysis_id']}", "store_id": store_id,
             "ancestry": row.get("assigned_ancestry") or None,
         })  # fmt: skip
-        yield cells
+        rows.append(cells)
+    return rows

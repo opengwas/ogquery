@@ -7,16 +7,16 @@ its FTS5 index `analysis_search`, `counts` and `catalog_meta`, which ogquery's b
 the registry's `selection`, `ld_resources` and registry-only columns, which may be absent
 (decision 10). An absent table or column reads as None, never a default:
 
-- a GWAS Store is listed from `stores` and `selection` together. Its `status` is its
-  `selection` decision (`listed`, `placeholder`, `excluded` or `refused`) and its `reason` that
-  decision's reason; its `ancestry` the `ancestry_category` values of its listed Analyses, joined
-  by `,`; its location `ROOT/<OGS-ID>/store.opengwasdb`;
-- an LD resource is an `ld_resources` row. Its `layout` is its `representation`, and its `n` its
-  panel's. Without that table the catalogue holds no LD resource, so no `OGL` ID and no LD
-  Store for `--ancestry`.
+- a GWAS Store is listed from `stores` and `selection` together. Its `status` is its Release
+  Status, `stores.status` (`validated`, `superseded`, …), None for a Store in `selection` alone;
+  its `reason` its `selection` decision's reason; its `ancestry` the `ancestry_category` values
+  of its listed Analyses, joined by `,`; its location `ROOT/<OGS-ID>/store.opengwasdb`;
+- an LD resource is an `ld_resources` row. Its `layout` is its `representation`, its `n` its
+  panel's, and its `reason`, when it is retired, its `notes`. Without that table the catalogue
+  holds no LD resource, so no `OGL` ID and no LD Store for `--ancestry`.
 
-`resources()` hides what is not servable unless `every`: a GWAS Store whose decision is
-`excluded` or `refused`, and a `retired` LD resource. What is read from the catalogue can be out
+`resources()` hides what is not servable unless `every`: a GWAS Store whose `selection` decision
+is `excluded` or `refused`, and a `retired` LD resource. What is read from the catalogue can be out
 of date with the Stores (the amendment): nothing here reads a Store.
 """
 
@@ -27,14 +27,15 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import TracebackType
 from typing import Any
-from urllib.parse import urlsplit
 
 from ogquery.catalog import (
     ANALYSIS_COLUMNS,
     CATALOG_FILE,
     GWAS,
+    STORE_COLUMNS,
     CatalogRefusal,
 )  # fmt: skip
+from ogquery.opening import is_http
 
 #: The `selection` decisions and the `ld_resources` status `resources()` hides unless `every`.
 HIDDEN_DECISIONS = frozenset({"excluded", "refused"})
@@ -64,7 +65,7 @@ class Catalog:
     """The catalogue of the Artifact Root `root`, open read-only until `close`."""
 
     def __init__(self, root: str) -> None:
-        if urlsplit(root).scheme.lower() in ("http", "https"):
+        if is_http(root):
             raise CatalogRefusal(
                 f"{root}: a catalogue is read from a local root only, for now: give a local "
                 "Artifact Root"
@@ -148,7 +149,22 @@ class Catalog:
         row = self._ld_row(store_id)
         if row is None:
             raise self._unknown(store_id)
+        if not row["location"]:
+            raise CatalogRefusal(
+                f"{store_id} has no location in the catalogue at {self.path}: name the store "
+                "by its path with -s PATH"
+            )
         return str(row["location"])
+
+    def store_at(self, location: str) -> str | None:
+        """The ID of the GWAS Store whose location, `ROOT/<OGS-ID>/store.opengwasdb`, is
+        `location`, both resolved to their real paths; None where no catalogue Store is there.
+        Only that exact place identifies a Store: a manifest's `store_id` alone never does."""
+        target = Path(location).resolve()
+        for store_id in self._gwas_ids():
+            if Path(self._gwas_location(store_id)).resolve() == target:
+                return store_id
+        return None
 
     def _gwas_location(self, store_id: str) -> str:
         return f"{self.root.rstrip('/')}/{store_id}/store.opengwasdb"
@@ -223,7 +239,7 @@ class Catalog:
         exactly, and with what is not servable only when `every`."""
         rows = [*self._gwas_resources(), *self._ld_resources()]
         return [
-            row
+            {column: row[column] for column in STORE_COLUMNS}
             for row in rows
             if (every or not self._hidden(row))
             and (kind is None or row["kind"] == kind)
@@ -234,7 +250,7 @@ class Catalog:
     @staticmethod
     def _hidden(row: dict[str, Any]) -> bool:
         if row["kind"] == GWAS:
-            return row["status"] in HIDDEN_DECISIONS
+            return row["_decision"] in HIDDEN_DECISIONS
         return bool(row["status"] == HIDDEN_LD_STATUS)
 
     def _gwas_resources(self) -> Iterator[dict[str, Any]]:
@@ -242,8 +258,8 @@ class Catalog:
             row["store_id"]: row
             for row in self._rows(
                 "SELECT store_id, "
-                + self._select("stores", ("label", "layout", "n_analyses", "completion_state",
-                                          "has_hm3", "has_rho"))
+                + self._select("stores", ("label", "status", "layout", "n_analyses",
+                                          "completion_state", "has_hm3", "has_rho"))
                 + " FROM stores"
             )
         }  # fmt: skip
@@ -268,7 +284,7 @@ class Catalog:
                 "id": store_id,
                 "kind": GWAS,
                 "label": store.get("label"),
-                "status": selected.get("decision"),
+                "status": store.get("status"),
                 "ancestry": ",".join(ancestries[store_id]) if store_id in ancestries else None,
                 "layout": store.get("layout"),
                 "n": store.get("n_analyses"),
@@ -277,6 +293,7 @@ class Catalog:
                 "has_rho": _flag(store.get("has_rho")),
                 "location": self._gwas_location(store_id),
                 "reason": selected.get("reason"),
+                "_decision": selected.get("decision"),
             }
 
     def _ld_resources(self) -> Iterator[dict[str, Any]]:
@@ -295,18 +312,21 @@ class Catalog:
                 "has_hm3": None,
                 "has_rho": None,
                 "location": row["location"],
-                "reason": None,
+                "reason": row["notes"] if row["status"] == HIDDEN_LD_STATUS else None,
             }
 
     def summary(self) -> dict[str, Any]:
         """`ogquery catalog`'s record: `catalog_meta`'s version, build time, registry commit and
         builder version, the file's path, how many GWAS Stores, listed Analyses and LD
         resources it holds (None without `ld_resources`), and its `counts` table, as
-        `{dimension: {value: n_analyses}}` with an empty or absent value as `NA`."""
+        `{dimension: [{"value": value, "n_analyses": n}, …]}` in the table's order, each value
+        as the table holds it (None, or empty, for Analyses with none)."""
         meta = {row["key"]: row["value"] for row in self._rows("SELECT * FROM catalog_meta")}
-        counts: dict[str, dict[str, int]] = {}
-        for row in self._rows("SELECT * FROM counts"):
-            counts.setdefault(row["dimension"], {})[row["value"] or "NA"] = row["n_analyses"]
+        counts: dict[str, list[dict[str, Any]]] = {}
+        for row in self._rows("SELECT dimension, value, n_analyses FROM counts ORDER BY rowid"):
+            counts.setdefault(row["dimension"], []).append(
+                {"value": row["value"], "n_analyses": row["n_analyses"]}
+            )
         n_ld = None
         if self._has("ld_resources"):
             n_ld = self._db.execute("SELECT count(*) FROM ld_resources").fetchone()[0]

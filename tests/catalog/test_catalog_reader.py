@@ -6,8 +6,11 @@ Every expected value is a literal read off `catalog.sql`.
 
 from __future__ import annotations
 
+import sqlite3
+import sys
 from pathlib import Path
 
+import catalog_fixture
 import pytest
 from catalog_fixture import LD_TEST_STORE
 
@@ -62,9 +65,37 @@ def test_a_root_with_no_catalogue_is_refused_naming_the_file(tmp_path: Path) -> 
         Catalog(str(tmp_path))
 
 
-def test_an_http_root_is_refused_until_it_is_read(root: Path) -> None:
-    with pytest.raises(CatalogRefusal, match="https://example.org/root"):
-        Catalog("https://example.org/root")
+@pytest.mark.parametrize("url", ["https://example.org/root", "HTTP://example.org/root"])
+def test_an_http_root_is_refused_until_it_is_read(url: str) -> None:
+    with pytest.raises(CatalogRefusal, match=url):
+        Catalog(url)
+
+
+def test_an_ld_resource_with_no_location_is_refused_by_name(tmp_path: Path) -> None:
+    root = catalog_fixture.build(tmp_path, registry=True)
+    db = sqlite3.connect(root / "catalog" / "current" / "catalog.sqlite")
+    db.execute("UPDATE ld_resources SET location = NULL WHERE ld_id = 'OGL-90003'")
+    db.execute("UPDATE ld_resources SET location = '' WHERE ld_id = 'OGL-90004'")
+    db.commit()
+    db.close()
+    with Catalog(str(root)) as catalog:
+        for ld_id in ("OGL-90003", "OGL-90004"):
+            with pytest.raises(CatalogRefusal, match=f"{ld_id} has no location"):
+                catalog.location(ld_id)
+
+
+def test_the_store_a_path_names_is_found_only_at_its_exact_location(
+    root: Path, tmp_path: Path
+) -> None:
+    with Catalog(str(root)) as catalog:
+        assert catalog.store_at(f"{root}/OGS-90001/store.opengwasdb") == "OGS-90001"
+        assert catalog.store_at(f"{root}/OGS-90001/store.opengwasdb/") == "OGS-90001"
+        assert catalog.store_at(f"{root}/OGS-90002/../OGS-90002/store.opengwasdb") == "OGS-90002"
+        if sys.platform != "win32":  # a symbolic link needs a privilege there
+            (tmp_path / "link").symlink_to(root / "OGS-90001" / "store.opengwasdb")
+            assert catalog.store_at(str(tmp_path / "link")) == "OGS-90001"
+        assert catalog.store_at(str(catalog_fixture.RELEASES / "dense_ranges")) is None
+        assert catalog.store_at(f"{root}/OGS-90001") is None
 
 
 @pytest.mark.parametrize(
@@ -115,9 +146,17 @@ def test_resources_hide_excluded_and_retired_unless_all(root: Path) -> None:
         assert _ids(every)[:4] == ["OGS-90001", "OGS-90002", "OGS-90003", "OGS-90004"]
         assert "OGL-90002" in _ids(every)
         excluded = every[3]
-        assert excluded["status"] == "excluded"
+        assert excluded["status"] is None, "in `selection` alone: it has no Release Status"
         assert excluded["reason"] == "Trial Store Release"
         assert excluded["location"] == f"{root}/OGS-90004/store.opengwasdb"
+        retired = every[_ids(every).index("OGL-90002")]
+        assert retired["status"] == "retired"
+        assert retired["reason"] == "Retired 2026-11-30: superseded by a Genotype Store"
+
+
+def test_an_ld_resource_that_is_not_retired_has_no_reason(root: Path) -> None:
+    with Catalog(str(root)) as catalog:
+        assert {row["reason"] for row in catalog.resources(kind="ld_store")} == {None}
 
 
 def test_resources_filter_by_kind_ancestry_and_status(root: Path) -> None:
@@ -126,7 +165,9 @@ def test_resources_filter_by_kind_ancestry_and_status(root: Path) -> None:
         assert _ids(catalog.resources(kind="ld_panel")) == ["OGL-90009"]
         assert _ids(catalog.resources(ancestry="AFR")) == ["OGS-90002"]
         assert _ids(catalog.resources(ancestry="AFR", every=True)) == ["OGS-90002", "OGL-90002"]
-        assert _ids(catalog.resources(status="placeholder")) == ["OGS-90003"]
+        assert _ids(catalog.resources(status="validated")) == ["OGS-90001", "OGS-90002"]
+        assert _ids(catalog.resources(status="superseded")) == ["OGS-90003"]
+        assert _ids(catalog.resources(status="listed")) == [], "a decision is not a status"
         assert _ids(catalog.resources(kind="ld_store", status="served", ancestry="SAS")) == [
             "OGL-90006", "OGL-90007",
         ]  # fmt: skip
@@ -135,7 +176,7 @@ def test_resources_filter_by_kind_ancestry_and_status(root: Path) -> None:
 def test_a_gwas_store_s_row(root: Path) -> None:
     with Catalog(str(root)) as catalog:
         assert catalog.resources(kind="gwas")[1] == {
-            "id": "OGS-90002", "kind": "gwas", "label": "completed-hybrid", "status": "listed",
+            "id": "OGS-90002", "kind": "gwas", "label": "completed-hybrid", "status": "validated",
             "ancestry": "AFR,META", "layout": "hybrid", "n": 2,
             "completion_state": "reference_completed", "has_hm3": True, "has_rho": True,
             "location": f"{root}/OGS-90002/store.opengwasdb",
@@ -171,8 +212,18 @@ def test_the_summary(root: Path, bare_root: Path) -> None:
         "n_analyses": 5,
         "n_ld_resources": 9,
         "counts": {
-            "store": {"OGS-90001": 1, "OGS-90002": 2, "OGS-90003": 2},
-            "ancestry": {"NA": 0, "AFR": 1, "EUR": 3, "META": 1},
+            "store": [
+                {"value": "OGS-90001", "n_analyses": 1},
+                {"value": "OGS-90002", "n_analyses": 2},
+                {"value": "OGS-90003", "n_analyses": 2},
+            ],
+            "ancestry": [
+                {"value": None, "n_analyses": 0},
+                {"value": "AFR", "n_analyses": 1},
+                {"value": "EUR", "n_analyses": 3},
+                {"value": "META", "n_analyses": 1},
+            ],
+            "tissue": [{"value": "", "n_analyses": 5}],
         },
     }
     with Catalog(str(bare_root)) as catalog:
