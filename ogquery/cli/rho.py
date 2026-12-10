@@ -31,8 +31,7 @@ def add_parser(
     parser = commands.add_parser(
         "rho", help="Rho for pairs, one Analysis's row, or the matrix (Dense or Hybrid)",
         epilog=example(
-            "ogquery rho -s /data/opengwasdb/stores-0.4.0/OGS-00009/store.opengwasdb "
-            "ukb-b-19953 ukb-b-4650"
+            "ogquery rho -s STORE ukb-b-19953 ukb-b-4650"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip

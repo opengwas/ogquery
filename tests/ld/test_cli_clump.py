@@ -536,3 +536,20 @@ def test_the_defaults_are_the_stored_clumps_constants() -> None:
     parser = verb.add_parser(__import__("argparse").ArgumentParser().add_subparsers())
     defaults = parser.parse_args(["-s", "x", "f"])
     assert (defaults.window, defaults.p1, defaults.p2) == ("8000kb", 5e-8, 5e-8)
+
+
+def test_hits_of_several_analyses_are_refused_one_analysis_at_a_time(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same variant hit in two Analyses is two Analyses' hits, not a duplicate key."""
+    keys, z, p = _hits(4)
+    rows = [
+        [k, repr(float(zi)), repr(float(pi)), analysis]
+        for analysis in ("a", "b")
+        for k, zi, pi in zip(keys, z, p, strict=True)
+    ]
+    hits = _write(tmp_path / "hits.tsv", ["alid", "z", "p", "analysis_id"], rows)
+    status, out, err = _clump(capsys, TEST_STORE, hits, *OPEN)
+    assert (status, out) == (3, [])
+    assert "clump one Analysis at a time" in err and "top-hits" in err
+    assert "both name" not in err

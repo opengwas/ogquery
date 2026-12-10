@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ogquery.cli.across import Emit, Target, ask_each
-from ogquery.cli.answers import query_of
+from ogquery.cli.answers import Query, association_rows, query_of
 from ogquery.cli.common import Refused, add_format, add_store, example
 from ogquery.cli.inputs import ANALYSIS_HEADERS, read_identifiers
 from ogquery.clumped_top_hits import (
@@ -61,7 +61,7 @@ def add_parser(
         f"The threshold defaults to {STORED}, the stored Clumps' tier.",
         epilog=example(
             "ogquery top-hits -s /data/opengwasdb/stores-0.4.0/OGS-00013/store.opengwasdb "
-            "ukb-b-19953 --threshold 1e-10"
+            "GCST90475105 --threshold 1e-10"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )  # fmt: skip
@@ -93,14 +93,14 @@ def _configuration(item: ClumpConfiguration | None) -> str | None:
 
 def top_hit_rows(
     release_store_id: str,
-    query: _StoreQueryBase,
+    query: Query,
     answer: ClumpedTopHits,
     sizes: np.ndarray,
 ) -> list[Mapping[str, object]]:
-    """The rows of `answer` under `TOP_HIT_COLUMNS`: each hit as `resolve` names it, and its
-    lead's CPRA, r, clump size (`sizes`, 0 for none) and LD Store, NA for a hit in no clump."""
+    """The rows of `answer` under `TOP_HIT_COLUMNS`: each hit as `association_rows` gives it, and
+    its lead's CPRA, r, clump size (`sizes`, 0 for none) and LD Store, NA for a hit in no clump."""
     resolve = query.resolve
-    resolved = list(resolve(answer.associations, include_variant_info=True))
+    common = association_rows(query, answer.associations, release_store_id)
     led = np.flatnonzero(answer.lead_variant_index >= 0)
     leads = {}
     if len(led):
@@ -114,10 +114,7 @@ def top_hit_rows(
                 "to print: use --unclumped on a Store with no Clumps, or a 0.4.0 Store"
             )
     rows: list[Mapping[str, object]] = []
-    for i, row in enumerate(resolved):
-        cells = {k: (None if v == "." else v) for k, v in row.items()}
-        cells["p"] = cells.pop("pval")
-        cells["store_id"] = release_store_id
+    for i, cells in enumerate(common):
         cells["lead_cpra"] = leads.get(i)
         cells["r_with_lead"] = float(answer.r[i]) if i in leads else None
         cells["n_in_clump"] = int(sizes[i]) if sizes[i] else None

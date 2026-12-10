@@ -126,6 +126,7 @@ def read_hits(source: str) -> Hits[RankedHit]:
         if "p" not in columns and "log10_p" not in columns:
             raise InputError(f"{where} has no p or log10_p column; it has {list(columns)}")
         hits: list[RankedHit] = []
+        analyses: set[str] = set()
         # A record's line is the one it starts on: the line after the previous record ended.
         start = reader.line_num + 1
         for row in reader:
@@ -133,7 +134,14 @@ def read_hits(source: str) -> Hits[RankedHit]:
                 # A short row lacks its last columns, which are then refused as missing values.
                 fields = dict(zip(columns, row, strict=False))
                 hits.append(_hit(fields, start, where, keyed[0], set(columns)))
+                analyses.add(fields.get("analysis_id", ""))
             start = reader.line_num + 1
+    if len(analyses) > 1:
+        raise InputError(
+            f"{where} holds hits of {len(analyses)} Analyses (its analysis_id column), and "
+            "one clump is of one Analysis: clump one Analysis at a time, by keeping one "
+            "analysis_id's rows, or by `ogquery top-hits --unclumped -s STORE ANALYSIS` for one"
+        )
     return Hits(where, tuple(hits))
 
 
@@ -301,18 +309,28 @@ def _store_spellings[H: Hit](store: LDStore, hits: list[H], where: str, unit: st
     return spelt
 
 
-def _store_spelling[H: Hit](store: LDStore, hit: H) -> H:
-    """`hit` keyed as the store spells it (`_store_spellings`). The other spelling is used only
-    where the refusal names it; a refusal that does not propagates."""
+def store_counterpart(store: LDStore, key: str) -> str | None:
+    """The other spelling of `key`, where the store refuses `key` as the swapped alleles of
+    that spelling (`ReversedSnv`, `ReferenceFirstIndel`) and names it; None where `key` is not
+    refused. Whether the store holds it is for the caller to ask. A refusal naming something
+    else propagates."""
     try:
-        store.has([hit.key])
+        store.has([key])
     except (ReversedSnv, ReferenceFirstIndel) as refusal:
-        chrom, position, first, second = hit.key.split(":")
+        chrom, position, first, second = key.split(":")
         theirs = ParsedCpra(chrom, int(position), first, second).swapped()
         if theirs not in str(refusal):
             raise
-        return dataclasses.replace(hit, key=theirs, changes=(*hit.changes, IN_STORE_ORDER))
-    return hit
+        return theirs
+    return None
+
+
+def _store_spelling[H: Hit](store: LDStore, hit: H) -> H:
+    """`hit` keyed as the store spells it (`_store_spellings`)."""
+    theirs = store_counterpart(store, hit.key)
+    if theirs is None:
+        return hit
+    return dataclasses.replace(hit, key=theirs, changes=(*hit.changes, IN_STORE_ORDER))
 
 
 def _refuse_repeats(hits: Sequence[Hit], where: str, unit: str) -> None:

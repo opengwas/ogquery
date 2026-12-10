@@ -193,7 +193,7 @@ class Catalog:
         """The catalogue's row for `store_id`: a GWAS Store's `stores` row with its `selection`
         decision and reason, or an LD resource's `ld_resources` row. Refused where it holds
         none."""
-        if store_id.startswith("OGL-"):
+        if not store_id.startswith("OGS-"):  # an `OGL` ID, or an LD Store's label
             ld = self._ld_row(store_id)
             if ld is None:
                 raise self._unknown(store_id)

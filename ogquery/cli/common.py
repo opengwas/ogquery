@@ -19,7 +19,6 @@ catalogue (decisions 5 and 6; opengwas/ogquery#54). The catalogue is read throug
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,14 +26,10 @@ from typing import TYPE_CHECKING, Literal
 
 import ogquery.ld
 from ogquery.catalog import GWAS, IEU_ROOT, ROOT_VARIABLE, CatalogRefusal, is_catalog_id
-from ogquery.encoding.plan import UnsupportedEncoding
-from ogquery.format import UnsupportedFormatVersion
-from ogquery.guard import ReleaseIdUnknown
 from ogquery.ld.format import InputError
 from ogquery.opening import is_http
-from ogquery.release import StoreRelease, open_release
+from ogquery.release import OPENING_REFUSALS, StoreRelease, open_release
 from ogquery.render import FORMATS
-from ogquery.rsid_index import MalformedRsidIndex
 
 if TYPE_CHECKING:
     from ogquery.catalog.reader import Catalog
@@ -44,21 +39,6 @@ if TYPE_CHECKING:
 StoreKind = Literal["gwas", "ld"]
 #: How each kind is named in a refusal.
 KIND_NAMES: dict[StoreKind, str] = {"gwas": "a GWAS Store", "ld": "an LD Store or a Genotype Store"}
-
-#: What refuses `open_release`: a path the system cannot open (`OSError`, `MissingRsidIndex`
-#: among them), a manifest that is not JSON, a format this build cannot read
-#: (`UnsupportedFormatVersion`, and its `UnsupportedCpraNormalForm` and
-#: `MalformedDbsnpProvenance`), a manifest with no `encoding` block (`UnsupportedEncoding`), a
-#: release whose identity cannot be read (`ReleaseIdUnknown`) and a malformed rsid index
-#: (`MalformedRsidIndex`). Caught around `open_release` alone; anything else is a bug.
-OPENING_REFUSALS = (
-    OSError,
-    json.JSONDecodeError,
-    UnsupportedFormatVersion,
-    UnsupportedEncoding,
-    ReleaseIdUnknown,
-    MalformedRsidIndex,
-)
 
 
 class Refused(Exception):
