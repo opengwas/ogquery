@@ -159,3 +159,8 @@ def test_misses_and_aliases_go_to_stderr_as_lines_or_as_json() -> None:
 
 def test_na_is_the_literal_na() -> None:
     assert NA == "NA"
+
+
+def test_a_p_without_log10_p_is_refused_not_printed_as_a_float() -> None:
+    with pytest.raises(ValueError, match="no log10_p"):
+        _rendered([{"cpra": "1:100:A:G", "p": 0.0}], "tsv", terminal=False)

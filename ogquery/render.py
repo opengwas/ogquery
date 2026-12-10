@@ -95,10 +95,13 @@ def _text(value: object) -> str:
 
 def _cells(columns: Sequence[str], row: Mapping[str, object]) -> dict[str, object]:
     """`row` under `columns`, absent ones None, with `p` written from `log10_p` where both are
-    columns and the row has a `log10_p`."""
+    columns: a row with a p and no log10_p is a `ValueError`, never a p printed as a float that
+    may have underflowed to 0."""
     cells = {column: row.get(column) for column in columns}
-    if "p" in cells and "log10_p" in cells and "log10_p" in row:
-        log10_p = _plain(row["log10_p"])
+    if "p" in cells and "log10_p" in cells:
+        if "log10_p" not in row and _plain(row.get("p")) is not None:
+            raise ValueError("a row with a p and no log10_p: p is written from log10_p")
+        log10_p = _plain(row.get("log10_p"))
         if log10_p is not None and not isinstance(log10_p, int | float):
             raise TypeError(f"log10_p is a number, not {log10_p!r}")
         cells["p"] = None if log10_p is None else p_text_from_log10(float(log10_p))
