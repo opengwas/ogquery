@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import chain
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -111,7 +111,8 @@ class ClumpedTopHits:
         )
 
     def _finish(self, *, observed_only: bool, limit: int | None) -> ClumpedTopHits:
-        """Apply filters to completed clumps. A limit keeps every member of a selected lead."""
+        """Apply filters to completed clumps. A limit keeps every member of a selected lead, and
+        the answer's `truncated` says whether it left any clump or lone row out (#59)."""
         result = self
         if observed_only:
             result = result._take(np.flatnonzero(result.associations.status != Status.IMPUTED))
@@ -125,7 +126,10 @@ class ClumpedTopHits:
             np.column_stack((assoc.analysis_index, group)), axis=0,
             return_index=True, return_inverse=True,
         )
-        return result._take(np.flatnonzero(np.isin(indices, np.argsort(first)[:limit])))
+        kept = result._take(np.flatnonzero(np.isin(indices, np.argsort(first)[:limit])))
+        return replace(
+            kept, associations=replace(kept.associations, truncated=len(first) > limit),
+        )
 
 
 def concatenate(parts: Sequence[ClumpedTopHits], empty: Associations) -> ClumpedTopHits:
@@ -410,7 +414,13 @@ class TopHitClumper:
         analysis: Mapping[str, str],
         *,
         writer_order: np.ndarray | None,
+        whole: bool,
     ) -> ClumpedTopHits:
+        """One Analysis's Top Hits, clumped: by its stored Clumps (`parts`) where they answer,
+        else on the fly. `whole` says whether `associations` are the stored Clumps' rows, every
+        row of the tier's slice; when not -- a tighter threshold cut some -- the stored Clumps
+        only say how to clump (their window, and the ancestry an Unassigned Analysis is
+        clumped as), and the rows are clumped on the fly (#59)."""
         require_space(self.axis.index_space, associations.variant_space, "Top-Hit variants")
         require_space(
             IndexSpace(self.release.manifest.identity, ANALYSIS),
@@ -432,7 +442,7 @@ class TopHitClumper:
             associations, held, writer_order=writer_order, identity=identity,
             ancestry=ancestry, kb=kb,
             reference_assembly=self.release.manifest.reference_assembly, where=where,
-        )
+        ) if whole else None
         primary = self.options.ld_store or self.options.ld_stores.get(ancestry)
         secondary = {
             chrom: store for chrom, stores in (
