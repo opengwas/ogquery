@@ -5,8 +5,8 @@ way, so the rules live here and both call them:
 
 - `strength`: a hit's |z|, by which `top_hits(rank="strength")` ranks each Analysis's hits;
   a missing z is weaker than any.
-- `rank_per_analysis`: which of a record's rows each Analysis keeps under a `limit`, and in
-  what order, by strength or in genome order.
+- `rank_top_hits`: which of a record's hits `top_hits` keeps under a `limit`, and in what
+  order, by strength within each Analysis or in genome order (`Rank`).
 - `genome_key`: genome order over resolved rows -- chromosome, position, then the alleles --
   which is the Variant Index order a release's Variant Table is sorted in (spec §4.0), so rows
   of one release sorted by it stand in `variant_index` order.

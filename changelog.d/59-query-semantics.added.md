@@ -7,7 +7,8 @@
   by |z|, strongest first (`ogquery.ordering.strength`: a missing z is weakest; ties in Variant
   Index order), and keeps each Analysis's `limit` strongest. The default, `rank="genome"`,
   keeps genomic order and the answer's first `limit` rows. Either way, the answer's new
-  `Associations.truncated` says whether the limit left any hit out.
+  `Associations.truncated` says whether the limit left any hit out; a clumped answer's says
+  whether it left a clump out.
   `phewas(identifier, threshold=)` cuts the same way; at 1, the default, it keeps everything,
   missing associations included. `ogquery.ordering.genome_key` places resolved rows in genome
   order: chromosome, position, then REF and ALT (the CPRA's) at 0.4.0, or the effect and other

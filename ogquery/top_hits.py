@@ -584,22 +584,22 @@ class TopHitTiers:
                 self._tiers[key] = None
         return self._tiers[key]
 
-    def stored_thresholds(self) -> list[float]:
-        """The thresholds this store has a tier for, tightest first."""
+    def _keys_by_threshold(self) -> dict[float, str]:
+        """Each stored tier's key, by the threshold it was written for; none without an index."""
         try:
             group = self._root[TOP_HIT_GROUP]
         except KeyError:
-            return []
-        return sorted(tier_threshold(key, group[key]) for key in group)
+            return {}
+        return {tier_threshold(key, group[key]): key for key in group}
+
+    def stored_thresholds(self) -> list[float]:
+        """The thresholds this store has a tier for, tightest first."""
+        return sorted(self._keys_by_threshold())
 
     def at_or_above(self, threshold: float) -> tuple[float, TopHitTier] | None:
         """The tier a query at `threshold` reads (`index_tier`), with the threshold it was
         written for; None when the store has no tier that loose, or no Top-Hit Index."""
-        try:
-            group = self._root[TOP_HIT_GROUP]
-        except KeyError:
-            return None
-        by_threshold = {tier_threshold(key, group[key]): key for key in group}
+        by_threshold = self._keys_by_threshold()
         chosen = index_tier(threshold, by_threshold)
         if chosen is None:
             return None

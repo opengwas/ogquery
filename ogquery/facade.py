@@ -566,10 +566,10 @@ class _StoreQueryBase:
         """
         if not 0 < threshold <= 1:
             raise ValueError(f"a PheWAS threshold is a p-value in (0, 1], not {threshold!r}")
-        found = self._phewas_read(identifier, observed_only=observed_only)
-        if threshold >= 1:
-            return found
-        return found.where(reader_stats.clears_cutoff(found.z, threshold))
+        # Every association is a hit at 1: what a tier written for 1 would hold.
+        return _at_threshold(
+            self._phewas_read(identifier, observed_only=observed_only), threshold, 1.0
+        )
 
     def _phewas_read(self, identifier: str, *, observed_only: bool) -> Associations:
         raise NotImplementedError

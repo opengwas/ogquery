@@ -513,6 +513,20 @@ def test_a_threshold_that_cuts_the_stored_rows_is_clumped_on_the_fly_as_they_rec
     assert {item.kb for item in computed.ld_store if item is not None} == {kb}
 
 
+def test_a_clumped_answer_says_whether_its_limit_left_a_clump_out(
+    layout_release: ClumpedFixture,
+) -> None:
+    # The Assigned Analysis's six hits are five clumps or lone rows: MEMBER joins LEAD's.
+    with open_release(layout_release.path).query() as query:
+        whole = query.top_hits(analysis_id=ANALYSIS, clump=True)
+        cut = query.top_hits(analysis_id=ANALYSIS, clump=True, limit=1)
+        every = query.top_hits(analysis_id=ANALYSIS, clump=True, limit=5)
+    assert not whole.associations.truncated
+    assert cut.associations.truncated
+    assert every.associations.count == whole.associations.count
+    assert not every.associations.truncated
+
+
 def test_refuses_a_declared_component_without_its_tier(clumped_release: ClumpedFixture) -> None:
     data = zarr.open_group(clumped_release.path / "data.zarr", mode="r+")
     del data["top_hits/p_5e_08"]
