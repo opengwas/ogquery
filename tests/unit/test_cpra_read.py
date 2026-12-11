@@ -24,6 +24,7 @@ from format_0_4 import DIGEST, as_0_4, cpra_of, cpras, rsid_names
 from ogquery.alid_index import MissingAlidIndex
 from ogquery.alid_sidecar import AlidSidecar
 from ogquery.cpra_query import (
+    MISS_REASONS,
     NotNormalCpra,
     VariantMiss,
     VariantMissWarning,
@@ -104,10 +105,28 @@ class Planted:
         #: The reverse indel: a different variant, absent here, never looked up swapped.
         self.reversed_indel = f"{ichrom}:{ipos}:{ialt}:{iref}"
         assert self.reversed_indel not in self.cpras
-        #: An absent SNV whose swapped spelling is absent too.
+        #: An absent SNV whose swapped spelling is absent too, on a chromosome the release
+        #: does not hold.
         self.absent_snv = "22:49999999:A:G"
         assert self.absent_snv not in self.cpras
         assert "22:49999999:G:A" not in self.cpras
+        held = {(c, int(p)) for c, p, *_ in (k.split(":") for k in self.cpras)}
+        assert ("22", 49999999) not in held and "22" not in {c for c, _ in held}
+        #: An SNV and a substitution at the SNV's position, with alleles the release does not
+        #: hold there in either order.
+        other = next(b for b in "ACGT" if b not in (ref, alt))
+        self.other_snv = f"{chrom}:{pos}:{ref}:{other}"
+        self.other_substitution = f"{chrom}:{pos}:{ref}C:{other}T"
+        #: The same, at a position on the SNV's chromosome the release holds nothing at.
+        free = max(p for c, p in held if c == chrom) + 1
+        self.unheld_snv = f"{chrom}:{free}:{ref}:{other}"
+        self.unheld_substitution = f"{chrom}:{free}:{ref}C:{other}T"
+        for cpra in (
+            self.other_snv, self.other_substitution, self.unheld_snv, self.unheld_substitution
+        ):
+            c, p, r, a = cpra.split(":")
+            assert cpra not in self.cpras and f"{c}:{p}:{a}:{r}" not in self.cpras
+        assert (chrom, int(pos)) in held and (chrom, free) not in held
         #: An absent indel.
         self.absent_indel = "22:49999999:A:AT"
         assert self.absent_indel not in self.cpras
@@ -346,14 +365,29 @@ def test_a_malformed_cpra_is_refused_as_a_malformed_alid_is(observed, asked, err
             q.lookup([asked], _ids(q))
 
 
-def test_an_absent_cpra_gives_no_row_and_no_miss(pair):
+def test_an_absent_snv_or_substitution_says_whether_the_release_holds_its_position(pair):
+    """#65: a CPRA whose swap names no row either is `position_absent` where the release holds
+    no variant at its position, and `cpra_absent` where it holds one with other alleles."""
     old, new = pair
     planted = Planted(old, new)
-    with _query(new) as q:
-        found = q.lookup([planted.absent_snv], _ids(q))
-        assert found.count == 0
-        assert found.misses == ()
-        assert q._variant_axis.index_of(planted.absent_snv) is None
+    release = open_release(new)
+    expected = {
+        planted.absent_snv: "position_absent",
+        planted.unheld_snv: "position_absent",
+        planted.unheld_substitution: "position_absent",
+        planted.other_snv: "cpra_absent",
+        planted.other_substitution: "cpra_absent",
+    }
+    with release.query() as q:
+        for asked, reason in expected.items():
+            found = q.lookup([asked], _ids(q))
+            assert found.count == 0
+            assert q._variant_axis.index_of(asked) is None
+            (miss,) = found.misses
+            assert (miss.identifier, miss.reason, miss.cpra, miss.variant_index) == (
+                asked, reason, None, None,
+            )
+            assert miss.release_id == release.release_id and miss.cpra_normal_form == FORM
 
 
 def test_a_swapped_snv_spelling_is_a_miss_naming_the_row(pair):
@@ -408,18 +442,25 @@ def test_misses_come_in_the_order_asked(pair):
         planted.snv,
         planted.swapped,
         planted.absent_snv,
+        planted.other_snv,
         planted.reversed_indel,
         "rs999999999",
+        planted.unheld_substitution,
         planted.swapped,
+        planted.other_snv,
     ]
     with _query(new) as q:
         found = q.lookup(asked, _ids(q))
         assert [(m.identifier, m.reason) for m in found.misses] == [
             (planted.absent_indel, "indel_absent"),
             (planted.swapped, "swapped_alleles"),
+            (planted.absent_snv, "position_absent"),
+            (planted.other_snv, "cpra_absent"),
             (planted.reversed_indel, "indel_absent"),
             ("rs999999999", "rsid_absent"),
+            (planted.unheld_substitution, "position_absent"),
             (planted.swapped, "swapped_alleles"),
+            (planted.other_snv, "cpra_absent"),
         ]
         assert set(found.variant_index.tolist()) == {planted.snv_row}
 
@@ -429,23 +470,26 @@ def test_variants_warns_each_miss_and_keeps_its_dict_answer(pair, caplog):
     planted = Planted(old, new)
     with _query(new) as q:
         with pytest.warns(VariantMissWarning) as caught:
-            rows = q.variants([planted.swapped, planted.snv, planted.absent_indel])
+            rows = q.variants(
+                [planted.swapped, planted.snv, planted.absent_indel, planted.other_snv]
+            )
         assert list(rows) == [planted.snv_row]
         assert rows[planted.snv_row]["cpra"] == planted.snv
         misses = [w.message.miss for w in caught if isinstance(w.message, VariantMissWarning)]
         assert [(m.identifier, m.reason) for m in misses] == [
             (planted.swapped, "swapped_alleles"),
             (planted.absent_indel, "indel_absent"),
+            (planted.other_snv, "cpra_absent"),
         ]
         assert issubclass(VariantMissWarning, UserWarning)
         text = str(caught[0].message)
         for field in ("identifier=", "release_id=", "reason=", "cpra=", "variant_index="):
             assert field in text
         assert "cpra_normal_form=" in text
-        # An absent SNV whose swap names no row, and a found row, warn nothing.
+        # A found row warns nothing.
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            q.variants([planted.snv, planted.absent_snv])
+            q.variants([planted.snv])
 
 
 def test_every_answer_carries_the_releases_form_and_keeps_it(pair):
@@ -494,6 +538,36 @@ def test_dense_component_axis_resolves_misses_in_panel_rows(built_0_4):
     assert len(found.indices) in (0, 1)
 
 
+def test_dense_component_axis_names_a_cpra_the_release_lacks(built_0_4):
+    """#65 on a Hybrid's Dense Component. A CPRA whose swap names no row, in the panel or the
+    shared axis, is `cpra_absent` or `position_absent` by the release's positions. One the
+    shared axis holds off the panel is answered at the root, so no miss, as an rsid is."""
+    new = built_0_4("hybrid_observed")
+    old = RELEASES / "hybrid_observed"
+    planted = Planted(old, new)
+    axis = open_release(new).dense_component().variant_axis(aliases=False)
+    dense_to_shared = np.load(new / "dense" / "dense_to_shared.npy").tolist()
+    off = planted.cpras[200]
+    assert 200 not in dense_to_shared and axis.index_of(off) is None
+    chrom, pos, ref, alt = off.split(":")
+    other = next(b for b in "ACGT" if b not in (ref, alt))
+    #: Other alleles at an off-panel row's position: a site the release holds, not the panel.
+    beside_off = f"{chrom}:{pos}:{ref}:{other}"
+    for cpra in (planted.other_snv, beside_off, planted.unheld_snv, planted.absent_snv):
+        c, p, r, a = cpra.split(":")
+        assert cpra not in planted.cpras and f"{c}:{p}:{a}:{r}" not in planted.cpras
+    found = axis.resolve_identifiers(
+        [off, planted.other_snv, beside_off, planted.unheld_snv, planted.absent_snv]
+    )
+    assert found.indices.tolist() == []
+    assert [(m.identifier, m.reason, m.cpra, m.variant_index) for m in found.misses] == [
+        (planted.other_snv, "cpra_absent", None, None),
+        (beside_off, "cpra_absent", None, None),
+        (planted.unheld_snv, "position_absent", None, None),
+        (planted.absent_snv, "position_absent", None, None),
+    ]
+
+
 
 # --- review round 1 -----------------------------------------------------------------
 
@@ -512,8 +586,12 @@ def test_phewas_keeps_the_misses_lookup_gives(pair):
         for absent in (planted.absent_indel, planted.reversed_indel):
             (miss,) = q.phewas(absent).misses
             assert (miss.reason, miss.cpra, miss.variant_index) == ("indel_absent", None, None)
-        # A plain absent SNV, and a held variant, are bare and give a row.
-        assert q.phewas(planted.absent_snv).misses == ()
+        for asked, reason in (
+            (planted.absent_snv, "position_absent"), (planted.other_snv, "cpra_absent"),
+        ):
+            (miss,) = q.phewas(asked).misses
+            assert (miss.reason, miss.cpra, miss.variant_index) == (reason, None, None)
+        # A held variant gives rows and no miss.
         held = q.phewas(planted.snv)
         assert held.count > 0 and held.misses == ()
         assert held.cpra_normal_form == FORM
@@ -698,3 +776,14 @@ def test_a_direct_dense_component_query_stamps_the_roots_form(built_0_4):
     with open_release(root / "dense").query() as q:
         found = q.lookup(["1:1000:G:A"], _ids(q))
         assert found.cpra_normal_form == open_release(root).cpra_normal_form == FORM
+
+
+def test_a_miss_reason_is_one_of_five():
+    """#65: the two new reasons join the three, and nothing else is a reason."""
+    assert MISS_REASONS == (
+        "swapped_alleles", "indel_absent", "position_absent", "cpra_absent", "rsid_absent",
+    )
+    for reason in MISS_REASONS:
+        VariantMiss("1:1:A:C", "r", reason, None, None, FORM)
+    with pytest.raises(ValueError, match="reason"):
+        VariantMiss("1:1:A:C", "r", "absent", None, None, FORM)

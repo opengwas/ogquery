@@ -35,7 +35,7 @@ import numpy as np
 
 from ogquery.alid import ParsedAlid
 from ogquery.alid_index import ABSENT, AlidIndex
-from ogquery.cpra_query import RsidAlias
+from ogquery.cpra_query import ParsedCpra, RsidAlias
 from ogquery.format import CpraNormalForm
 from ogquery.guard import PANEL, IndexSpace, SpaceBound, require_space
 from ogquery.hybrid import DenseComponentSharesAxis, panel_rows
@@ -44,6 +44,7 @@ from ogquery.variant_axis import (
     AnyVariantRecord,
     IdentifierResolution,
     VariantAxis,
+    miss_at_position,
     resolve_cpra_identifiers,
 )
 
@@ -208,6 +209,15 @@ class PanelVariantAxis:
         rows, aliases, absent = self._shared._rsid_resolution(names)
         return self._to_panel(np.array(rows, dtype=np.int64)).tolist(), aliases, absent
 
+    def _absent_from_release(self, parsed: ParsedCpra) -> str | None:
+        """Why a CPRA that names no panel row, nor its swap, is absent: None where the shared
+        axis holds either off the panel, which is answered at the root and so no miss, as an
+        rsid held off the panel is not (`_rsids_on_panel`); else the release's reason
+        (`miss_at_position`), its position judged by the shared axis."""
+        if (self._shared.alid_index.search([parsed.cpra, parsed.swapped()]) >= 0).any():
+            return None
+        return miss_at_position(self._shared.range_indices, parsed)
+
     def resolve_identifiers(self, identifiers: Sequence[str]) -> IdentifierResolution:
         """`VariantAxis.resolve_identifiers` in panel rows: the shared axis resolves, the
         rows off the panel are left out, and the misses are the shared axis's."""
@@ -221,6 +231,7 @@ class PanelVariantAxis:
                 form=self.cpra_normal_form,
                 space=self.index_space,
                 rsids=self._rsids_on_panel,
+                absent_reason=self._absent_from_release,
             )
         found = self._shared.resolve_identifiers(identifiers)
         return IdentifierResolution(self._to_panel(found.indices), found.misses, found.aliases)

@@ -46,7 +46,9 @@ from ogquery.alid import ParsedAlid, parse_canonical_alid
 from ogquery.alid_index import ABSENT, UNINDEXED, AlidIndex, open_alid_index
 from ogquery.alid_sidecar import AlidSidecar
 from ogquery.cpra_query import (
+    CPRA_ABSENT,
     INDEL_ABSENT,
+    POSITION_ABSENT,
     RSID_ABSENT,
     SWAPPED_ALLELES,
     ParsedCpra,
@@ -623,6 +625,7 @@ class VariantAxis:
             form=self.cpra_normal_form,
             space=self.index_space,
             rsids=self._rsid_resolution,
+            absent_reason=partial(miss_at_position, self.range_indices),
         )
 
     def _require_rsid_reads_enabled(self) -> None:
@@ -1108,6 +1111,7 @@ def resolve_cpra_identifiers(
     form: CpraNormalForm,
     space: IndexSpace,
     rsids: Callable[[list[str]], tuple[list[int], list[RsidAlias], list[str]]],
+    absent_reason: Callable[[ParsedCpra], str | None],
 ) -> IdentifierResolution:
     """`identifiers` asked of a 0.4.0 axis whose CPRA index is `index`, in the rows `index`
     numbers (the one resolver of both `VariantAxis` and `PanelVariantAxis`, so a hit's or a
@@ -1117,9 +1121,11 @@ def resolve_cpra_identifiers(
     merged ones, and is refused unless an rsid as dbSNP spells one (`rsid_number`); anything
     else is a CPRA, refused unless
     well-formed (`MalformedIdentity`, `UnsupportedChromosome`) and normal by shape
-    (`NotNormalCpra`), all before any row is looked for. An absent SNV or substitution whose
-    swapped spelling names a row, an absent indel, and an rsID the release's indexes lack
-    (`RSID_ABSENT`) are `VariantMiss`es, in the order asked.
+    (`NotNormalCpra`), all before any row is looked for. Every identifier that names no row is
+    a `VariantMiss`, in the order asked: an SNV or substitution whose swapped spelling names a
+    row (`SWAPPED_ALLELES`); one whose swap names none, for the reason `absent_reason` gives
+    (`miss_at_position`; None, a row held elsewhere, is no miss); an indel (`INDEL_ABSENT`);
+    and an rsID the release's indexes lack (`RSID_ABSENT`).
     """
     asked: list[tuple[str, ParsedCpra]] = []
     named: list[str] = []
@@ -1149,6 +1155,8 @@ def resolve_cpra_identifiers(
                     form,
                 )
             )
+        elif (reason := absent_reason(parsed)) is not None:
+            cpra_misses[k] = VariantMiss(identifier, release_id, reason, None, None, form)
     indices = [int(row) for row in rows.tolist() if row >= 0]
     rsid_rows, translations, absent = rsids(named)
     indices.extend(rsid_rows)
@@ -1156,6 +1164,16 @@ def resolve_cpra_identifiers(
     return IdentifierResolution(
         np.array(indices, dtype="int32"), tuple(misses), tuple(translations)
     )
+
+
+def miss_at_position(
+    range_indices: Callable[[str, int, int], np.ndarray], parsed: ParsedCpra
+) -> str:
+    """Why an SNV or substitution CPRA that names no row, nor its swap, is absent (spec §4.0,
+    opengwasdb#583): `CPRA_ABSENT` where `range_indices` gives a row at its position, the
+    release holding other alleles there; `POSITION_ABSENT` where it gives none."""
+    held = range_indices(parsed.chromosome, parsed.position, parsed.position)
+    return CPRA_ABSENT if len(held) else POSITION_ABSENT
 
 
 def _misses_in_order(
