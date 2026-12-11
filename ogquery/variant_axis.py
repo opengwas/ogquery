@@ -605,10 +605,10 @@ class VariantAxis:
         """`indices_by_identifiers`, and the diagnostics of the misses that are never bare.
 
         On a 0.4.0 release (spec §4.0) a CPRA that is not normal by shape is refused
-        (`NotNormalCpra`) before any row is looked for, and an absent SNV or substitution
-        whose swapped spelling names a row, or an absent indel, is a `VariantMiss`, one per
-        identifier asked, in the order asked. An absent rsID, and an absent SNV whose swap
-        names no row, give none. A release before 0.4.0 has no such miss.
+        (`NotNormalCpra`) before any row is looked for, and every identifier that names no
+        row is a `VariantMiss`, one per identifier asked, in the order asked
+        (`resolve_cpra_identifiers` gives the reasons). A release before 0.4.0 has no such
+        miss.
         """
         if self._cpra:
             return self._resolve_cpras(identifiers)
@@ -625,7 +625,7 @@ class VariantAxis:
             form=self.cpra_normal_form,
             space=self.index_space,
             rsids=self._rsid_resolution,
-            absent_reason=partial(miss_at_position, self.range_indices),
+            absent_reason=partial(absent_reason_at_position, self.range_indices),
         )
 
     def _require_rsid_reads_enabled(self) -> None:
@@ -1124,8 +1124,8 @@ def resolve_cpra_identifiers(
     (`NotNormalCpra`), all before any row is looked for. Every identifier that names no row is
     a `VariantMiss`, in the order asked: an SNV or substitution whose swapped spelling names a
     row (`SWAPPED_ALLELES`); one whose swap names none, for the reason `absent_reason` gives
-    (`miss_at_position`; None, a row held elsewhere, is no miss); an indel (`INDEL_ABSENT`);
-    and an rsID the release's indexes lack (`RSID_ABSENT`).
+    (`absent_reason_at_position`; None, a row held elsewhere, is no miss); an indel
+    (`INDEL_ABSENT`); and an rsID the release's indexes lack (`RSID_ABSENT`).
     """
     asked: list[tuple[str, ParsedCpra]] = []
     named: list[str] = []
@@ -1166,7 +1166,7 @@ def resolve_cpra_identifiers(
     )
 
 
-def miss_at_position(
+def absent_reason_at_position(
     range_indices: Callable[[str, int, int], np.ndarray], parsed: ParsedCpra
 ) -> str:
     """Why an SNV or substitution CPRA that names no row, nor its swap, is absent (spec §4.0,

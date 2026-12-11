@@ -44,7 +44,7 @@ from ogquery.variant_axis import (
     AnyVariantRecord,
     IdentifierResolution,
     VariantAxis,
-    miss_at_position,
+    absent_reason_at_position,
     resolve_cpra_identifiers,
 )
 
@@ -213,10 +213,10 @@ class PanelVariantAxis:
         """Why a CPRA that names no panel row, nor its swap, is absent: None where the shared
         axis holds either off the panel, which is answered at the root and so no miss, as an
         rsid held off the panel is not (`_rsids_on_panel`); else the release's reason
-        (`miss_at_position`), its position judged by the shared axis."""
+        (`absent_reason_at_position`), its position judged by the shared axis."""
         if (self._shared.alid_index.search([parsed.cpra, parsed.swapped()]) >= 0).any():
             return None
-        return miss_at_position(self._shared.range_indices, parsed)
+        return absent_reason_at_position(self._shared.range_indices, parsed)
 
     def resolve_identifiers(self, identifiers: Sequence[str]) -> IdentifierResolution:
         """`VariantAxis.resolve_identifiers` in panel rows: the shared axis resolves, the

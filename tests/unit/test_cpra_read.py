@@ -114,22 +114,33 @@ class Planted:
         assert ("22", 49999999) not in held and "22" not in {c for c, _ in held}
         #: An SNV and a substitution at the SNV's position, with alleles the release does not
         #: hold there in either order.
-        other = next(b for b in "ACGT" if b not in (ref, alt))
+        other = _other_base(ref, alt)
         self.other_snv = f"{chrom}:{pos}:{ref}:{other}"
         self.other_substitution = f"{chrom}:{pos}:{ref}C:{other}T"
         #: The same, at a position on the SNV's chromosome the release holds nothing at.
         free = max(p for c, p in held if c == chrom) + 1
         self.unheld_snv = f"{chrom}:{free}:{ref}:{other}"
         self.unheld_substitution = f"{chrom}:{free}:{ref}C:{other}T"
-        for cpra in (
-            self.other_snv, self.other_substitution, self.unheld_snv, self.unheld_substitution
-        ):
-            c, p, r, a = cpra.split(":")
-            assert cpra not in self.cpras and f"{c}:{p}:{a}:{r}" not in self.cpras
+        _assert_absent_both_ways(
+            self.cpras,
+            self.other_snv, self.other_substitution, self.unheld_snv, self.unheld_substitution,
+        )
         assert (chrom, int(pos)) in held and (chrom, free) not in held
         #: An absent indel.
         self.absent_indel = "22:49999999:A:AT"
         assert self.absent_indel not in self.cpras
+
+
+def _other_base(ref: str, alt: str) -> str:
+    """A base that is neither allele: an SNV at the same site the release does not hold."""
+    return next(b for b in "ACGT" if b not in (ref, alt))
+
+
+def _assert_absent_both_ways(cpras: list[str], *asked: str) -> None:
+    """Each CPRA asked is absent from `cpras`, and so is its swapped spelling."""
+    for cpra in asked:
+        c, p, r, a = cpra.split(":")
+        assert cpra not in cpras and f"{c}:{p}:{a}:{r}" not in cpras
 
 
 def _query(path: Path) -> Any:
@@ -550,12 +561,12 @@ def test_dense_component_axis_names_a_cpra_the_release_lacks(built_0_4):
     off = planted.cpras[200]
     assert 200 not in dense_to_shared and axis.index_of(off) is None
     chrom, pos, ref, alt = off.split(":")
-    other = next(b for b in "ACGT" if b not in (ref, alt))
+    other = _other_base(ref, alt)
     #: Other alleles at an off-panel row's position: a site the release holds, not the panel.
     beside_off = f"{chrom}:{pos}:{ref}:{other}"
-    for cpra in (planted.other_snv, beside_off, planted.unheld_snv, planted.absent_snv):
-        c, p, r, a = cpra.split(":")
-        assert cpra not in planted.cpras and f"{c}:{p}:{a}:{r}" not in planted.cpras
+    _assert_absent_both_ways(
+        planted.cpras, planted.other_snv, beside_off, planted.unheld_snv, planted.absent_snv
+    )
     found = axis.resolve_identifiers(
         [off, planted.other_snv, beside_off, planted.unheld_snv, planted.absent_snv]
     )
