@@ -625,7 +625,7 @@ class VariantAxis:
             form=self.cpra_normal_form,
             space=self.index_space,
             rsids=self._rsid_resolution,
-            absent_reason=partial(absent_reason_at_position, self.range_indices),
+            absent_reasons=partial(absent_reasons_at_positions, self.sites_held),
         )
 
     def _require_rsid_reads_enabled(self) -> None:
@@ -767,6 +767,24 @@ class VariantAxis:
         chrom = normalise_chromosome(chromosome)
         lines = self._legacy.fetch(chrom, max(0, int(start) - 1), int(end))
         return [parse_variant_line(line, cpra=self._cpra) for line in lines]
+
+    def sites_held(self, sites: Sequence[tuple[str, int]]) -> np.ndarray:
+        """Whether the release holds a row at each `(chromosome, position)`, as a bool array
+        in their order. On 0.3.0 and later, one binary search of the position sidecar per
+        chromosome asked (`PositionSidecar.holds`); on the 0.2 series, `range_indices` per
+        site. Chromosomes are normalised."""
+        held = np.zeros(len(sites), dtype=bool)
+        sidecar = self.position_sidecar
+        if sidecar is None:
+            for k, (chromosome, position) in enumerate(sites):
+                held[k] = len(self.range_indices(chromosome, position, position)) > 0
+            return held
+        by_chromosome: dict[str, list[int]] = {}
+        for k, (chromosome, _) in enumerate(sites):
+            by_chromosome.setdefault(normalise_chromosome(chromosome), []).append(k)
+        for chromosome, ks in by_chromosome.items():
+            held[ks] = sidecar.holds(chromosome, [sites[k][1] for k in ks])
+        return held
 
     def range_indices(self, chromosome: str, start: int, end: int) -> np.ndarray:
         """The Variant Indices at a position in ``[start, end]`` on `chromosome`, ascending,
@@ -1111,7 +1129,7 @@ def resolve_cpra_identifiers(
     form: CpraNormalForm,
     space: IndexSpace,
     rsids: Callable[[list[str]], tuple[list[int], list[RsidAlias], list[str]]],
-    absent_reason: Callable[[ParsedCpra], str | None],
+    absent_reasons: Callable[[list[ParsedCpra]], list[str | None]],
 ) -> IdentifierResolution:
     """`identifiers` asked of a 0.4.0 axis whose CPRA index is `index`, in the rows `index`
     numbers (the one resolver of both `VariantAxis` and `PanelVariantAxis`, so a hit's or a
@@ -1123,9 +1141,9 @@ def resolve_cpra_identifiers(
     well-formed (`MalformedIdentity`, `UnsupportedChromosome`) and normal by shape
     (`NotNormalCpra`), all before any row is looked for. Every identifier that names no row is
     a `VariantMiss`, in the order asked: an SNV or substitution whose swapped spelling names a
-    row (`SWAPPED_ALLELES`); one whose swap names none, for the reason `absent_reason` gives
-    (`absent_reason_at_position`; None, a row held elsewhere, is no miss); an indel
-    (`INDEL_ABSENT`); and an rsID the release's indexes lack (`RSID_ABSENT`).
+    row (`SWAPPED_ALLELES`); those whose swap names none, for the reasons `absent_reasons`
+    gives them all at once (`absent_reasons_at_positions`; None, a row held elsewhere, is no
+    miss); an indel (`INDEL_ABSENT`); and an rsID the release's indexes lack (`RSID_ABSENT`).
     """
     asked: list[tuple[str, ParsedCpra]] = []
     named: list[str] = []
@@ -1141,6 +1159,7 @@ def resolve_cpra_identifiers(
     if snvs:
         swapped[snvs] = index.search([asked[k][1].swapped() for k in snvs])
     cpra_misses: dict[int, VariantMiss] = {}
+    bare: list[int] = []
     for k, row in enumerate(rows.tolist()):
         if row >= 0:
             continue
@@ -1155,8 +1174,12 @@ def resolve_cpra_identifiers(
                     form,
                 )
             )
-        elif (reason := absent_reason(parsed)) is not None:
-            cpra_misses[k] = VariantMiss(identifier, release_id, reason, None, None, form)
+        else:
+            bare.append(k)
+    reasons = absent_reasons([asked[k][1] for k in bare]) if bare else []
+    for k, reason in zip(bare, reasons, strict=True):
+        if reason is not None:
+            cpra_misses[k] = VariantMiss(asked[k][0], release_id, reason, None, None, form)
     indices = [int(row) for row in rows.tolist() if row >= 0]
     rsid_rows, translations, absent = rsids(named)
     indices.extend(rsid_rows)
@@ -1166,14 +1189,14 @@ def resolve_cpra_identifiers(
     )
 
 
-def absent_reason_at_position(
-    range_indices: Callable[[str, int, int], np.ndarray], parsed: ParsedCpra
-) -> str:
-    """Why an SNV or substitution CPRA that names no row, nor its swap, is absent (spec §4.0,
-    opengwasdb#583): `CPRA_ABSENT` where `range_indices` gives a row at its position, the
-    release holding other alleles there; `POSITION_ABSENT` where it gives none."""
-    held = range_indices(parsed.chromosome, parsed.position, parsed.position)
-    return CPRA_ABSENT if len(held) else POSITION_ABSENT
+def absent_reasons_at_positions(
+    sites_held: Callable[[Sequence[tuple[str, int]]], np.ndarray], asked: Sequence[ParsedCpra]
+) -> list[str | None]:
+    """Why each SNV or substitution CPRA that names no row, nor its swap, is absent (spec
+    §4.0, opengwasdb#583): `CPRA_ABSENT` where `sites_held` says a row is at its position, the
+    release holding other alleles there; `POSITION_ABSENT` where none is."""
+    held = sites_held([(parsed.chromosome, parsed.position) for parsed in asked])
+    return [CPRA_ABSENT if h else POSITION_ABSENT for h in held.tolist()]
 
 
 def _misses_in_order(

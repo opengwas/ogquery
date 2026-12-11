@@ -267,6 +267,26 @@ class PositionSidecar(SpaceBound):
         last = int(np.searchsorted(block, POSITION_DTYPE.type(hi_value), side="right"))
         return np.arange(lo + first, lo + last, dtype=np.int64)
 
+    def holds(self, chromosome: str, positions: Sequence[int]) -> np.ndarray:
+        """Whether a row on `chromosome` is at each of `positions`, as a bool array in their
+        order: one binary search of the chromosome's slice for them all. `chromosome` is
+        matched as given (the caller normalises it); one the release lacks holds none."""
+        asked = np.asarray(positions, dtype=np.int64).reshape(-1)
+        held = np.zeros(asked.size, dtype=bool)
+        bounds = self._slices.get(chromosome)
+        storable = (asked >= 1) & (asked <= POSITION_MAX)
+        if bounds is None or not storable.any():
+            return held
+        lo, hi = bounds
+        block = self.positions[lo:hi]
+        values = asked[storable].astype(POSITION_DTYPE)
+        at = np.searchsorted(block, values, side="left")
+        inside = at < len(block)
+        found = np.zeros(values.size, dtype=bool)
+        found[inside] = np.asarray(block[at[inside]]) == values[inside]
+        held[storable] = found
+        return held
+
     def chromosomes_of(
         self, rows: np.ndarray | Sequence[int], *, expect_space: IndexSpace | None = None
     ) -> list[str | None]:
