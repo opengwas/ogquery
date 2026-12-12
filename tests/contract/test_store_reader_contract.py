@@ -7,6 +7,7 @@ macOS and Windows. It imports nothing from opengwasdb's test helpers.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import shutil
@@ -108,36 +109,87 @@ def test_the_0_4_0_bundle_holds_every_layout_and_names_its_format():
 AWAITING_N = frozenset({"dense_observed", "hybrid_observed"})
 
 
-def _without_n(node: Any) -> Any:
-    """`node` with every `n` and `n_basis` key set aside, at any depth."""
-    if isinstance(node, dict):
-        return {k: _without_n(v) for k, v in node.items() if k not in ("n", "n_basis")}
-    if isinstance(node, list):
-        return [_without_n(v) for v in node]
-    return node
+#: The sections whose answers are association records, as `ogquery.digests` writes them: in
+#: `digests` an answer is {column: digest} (`resolved` too); in `readable` it is
+#: {"rows", "head": [row], "by_status": {status: row}}.
+ASSOCIATION_SECTIONS = ("shapes", "alid_probes", "indexed_subsets", "misses", "range_probes")
+N_KEYS = ("n", "n_basis")
 
 
-def _keys_at_any_depth(node: Any) -> set[str]:
-    if isinstance(node, dict):
-        return set(node).union(*(_keys_at_any_depth(v) for v in node.values()))
-    if isinstance(node, list):
-        return set().union(*(_keys_at_any_depth(v) for v in node))
-    return set()
+def _association_answers(answers: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every association answer's own dict, as it sits in `answers` (not a copy): each
+    digested answer's columns and each readable row. A refusal and an empty resolved
+    answer hold no columns, so they are not answers of columns."""
+    out = [
+        answer
+        for section in (*ASSOCIATION_SECTIONS, "resolved")
+        for answer in answers["digests"][section].values()
+        if answer and "error" not in answer
+    ]
+    for section in ASSOCIATION_SECTIONS:
+        for answer in answers["readable"][section].values():
+            out.extend(answer.get("head", []))
+            out.extend(answer.get("by_status", {}).values())
+    return out
+
+
+def _without_n(answers: dict[str, Any]) -> dict[str, Any]:
+    """A copy of `answers` with the top-level `n` and `n_basis` of each association answer
+    set aside, and nothing else: a key so named anywhere else is compared as it is."""
+    copy: dict[str, Any] = json.loads(json.dumps(answers))
+    for answer in _association_answers(copy):
+        for key in N_KEYS:
+            answer.pop(key, None)
+    return copy
+
+
+def _agrees_but_for_n(found: dict[str, Any], want: dict[str, Any]) -> None:
+    """`found` answers as `want` does, but that every association answer of `found` adds
+    `n` and `n_basis`, which `want` (written before ogquery#66) does not yet hold."""
+    carried = _association_answers(found)
+    assert carried
+    lacking = [sorted(answer) for answer in carried if not set(N_KEYS) <= set(answer)]
+    assert lacking == [], f"association answers without n and n_basis: {lacking[:3]}"
+    assert disagreements(_without_n(found), _without_n(want)) == []
+
+
+@functools.cache
+def _cpra_answers(name: str) -> dict[str, Any]:
+    """The 0.4.0 release `name`'s answers, asked once per session: every test reading them
+    shares the one open and the one pass over its questions. A test that changes them changes
+    a copy."""
+    return answers(CPRA / "releases" / name)
 
 
 @pytest.mark.parametrize("name", CPRA_NAMES)
 def test_every_0_4_0_release_answers_as_expected(name: str):
     want = expected(name, CPRA)
     if name not in AWAITING_N:
-        assert mismatches(CPRA / "releases" / name, want) == []
+        assert disagreements(_cpra_answers(name), want) == []
         return
-    assert not {"n", "n_basis"} & _keys_at_any_depth(want), (
+    assert not any(set(N_KEYS) & set(answer) for answer in _association_answers(want)), (
         f"{name}'s committed answers now carry n: the bundle was regenerated with ogquery#66, "
         "so take it out of AWAITING_N"
     )
-    found = answers(CPRA / "releases" / name)
-    assert {"n", "n_basis"} <= _keys_at_any_depth(found), "a release keeping N answers n"
-    assert disagreements(_without_n(found), _without_n(want)) == []
+    _agrees_but_for_n(_cpra_answers(name), want)
+
+
+def test_setting_n_aside_hides_nothing_else():
+    """The comparison of an `AWAITING_N` release fails on an answer that drops `n` or
+    `n_basis`, and on a value named `n` that is not an association answer's own."""
+    name = sorted(AWAITING_N)[0]
+    want, found = expected(name, CPRA), _cpra_answers(name)
+    _agrees_but_for_n(found, want)
+
+    dropped = json.loads(json.dumps(found))
+    _association_answers(dropped)[-1].pop("n_basis")
+    with pytest.raises(AssertionError, match="without n and n_basis"):
+        _agrees_but_for_n(dropped, want)
+
+    nested = json.loads(json.dumps(found))
+    nested["digests"]["analyses_table"]["n"] = "a value the release does not answer"
+    with pytest.raises(AssertionError, match="analyses_table"):
+        _agrees_but_for_n(nested, want)
 
 
 #: The values the libm derives (`ogquery.digests.VALUES`), compared to a few ulps across machines.
