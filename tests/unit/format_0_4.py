@@ -300,8 +300,9 @@ def _convert_group(group: Any) -> bool:
 def _se_as_float16(release: Path) -> None:
     """Re-encode the 0.3.0 completed Ragged release at `release` with `float16` SE.
 
-    An N plane beside `int8_residual` SE is refused by the encoding plan (ADR 0067 §4), so a
-    completed Ragged fixture that carries N must hold its SE as `float16`. Every SE is
+    An N plane beside `int8_residual` SE was refused by the encoding plan until
+    opengwas/opengwasdb#586 lifted ADR 0067 §4's rule; the fixture keeps the `float16` SE that
+    rule asked of a completed Ragged release carrying N. Every SE is
     decoded by the 0.3.0 reader first, then stored as `float16` in the sequence and its
     by-variant copy; the residual model's side arrays go, and the manifest declares it."""
     from ogquery.release import open_release

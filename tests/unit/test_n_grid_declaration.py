@@ -5,7 +5,7 @@ A Dense Store Release that keeps its flagged Analyses' row N declares the grid i
 without the key is every release without a grid, and reads as it always did; the plan
 keeps the declaration through every round trip, so a manifest rewritten from it never
 drops a grid it carries. The grid is not the Ragged `n` plane: declaring it leaves `se`'s
-plan alone (ADR 0067 §4's float16 rule is the plane's).
+plan alone (ADR 0067 §4's float16 rule, now lifted, was only ever the plane's).
 """
 
 from __future__ import annotations
