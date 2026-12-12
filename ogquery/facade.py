@@ -1323,7 +1323,8 @@ class HybridStoreQuery(_StoreQueryBase):
         # The Overflow is observed by construction (ADR 0026): it never carries an
         # imputed mask, even in a Reference-Completed release, so it reads without one.
         # It reads no `n` plane: a Hybrid's `n` is `_with_n`'s, which gathers the plane at its
-        # flagged Analyses' rows alone (`OverflowN`), so an unflagged one reads no N (#66).
+        # flagged Analyses' rows alone (`_overflow_n`, through the sequence reader's
+        # `n_pairs`), so an unflagged one reads no N (#66).
         self._overflow = CsrReader.open(
             store.path,
             store.manifest.encoding,

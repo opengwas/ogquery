@@ -46,7 +46,8 @@ per-variant N in place, and the repair's own verification has to be able to read
    (`DenseNGrid`), as a compact cross by `oindex` or as points by `vindex`, never whole rows.
    A Hybrid's Overflow reader reads no `n` plane, and no by-variant copy of it
    (`CsrReader(read_n=False)`, the owner's ruling of 12 Dec 2026). A `variant_level`
-   Overflow row's N is gathered at its flat position in the plane (`OverflowN`). A Ragged
+   Overflow row's N is gathered at its flat position in the plane by the sequence's own
+   reader, the one gather Ragged uses (`RaggedCSRReader.n_pairs(strict=True)`). A Ragged
    release reads its plane on every read, as before.
 6. **A damaged release is refused, never defaulted.** These are refused when the facade
    opens:
@@ -68,8 +69,9 @@ per-variant N in place, and the repair's own verification has to be able to read
    Two faults are refused on the read that meets them:
    - a code of 0, which is no sample size (spec §6a), in the grid or the plane. One decoder,
      `encoding.codec.decode_sample_sizes`, decodes both;
-   - an Overflow row whose pair the sequence does not hold, which is a by-variant entry the
-     sequence lacks.
+   - on a flagged Overflow read, an Overflow row whose pair the sequence does not hold, which
+     is a by-variant entry the sequence lacks. An unflagged read reads no N, so it does not
+     meet this fault.
 7. **`effective_n`** (spec §12.2) is untouched, and is never returned as `n`.
 
 ## Consequences
