@@ -15,8 +15,9 @@ A copy (`_copy`) is edited only where a test needs a state the bundle does not h
 from __future__ import annotations
 
 import json
+import re
 import shutil
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -153,24 +154,46 @@ def test_a_flagged_analysis_with_no_sample_size_falls_back_to_nan(tmp_path: Path
 # ── how much it reads ─────────────────────────────────────────────────────
 
 
+#: A chunk (or shard) of an array named `n`: the Dense grid, the Overflow plane or its
+#: by-variant copy. Its metadata (`n/zarr.json`) is not a read of N.
+_N_CHUNK = re.compile(r"(^|/)n/c(/|$)")
+
+
 @pytest.fixture
-def n_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, Any]]]:
-    """Every selection read from an array named `n` (the Dense grid, the Overflow plane and
-    its by-variant copy), as (its store path, selection): a spy on the three ways zarr reads."""
-    reads: list[tuple[str, Any]] = []
-    for method in ("get_basic_selection", "get_orthogonal_selection", "get_coordinate_selection"):
-        original = getattr(zarr.Array, method)
+def n_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Every N chunk read, as its path (the store's root and the key, `/`-separated): a spy
+    on the store itself, under every array read path zarr has (selections, `blocks`, masks,
+    asynchronous reads), so no path can read N unseen."""
+    reads: list[str] = []
+    store = zarr.storage.LocalStore
 
-        def spy(self: Any, selection: Any, *args: Any, _o: Any = original, **kw: Any) -> Any:
-            if self.path.rsplit("/", 1)[-1] == "n":
-                reads.append((str(self.store_path), selection))
-            return _o(self, selection, *args, **kw)
+    def record(self: Any, keys: Iterable[str]) -> None:
+        root = str(self.root).replace("\\", "/")
+        reads.extend(f"{root}/{key}" for key in keys if _N_CHUNK.search(key))
 
-        monkeypatch.setattr(zarr.Array, method, spy)
+    # Each of the store's reads, synchronous and asynchronous, single and ranged: a plain
+    # wrapper hands back what the read returns (a coroutine or an iterator alike).
+    def spying(read: Any) -> Any:
+        def spy(self: Any, key: str, *args: Any, **kw: Any) -> Any:
+            record(self, [key])
+            return read(self, key, *args, **kw)
+
+        return spy
+
+    for name in ("get", "get_sync", "get_ranges", "get_ranges_sync"):
+        monkeypatch.setattr(store, name, spying(getattr(store, name)))
+    partial = store.get_partial_values
+
+    def spy_partial(self: Any, prototype: Any, key_ranges: Any) -> Any:
+        key_ranges = list(key_ranges)
+        record(self, [key for key, _ in key_ranges])
+        return partial(self, prototype, key_ranges)
+
+    monkeypatch.setattr(store, "get_partial_values", spy_partial)
     yield reads
 
 
-def test_an_unflagged_analysis_reads_no_n_array(n_reads: list[tuple[str, Any]]) -> None:
+def test_an_unflagged_analysis_reads_no_n_array(n_reads: list[str]) -> None:
     with open_query(DENSE) as q:
         ids = _ids(q, _both_kinds(DENSE, DENSE / "data.zarr"))
         n_reads.clear()  # the oracle's own read
@@ -182,7 +205,7 @@ def test_an_unflagged_analysis_reads_no_n_array(n_reads: list[tuple[str, Any]]) 
         assert n_reads, "the spy sees a flagged Analysis's read"
 
 
-def test_a_hybrid_s_unflagged_analyses_read_no_n_array(n_reads: list[tuple[str, Any]]) -> None:
+def test_a_hybrid_s_unflagged_analyses_read_no_n_array(n_reads: list[str]) -> None:
     """No unflagged Analysis reads an N array: not the Dense Component's grid, not the
     Overflow's plane, not its by-variant copy, by Analysis, by variant (an Overflow variant's
     PheWAS holds only `d`'s rows) or by lookup. `b` reads only the grid."""
@@ -197,28 +220,26 @@ def test_a_hybrid_s_unflagged_analyses_read_no_n_array(n_reads: list[tuple[str, 
         q.top_hits(analysis_id="d", threshold=5e-4)
         assert n_reads == []
         q.analysis("b")
-        assert n_reads and all(
-            "/dense/data.zarr/n" in path.replace("\\", "/") for path, _ in n_reads
-        ), n_reads
+        assert n_reads and all("/dense/data.zarr/n/c/" in path for path in n_reads), n_reads
 
 
-def _overflow_plane(reads: list[tuple[str, Any]]) -> list[tuple[str, Any]]:
-    return [r for r in reads if r[0].replace("\\", "/").endswith("/data.zarr/ragged/n")]
+def _overflow_plane(reads: list[str]) -> list[str]:
+    """The reads of a sequence's own `n` plane (not of its by-variant copy)."""
+    return [path for path in reads if re.search(r"/ragged/n/c(/|$)", path)]
 
 
-def test_a_flagged_cell_reads_only_flagged_columns(
-    tmp_path: Path, n_reads: list[tuple[str, Any]]
-) -> None:
-    """With two columns in the grid, a PheWAS of one variant reads `b`'s column alone."""
+def test_a_flagged_cell_reads_only_flagged_columns(tmp_path: Path, n_reads: list[str]) -> None:
+    """With two columns in the grid, each its own chunk, a lookup of one of `b`'s cells reads
+    `b`'s column chunk, and nothing of `c`'s."""
     release = _copy(DENSE, tmp_path)
     _flag_with_column(release, "c", release / "data.zarr", fill=lambda rows: rows + 20_000)
     with open_query(release) as q:
         identifier = _ids(q, [_both_kinds(release, release / "data.zarr")[0]])[0]
         n_reads.clear()
         found = q.lookup([identifier], ["b"])
-    assert found.count == 1
-    for _, selection in n_reads:
-        assert np.array_equal(np.atleast_1d(selection[1]), [0]), selection
+    assert found.count == 1 and str(found["n_basis"][0]) == "stored"
+    assert n_reads, "the flagged cell's N is read"
+    assert all(path.endswith("/n/c/0/0") for path in n_reads), n_reads
 
 
 # ── Hybrid ────────────────────────────────────────────────────────────────
@@ -247,7 +268,7 @@ def test_a_hybrid_merges_dense_and_overflow_rows_under_one_rule() -> None:
 
 
 def test_a_hybrid_s_overflow_row_of_a_flagged_analysis_returns_its_plane_s_n(
-    tmp_path: Path, n_reads: list[tuple[str, Any]]
+    tmp_path: Path, n_reads: list[str]
 ) -> None:
     """`d` flagged, with its Overflow N in the plane and an all-missing grid column: the
     Overflow rows follow the rule the Dense rows do (the plane's N, else `sample_size`)."""
@@ -274,7 +295,7 @@ def test_a_hybrid_s_overflow_row_of_a_flagged_analysis_returns_its_plane_s_n(
 
 
 def test_a_ragged_release_reads_its_plane_as_before(
-    built_0_4: Callable[[str], Path], n_reads: list[tuple[str, Any]]
+    built_0_4: Callable[[str], Path], n_reads: list[str]
 ) -> None:
     """The gate is a Hybrid's alone: a Ragged release's every read carries its plane."""
     with open_query(built_0_4("ragged_completed")) as q:
@@ -283,7 +304,7 @@ def test_a_ragged_release_reads_its_plane_as_before(
         assert _overflow_plane(n_reads), n_reads
         n_reads.clear()
         q.phewas(_ids(q, [int(found["variant_index"][0])])[0])
-        assert any(path.endswith("by_variant/n") for path, _ in n_reads), n_reads
+        assert any("/by_variant/n/c" in path for path in n_reads), n_reads
 
 
 # ── no N declared ─────────────────────────────────────────────────────────
@@ -573,7 +594,9 @@ def _flag_with_column(
         else fill(np.arange(rows)).astype(np.uint32)
     )
     del group["n"]
-    made = group.create_array("n", shape=(rows, 2), dtype="uint32", fill_value=N_MISSING)
+    made = group.create_array(
+        "n", shape=(rows, 2), chunks=(rows, 1), dtype="uint32", fill_value=N_MISSING
+    )
     made[...] = np.column_stack([old[:, 0], column])
     manifest = data.parent / "manifest.json"
     payload = json.loads(manifest.read_text(encoding="utf-8"))
