@@ -104,6 +104,10 @@ def _require_own_table(store_path: Path, table: Path, scope: ReleaseScope | None
         )
 
 
+#: The `sample_size_scope` values a release keeping per-variant N writes (spec §8).
+SAMPLE_SIZE_SCOPES = frozenset({"variant_level", "analysis_level"})
+
+
 class AnalysesIndex:
     """`analyses.tsv` read once, keyed by `analysis_id` and by `analysis_index`.
 
@@ -176,6 +180,28 @@ class AnalysesIndex:
                     sizes[index] = value
             self._sample_sizes = sizes
         return self._sample_sizes
+
+    def variant_level(self) -> np.ndarray:
+        """Whether each Analysis is `sample_size_scope=variant_level`, indexed by
+        `analysis_index` (bool; False where no Analysis has the index).
+
+        Asked of a 0.4.0 Dense or Hybrid release, and of any release that declares
+        per-variant N (ADR 0006), whose builder states every Analysis's scope: a scope that
+        is neither `variant_level` nor `analysis_level`, blank included, is refused by name
+        rather than read as either. The one parser of the scope.
+        """
+        top = max(self._by_index, default=-1)
+        flagged = np.zeros(top + 1, dtype=bool)
+        for index, row in self._by_index.items():
+            scope = row.get("sample_size_scope", "").strip()
+            if scope not in SAMPLE_SIZE_SCOPES:
+                raise ValueError(
+                    f"Analysis {index} ({row['analysis_id']}) declares sample_size_scope "
+                    f"{scope!r}, which is neither of {sorted(SAMPLE_SIZE_SCOPES)}: a 0.4.0 Dense "
+                    "or Hybrid release states every Analysis's scope (spec §8)"
+                )
+            flagged[index] = scope == "variant_level"
+        return flagged
 
     def items(self) -> ItemsView[int, dict[str, str]]:
         """A live view over (analysis_index, row) pairs for internal iteration

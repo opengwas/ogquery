@@ -87,11 +87,14 @@ class ByVariantReader:
         encoding: StoreEncoding,
         n_axis: int | None,
         index_space: IndexSpace,
+        *,
+        read_n: bool = True,
     ) -> ByVariantReader:
         """Opened by a reader that has already learned its space from this release's
-        manifest (`CsrReader`), so the manifest is read once."""
+        manifest (`CsrReader`), so the manifest is read once. `read_n` False leaves the
+        copy's `n` unread, as a Hybrid's Overflow reader asks (`CsrReader`, ogquery#66)."""
         reader = cls.__new__(cls)
-        reader._open(store_path, encoding, n_axis, index_space)
+        reader._open(store_path, encoding, n_axis, index_space, read_n=read_n)
         return reader
 
     def _open(
@@ -100,6 +103,8 @@ class ByVariantReader:
         encoding: StoreEncoding,
         n_axis: int | None,
         index_space: IndexSpace,
+        *,
+        read_n: bool = True,
     ) -> None:
         self.index_space = index_space
         self._ragged = store_arrays.open_group(Path(store_path) / RAGGED_ZARR_PATH)
@@ -122,7 +127,18 @@ class ByVariantReader:
         self._imputed = None if mask is None else self._index[mask]
         #: The mask array holds `r2_pred` codes, not 0/1 flags (the component's own, below).
         self.scored = mask == SCORE_ARRAY
-        self._n = optional_array(self._index, "n")
+        copy = optional_array(self._index, "n")
+        if copy is not None:
+            # The copy is checked on opening whether or not it is read: a Hybrid's Overflow
+            # reads none, and its damage is refused all the same (ADR 0006 §6).
+            if copy.dtype != np.uint32:
+                raise ValueError(f"{self._index.name}/n is {copy.dtype}, not uint32 (ADR 0067)")
+            if tuple(copy.shape) != tuple(self._analysis_index.shape):
+                raise ValueError(
+                    f"{self._index.name}/n has shape {tuple(copy.shape)}, not "
+                    f"{tuple(self._analysis_index.shape)} (one code per row of the index)"
+                )
+        self._n = copy if read_n else None
         self._baseline = optional_array(self._ragged, EAF_BASELINE)
         self._reference = optional_array(self._ragged, EAF_REFERENCE)
         self._coefficients = optional_array(self._ragged, SE_COEFFICIENTS)

@@ -54,6 +54,20 @@ class Status(IntEnum):
 STATUS_LABELS = np.array(["missing", "observed", "imputed"], dtype=object)
 
 
+class NBasis(IntEnum):
+    """Where a Dense or Hybrid row's `n` came from (ADR 0006): the cell's stored N, its
+    Analysis's `sample_size` because the Analysis keeps no per-variant N, or its Analysis's
+    `sample_size` because the Analysis keeps them but none is stored for this cell."""
+
+    STORED = 0
+    ANALYSIS_LEVEL = 1
+    FALLBACK = 2
+
+
+#: `NBasis` as the labels the `n_basis` column carries, indexed by code.
+N_BASIS_LABELS = np.array(["stored", "analysis_level", "fallback"], dtype=object)
+
+
 class State(IntEnum):
     """A cell under spec §15: one of the three Statuses, or an invalid state.
 
@@ -468,6 +482,10 @@ class Associations(Mapping[str, np.ndarray]):
     #: Whether a `limit` left out rows the answer would otherwise hold: `top_hits` sets it (#59),
     #: and a read with no limit is never truncated. Not a key of the mapping view.
     truncated: bool = False
+    #: Each row's `NBasis` code, beside the `n` a Dense or Hybrid release's answer carries
+    #: (`with_n`, ADR 0006); None on every other record, a Ragged one's included. Read as the
+    #: `n_basis` key, in labels.
+    n_basis: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         fields = {
@@ -484,6 +502,10 @@ class Associations(Mapping[str, np.ndarray]):
             object.__setattr__(self, "n", np.asarray(self.n, dtype=np.float64))
         if self.r2_code is not None:
             object.__setattr__(self, "r2_code", np.asarray(self.r2_code, dtype=np.uint8))
+        if self.n_basis is not None:
+            if self.n is None:
+                raise ValueError("an n_basis column needs the n it describes")
+            object.__setattr__(self, "n_basis", np.asarray(self.n_basis, dtype=np.int8))
         lengths = {len(getattr(self, k)) for k in self._column_names()}
         if len(lengths) > 1:
             raise ValueError(f"association columns differ in length: {sorted(lengths)}")
@@ -537,11 +559,13 @@ class Associations(Mapping[str, np.ndarray]):
 
     def _column_names(self) -> tuple[str, ...]:
         n = ("n",) if self.n is not None else ()
+        n = (*n, "n_basis") if self.n_basis is not None else n
         r2 = ("r2_code",) if self.r2_code is not None else ()
         return ("variant_index", "analysis_index", "z", "se", "eaf", *n, *r2, "status")
 
     def _keys(self) -> tuple[str, ...]:
         n = ("n",) if self.n is not None else ()
+        n = (*n, "n_basis") if self.n_basis is not None else n
         score = ("r2_pred",) if self.r2_code is not None else ()
         effective = (
             ("effective_n",) if self.r2_code is not None and self.sample_sizes is not None else ()
@@ -634,9 +658,38 @@ class Associations(Mapping[str, np.ndarray]):
             )
         return replace(self, sample_sizes=sizes)
 
+    def with_n(
+        self, stored: np.ndarray, *, variant_level: np.ndarray, sample_sizes: np.ndarray
+    ) -> Associations:
+        """The same rows with `n` and `n_basis`, by one rule (ADR 0006): a row of a
+        `variant_level` Analysis (`variant_level`, by `analysis_index`) has its `stored` N, or,
+        where that is NaN, its Analysis's `sample_size` (`FALLBACK`); a row of any other
+        Analysis has its Analysis's `sample_size` (`ANALYSIS_LEVEL`). `sample_sizes` is NaN
+        where an Analysis records none, and so is the `n` it gives: never a value invented.
+
+        `stored` is per row, NaN on a row of an Analysis that is not `variant_level` (no N
+        array is read for one). `effective_n` is untouched (spec §12.2). A record that already
+        carries `n` is refused: a Dense or Hybrid read carries none until this is applied."""
+        if self.n is not None:
+            raise ValueError("this record already carries n; it is applied once, to an answer")
+        stored = np.asarray(stored, dtype=np.float64)
+        if len(stored) != self.count:
+            raise ValueError(f"{len(stored)} stored N for {self.count} rows")
+        analyses = self.analysis_index.astype(np.int64)
+        flagged = np.asarray(variant_level, dtype=bool)[analyses]
+        kept = flagged & ~np.isnan(stored)
+        sizes = np.asarray(sample_sizes, dtype=np.float64)[analyses]
+        basis = np.full(self.count, NBasis.ANALYSIS_LEVEL, dtype=np.int8)
+        basis[flagged] = NBasis.FALLBACK
+        basis[kept] = NBasis.STORED
+        return replace(self, n=np.where(kept, stored, sizes), n_basis=basis)
+
     def __getitem__(self, key: str) -> np.ndarray:
         if key == "association_status":
             return self.labels
+        if key == "n_basis" and self.n_basis is not None:
+            basis: np.ndarray = N_BASIS_LABELS[self.n_basis]
+            return basis
         if key in ("r2_pred", "effective_n") and key in self._keys():
             score: np.ndarray = getattr(self, key)
             return score
@@ -685,6 +738,7 @@ class Associations(Mapping[str, np.ndarray]):
             None if self.r2_code is None else self.r2_code[index],
             self.sample_sizes,
             self.truncated,
+            None if self.n_basis is None else self.n_basis[index],
         )
 
     def where(self, keep: np.ndarray) -> Associations:
@@ -720,6 +774,7 @@ class Associations(Mapping[str, np.ndarray]):
             self.r2_code,
             self.sample_sizes,
             self.truncated,
+            self.n_basis,
         )
 
     def in_genomic_order(self) -> Associations:
@@ -733,6 +788,11 @@ class Associations(Mapping[str, np.ndarray]):
         releases cannot be joined; the result carries the release the stamped ones share."""
         if with_n and any(p.n is None for p in parts):
             raise ValueError("a record without n cannot join a result carrying n")
+        # `n_basis` says where each row's `n` came from: it joins only beside `n`, and only
+        # when every part says it.
+        based = with_n and bool(parts) and all(p.n_basis is not None for p in parts)
+        if with_n and not based and any(p.n_basis is not None for p in parts):
+            raise ValueError("a record without n_basis cannot join a result carrying it")
         # Whether an answer is scored is its own property (`r2_code`, an empty array on an empty
         # answer), so a join is scored when any part is. An empty part with no score holds no row
         # that could lack one and joins either; a part with rows cannot.
@@ -782,6 +842,7 @@ class Associations(Mapping[str, np.ndarray]):
             ),
             sample_sizes=sizes[0] if sizes else None,
             truncated=any(p.truncated for p in parts),
+            n_basis=_cat(parts, "n_basis") if based else None,
         )
 
 

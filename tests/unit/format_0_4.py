@@ -209,6 +209,8 @@ def as_0_4(
     scores = _completed_with_scores(release)
     if scores and manifest.get("primary_layout") == "ragged":
         _add_n_plane(release)
+    if manifest.get("primary_layout") in ("dense", "hybrid"):
+        _state_blank_scopes(release)
     named = int(len(np.load(release / RSID_INDEX_FILENAMES[0])))
     aliases = int(len(np.load(release / RSID_ALIAS_FILENAMES[0])))
     _restamp_manifest(release / "manifest.json", dbsnp_entry(named, aliases, len(cpras)))
@@ -395,6 +397,21 @@ def _set_analysis_column(release: Path, column: str, value: str) -> None:
         if line and not line.startswith("#"):
             cells = line.split("\t")
             cells[at] = value
+            lines[i] = "\t".join(cells)
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _state_blank_scopes(release: Path) -> None:
+    """Write `analysis_level` where the 0.3 fixture at `release` leaves an Analysis's
+    `sample_size_scope` blank: a 0.4.0 Dense or Hybrid builder states every Analysis's scope
+    (spec §8), and the reader refuses a blank one (ADR 0006 §6). A stated scope stays."""
+    path = release / "analyses.tsv"
+    lines = path.read_text(encoding="utf-8").split("\n")
+    at = lines[0].lstrip("#").split("\t").index("sample_size_scope")
+    for i, line in enumerate(lines[1:], start=1):
+        if line and not line.startswith("#"):
+            cells = line.split("\t")
+            cells[at] = cells[at].strip() or "analysis_level"
             lines[i] = "\t".join(cells)
     path.write_text("\n".join(lines), encoding="utf-8")
 

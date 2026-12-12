@@ -7,17 +7,20 @@ macOS and Windows. It imports nothing from opengwasdb's test helpers.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 from contract_reader import (
     BUNDLE,
+    BUNDLES,
     RELEASES,
     answers,
     differences,
@@ -31,6 +34,10 @@ from contract_reader import (
 )
 
 NAMES = release_names()
+#: The 0.4.0 bundle's directory and its releases (opengwasdb#576), vendored beside the 0.3.0
+#: one from the same opengwasdb commit (`SOURCE`).
+CPRA = BUNDLES["0.4.0"]
+CPRA_NAMES = release_names(CPRA)
 
 #: What importing and asking the Store Reader every question must not load.
 HEAVY = ("pandas", "scipy", "pysam", "sqlite3", "threadpoolctl")
@@ -71,6 +78,138 @@ def test_the_readme_names_every_release_and_no_other():
 @pytest.mark.parametrize("name", NAMES)
 def test_every_release_answers_as_expected(name: str):
     assert mismatches(RELEASES / name, expected(name)) == []
+
+
+def test_the_0_4_0_bundle_holds_every_layout_and_names_its_format():
+    stamped = version(CPRA)
+    assert stamped["format_version"] == "0.4.0"
+    layouts = {
+        (m["primary_layout"], m["completion_state"])
+        for m in (_manifest(CPRA / "releases" / name) for name in CPRA_NAMES)
+    }
+    assert layouts == {
+        (layout, state)
+        for layout in ("dense", "ragged", "hybrid")
+        for state in ("observed_only", "reference_completed")
+    }
+    for name in CPRA_NAMES:
+        for manifest in sorted((CPRA / "releases" / name).rglob("manifest.json")):
+            assert _stamp(manifest) == "0.4.0", manifest
+        want = expected(name, CPRA)
+        assert (want["format_version"], want["bundle_version"]) == (
+            "0.4.0", stamped["bundle"]
+        ), name
+
+
+#: The 0.4.0 releases that keep per-variant N, whose committed answers opengwasdb wrote with
+#: a reader that returned no `n` from a Dense or Hybrid release. From ogquery#66 (ADR 0006)
+#: every answer of theirs carries `n` and `n_basis`, so until opengwasdb regenerates the
+#: bundle with this reader they are held to the answers less those two keys, and to carrying
+#: them. A regenerated bundle's answers hold the keys, and the test then says to empty this.
+AWAITING_N = frozenset({"dense_observed", "hybrid_observed"})
+
+
+#: The sections whose answers are association records, as `ogquery.digests` writes them: in
+#: `digests` an answer is {column: digest} (`resolved` too); in `readable` it is
+#: {"rows", "head": [row], "by_status": {status: row}}.
+ASSOCIATION_SECTIONS = ("shapes", "alid_probes", "indexed_subsets", "misses", "range_probes")
+N_KEYS = ("n", "n_basis")
+
+
+def _association_answers(answers: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every association answer's own dict, as it sits in `answers` (not a copy): each
+    digested answer's columns and each readable row. A refusal and an empty resolved
+    answer hold no columns, so they are not answers of columns."""
+    out = [
+        answer
+        for section in (*ASSOCIATION_SECTIONS, "resolved")
+        for answer in answers["digests"][section].values()
+        if answer and "error" not in answer
+    ]
+    for section in ASSOCIATION_SECTIONS:
+        for answer in answers["readable"][section].values():
+            out.extend(answer.get("head", []))
+            out.extend(answer.get("by_status", {}).values())
+    return out
+
+
+def _without_n(answers: dict[str, Any]) -> dict[str, Any]:
+    """A copy of `answers` with the top-level `n` and `n_basis` of each association answer
+    set aside, and nothing else: a key so named anywhere else is compared as it is."""
+    copy: dict[str, Any] = json.loads(json.dumps(answers))
+    for answer in _association_answers(copy):
+        for key in N_KEYS:
+            answer.pop(key, None)
+    return copy
+
+
+def _agrees_but_for_n(found: dict[str, Any], want: dict[str, Any]) -> None:
+    """`found` answers as `want` does, but that every association answer of `found` adds
+    `n` and `n_basis`, which `want` (written before ogquery#66) does not yet hold."""
+    carried = _association_answers(found)
+    assert carried
+    lacking = [sorted(answer) for answer in carried if not set(N_KEYS) <= set(answer)]
+    assert lacking == [], f"association answers without n and n_basis: {lacking[:3]}"
+    assert disagreements(_without_n(found), _without_n(want)) == []
+
+
+@functools.cache
+def _cpra_answers(name: str) -> dict[str, Any]:
+    """The 0.4.0 release `name`'s answers, asked once per session: every test reading them
+    shares the one open and the one pass over its questions. A test that changes them changes
+    a copy."""
+    return answers(CPRA / "releases" / name)
+
+
+@pytest.mark.parametrize("name", CPRA_NAMES)
+def test_every_0_4_0_release_answers_as_expected(name: str):
+    want = expected(name, CPRA)
+    if name not in AWAITING_N:
+        assert disagreements(_cpra_answers(name), want) == []
+        return
+    assert not any(set(N_KEYS) & set(answer) for answer in _association_answers(want)), (
+        f"{name}'s committed answers now carry n: the bundle was regenerated with ogquery#66, "
+        "so take it out of AWAITING_N"
+    )
+    _agrees_but_for_n(_cpra_answers(name), want)
+
+
+#: A 0.4.0 release that keeps per-variant N, whose answers carry `n` and `n_basis`.
+KEEPS_N = "dense_observed"
+
+
+def test_setting_n_aside_hides_nothing_else():
+    """The comparison of an `AWAITING_N` release fails on an answer that drops `n` or
+    `n_basis`, and on a value named `n` that is not an association answer's own. It reads a
+    release that keeps N, in `AWAITING_N` or not: its expected answers, with `n` set aside,
+    are what an awaiting release's hold, whether the bundle has been regenerated or not."""
+    path = CPRA / "releases" / KEEPS_N / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    assert manifest["encoding"].get("n_grid"), f"{KEEPS_N} no longer keeps N"
+    want, found = _without_n(expected(KEEPS_N, CPRA)), _cpra_answers(KEEPS_N)
+    _agrees_but_for_n(found, want)
+
+    dropped = json.loads(json.dumps(found))
+    _association_answers(dropped)[-1].pop("n_basis")
+    with pytest.raises(AssertionError, match="without n and n_basis"):
+        _agrees_but_for_n(dropped, want)
+
+    nested = json.loads(json.dumps(found))
+    nested["digests"]["analyses_table"]["n"] = "a value the release does not answer"
+    with pytest.raises(AssertionError, match="analyses_table"):
+        _agrees_but_for_n(nested, want)
+
+
+def test_awaiting_n_can_empty(monkeypatch: pytest.MonkeyPatch):
+    """Once the bundle is regenerated with ogquery#66 and `AWAITING_N` emptied, every 0.4.0
+    release is compared whole and the self-test still runs. The regenerated answers are
+    simulated: what this reader answers now, which is what they will hold."""
+    regenerated = {name: json.loads(json.dumps(_cpra_answers(name))) for name in CPRA_NAMES}
+    monkeypatch.setitem(globals(), "AWAITING_N", frozenset())
+    monkeypatch.setitem(globals(), "expected", lambda name, bundle=BUNDLE: regenerated[name])
+    for name in CPRA_NAMES:
+        test_every_0_4_0_release_answers_as_expected(name)
+    test_setting_n_aside_hides_nothing_else()
 
 
 #: The values the libm derives (`ogquery.digests.VALUES`), compared to a few ulps across machines.

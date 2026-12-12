@@ -81,6 +81,11 @@ _PLANE = (
     "or facade attribute: the readers that open it (`DenseGridReader`, `RaggedCSRReader`, "
     "`ByVariantReader`) guard every index they pass it"
 )
+_STORED_N = (
+    "a stored-N reader (opengwas/ogquery#66) the facade opens for itself and asks only "
+    "through `_with_n`, with the rows of an answer it has already verified in its own "
+    "spaces (`_stamped`); the Overflow's pair search beneath it guards its cells again"
+)
 _SELECTOR = (
     "builds a selector or record; reading it is guarded (`read`, `inspect`, `z`, `windows`), "
     "and an unstamped record cannot be resolved (`resolve` refuses it)"
@@ -106,6 +111,7 @@ EXEMPT: dict[str, str] = {
     "ogquery.associations.record.Associations.from_decoded": _SELECTOR,
     "ogquery.associations.record.Inspection.of": _SELECTOR,
     "ogquery.associations.record.Associations.take": _OWN,
+    "ogquery.associations.dense_n.DenseNGrid.read": _STORED_N,
     "ogquery.associations.record.Inspection.take": _OWN,
     "ogquery.cpra.CpraSnvs.result": _OWN,
     "ogquery.csr.RaggedCSRReader.analysis_index_at": _POSITIONS,
