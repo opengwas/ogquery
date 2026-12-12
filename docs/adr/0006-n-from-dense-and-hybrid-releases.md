@@ -3,9 +3,8 @@
 ## Status
 
 Accepted on 12 Dec 2026, for [opengwas/ogquery#66](https://github.com/opengwas/ogquery/issues/66),
-under epic [opengwas/opengwasdb#579](https://github.com/opengwas/opengwasdb/issues/579). The owner
-ruled on the decisions below while the epic was split into tickets. The result contract grows
-by one key, `n_basis`, so it is recorded here.
+under epic [opengwas/opengwasdb#579](https://github.com/opengwas/opengwasdb/issues/579). The result
+contract grows by one key, `n_basis`, so it is recorded here.
 
 ## Context
 
@@ -45,7 +44,9 @@ per-variant N in place, and the repair's own verification has to be able to read
    `variant_level` row reads only the grid columns of `variant_level` Analyses
    (`DenseNGrid`), as a compact cross by `oindex` or as points by `vindex`, never whole rows.
    A Hybrid's Overflow reader reads no `n` plane, and no by-variant copy of it
-   (`CsrReader(read_n=False)`, the owner's ruling of 12 Dec 2026). A `variant_level`
+   (`CsrReader(read_n=False)`): a Hybrid's `n` is decided once, on the merged answer, so the
+   Overflow reading the plane on every row would read N an unflagged Analysis never uses,
+   and hand back an `n` the merge then has to discard. A `variant_level`
    Overflow row's N is gathered at its flat position in the plane by the sequence's own
    reader, the one gather Ragged uses (`RaggedCSRReader.n_pairs(strict=True)`). A Ragged
    release reads its plane on every read, as before.
