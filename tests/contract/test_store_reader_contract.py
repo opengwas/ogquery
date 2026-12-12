@@ -174,11 +174,18 @@ def test_every_0_4_0_release_answers_as_expected(name: str):
     _agrees_but_for_n(_cpra_answers(name), want)
 
 
+#: A 0.4.0 release that keeps per-variant N, whose answers carry `n` and `n_basis`.
+KEEPS_N = "dense_observed"
+
+
 def test_setting_n_aside_hides_nothing_else():
     """The comparison of an `AWAITING_N` release fails on an answer that drops `n` or
-    `n_basis`, and on a value named `n` that is not an association answer's own."""
-    name = sorted(AWAITING_N)[0]
-    want, found = expected(name, CPRA), _cpra_answers(name)
+    `n_basis`, and on a value named `n` that is not an association answer's own. It reads a
+    release that keeps N, in `AWAITING_N` or not: its expected answers, with `n` set aside,
+    are what an awaiting release's hold, whether the bundle has been regenerated or not."""
+    manifest = json.loads((CPRA / "releases" / KEEPS_N / "manifest.json").read_text("utf-8"))
+    assert manifest["encoding"].get("n_grid"), f"{KEEPS_N} no longer keeps N"
+    want, found = _without_n(expected(KEEPS_N, CPRA)), _cpra_answers(KEEPS_N)
     _agrees_but_for_n(found, want)
 
     dropped = json.loads(json.dumps(found))
@@ -190,6 +197,18 @@ def test_setting_n_aside_hides_nothing_else():
     nested["digests"]["analyses_table"]["n"] = "a value the release does not answer"
     with pytest.raises(AssertionError, match="analyses_table"):
         _agrees_but_for_n(nested, want)
+
+
+def test_awaiting_n_can_empty(monkeypatch: pytest.MonkeyPatch):
+    """Once the bundle is regenerated with ogquery#66 and `AWAITING_N` emptied, every 0.4.0
+    release is compared whole and the self-test still runs. The regenerated answers are
+    simulated: what this reader answers now, which is what they will hold."""
+    regenerated = {name: json.loads(json.dumps(_cpra_answers(name))) for name in CPRA_NAMES}
+    monkeypatch.setitem(globals(), "AWAITING_N", frozenset())
+    monkeypatch.setitem(globals(), "expected", lambda name, bundle=BUNDLE: regenerated[name])
+    for name in CPRA_NAMES:
+        test_every_0_4_0_release_answers_as_expected(name)
+    test_setting_n_aside_hides_nothing_else()
 
 
 #: The values the libm derives (`ogquery.digests.VALUES`), compared to a few ulps across machines.
