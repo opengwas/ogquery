@@ -154,9 +154,10 @@ def test_a_flagged_analysis_with_no_sample_size_falls_back_to_nan(tmp_path: Path
 # ── how much it reads ─────────────────────────────────────────────────────
 
 
-#: A chunk (or shard) of an array named `n`: the Dense grid, the Overflow plane or its
-#: by-variant copy. Its metadata (`n/zarr.json`) is not a read of N.
-_N_CHUNK = re.compile(r"(^|/)n/c(/|$)")
+#: A chunk (or shard) of an array named `n` (the Dense grid, the Overflow plane or its
+#: by-variant copy), under any chunk-key encoding: `n/c/0/0`, `n/c.0.0`, `n/0.0`, `n/0/0`.
+#: Every key under `n/` but its metadata is a chunk, so every one but the metadata counts.
+_N_CHUNK = re.compile(r"(^|/)n/(?!(zarr\.json|\.zarray|\.zattrs|\.zgroup)$)")
 
 
 @pytest.fixture
@@ -193,6 +194,35 @@ def n_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     yield reads
 
 
+@pytest.mark.parametrize(
+    "encoding",
+    [
+        {"name": "default", "separator": "/"},
+        {"name": "default", "separator": "."},
+        {"name": "v2", "separator": "."},
+        {"name": "v2", "separator": "/"},
+    ],
+    ids=["c-slash", "c-dot", "v2-dot", "v2-slash"],
+)
+def test_the_spy_sees_an_n_chunk_under_every_key_encoding(
+    tmp_path: Path, n_reads: list[str], encoding: dict[str, str]
+) -> None:
+    """A chunk of an array named `n` is seen whatever its key encoding (`n/c/0/0`,
+    `n/c.0.0`, `n/0.0`, `n/0/0`); its metadata, and an array merely named like it, are not."""
+    group = zarr.open_group(str(tmp_path / "g.zarr"), mode="w")
+    for name in ("n", "nn"):
+        made = group.create_array(
+            name, shape=(4, 2), chunks=(2, 1), dtype="uint32", chunk_key_encoding=encoding
+        )
+        made[...] = 1
+    reopened = zarr.open_group(str(tmp_path / "g.zarr"), mode="r")
+    n_reads.clear()
+    reopened["nn"].blocks[1, 1]
+    assert n_reads == []
+    reopened["n"].blocks[1, 1]
+    assert len(n_reads) == 1 and n_reads[0].rsplit("/n/", 1)[1] != "zarr.json", n_reads
+
+
 def test_an_unflagged_analysis_reads_no_n_array(n_reads: list[str]) -> None:
     with open_query(DENSE) as q:
         ids = _ids(q, _both_kinds(DENSE, DENSE / "data.zarr"))
@@ -220,12 +250,12 @@ def test_a_hybrid_s_unflagged_analyses_read_no_n_array(n_reads: list[str]) -> No
         q.top_hits(analysis_id="d", threshold=5e-4)
         assert n_reads == []
         q.analysis("b")
-        assert n_reads and all("/dense/data.zarr/n/c/" in path for path in n_reads), n_reads
+        assert n_reads and all("/dense/data.zarr/n/" in path for path in n_reads), n_reads
 
 
 def _overflow_plane(reads: list[str]) -> list[str]:
     """The reads of a sequence's own `n` plane (not of its by-variant copy)."""
-    return [path for path in reads if re.search(r"/ragged/n/c(/|$)", path)]
+    return [path for path in reads if "/ragged/n/" in path]
 
 
 def test_a_flagged_cell_reads_only_flagged_columns(tmp_path: Path, n_reads: list[str]) -> None:
@@ -304,7 +334,7 @@ def test_a_ragged_release_reads_its_plane_as_before(
         assert _overflow_plane(n_reads), n_reads
         n_reads.clear()
         q.phewas(_ids(q, [int(found["variant_index"][0])])[0])
-        assert any("/by_variant/n/c" in path for path in n_reads), n_reads
+        assert any("/by_variant/n/" in path for path in n_reads), n_reads
 
 
 # ── no N declared ─────────────────────────────────────────────────────────
