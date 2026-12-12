@@ -158,6 +158,7 @@ EXEMPT: dict[str, str] = {
     "ogquery.panel_axis.PanelVariantAxis.range_indices": _GENOMIC,
     "ogquery.panel_axis.PanelVariantAxis.tabix_range": _GENOMIC,
     "ogquery.position_sidecar.PositionSidecar.rows_in": _GENOMIC,
+    "ogquery.position_sidecar.PositionSidecar.holds": _GENOMIC,
     "ogquery.variant_axis.NoVariantTable.fetch": _GENOMIC,
     "ogquery.variant_axis.VariantAxis.range": _GENOMIC,
     "ogquery.variant_axis.VariantAxis.range_indices": _GENOMIC,
