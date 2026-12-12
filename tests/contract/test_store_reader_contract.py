@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 from contract_reader import (
     BUNDLE,
+    BUNDLES,
     RELEASES,
     answers,
     differences,
@@ -31,6 +32,10 @@ from contract_reader import (
 )
 
 NAMES = release_names()
+#: The 0.4.0 bundle's directory and its releases (opengwasdb#576), vendored beside the 0.3.0
+#: one from the same opengwasdb commit (`SOURCE`).
+CPRA = BUNDLES["0.4.0"]
+CPRA_NAMES = release_names(CPRA)
 
 #: What importing and asking the Store Reader every question must not load.
 HEAVY = ("pandas", "scipy", "pysam", "sqlite3", "threadpoolctl")
@@ -71,6 +76,32 @@ def test_the_readme_names_every_release_and_no_other():
 @pytest.mark.parametrize("name", NAMES)
 def test_every_release_answers_as_expected(name: str):
     assert mismatches(RELEASES / name, expected(name)) == []
+
+
+def test_the_0_4_0_bundle_holds_every_layout_and_names_its_format():
+    stamped = version(CPRA)
+    assert stamped["format_version"] == "0.4.0"
+    layouts = {
+        (m["primary_layout"], m["completion_state"])
+        for m in (_manifest(CPRA / "releases" / name) for name in CPRA_NAMES)
+    }
+    assert layouts == {
+        (layout, state)
+        for layout in ("dense", "ragged", "hybrid")
+        for state in ("observed_only", "reference_completed")
+    }
+    for name in CPRA_NAMES:
+        for manifest in sorted((CPRA / "releases" / name).rglob("manifest.json")):
+            assert _stamp(manifest) == "0.4.0", manifest
+        want = expected(name, CPRA)
+        assert (want["format_version"], want["bundle_version"]) == (
+            "0.4.0", stamped["bundle"]
+        ), name
+
+
+@pytest.mark.parametrize("name", CPRA_NAMES)
+def test_every_0_4_0_release_answers_as_expected(name: str):
+    assert mismatches(CPRA / "releases" / name, expected(name, CPRA)) == []
 
 
 #: The values the libm derives (`ogquery.digests.VALUES`), compared to a few ulps across machines.

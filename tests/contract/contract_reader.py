@@ -8,7 +8,9 @@ every read, so a read that reached `variants.tsv.gz` fails the contract -- and c
 its answers with that file. It imports ogquery -- the Store Reader and the questions,
 `ogquery.digests` -- and nothing else. It moved from opengwasdb's
 `tests/store_reader_contract/` with the reader (ogquery#1), where its imports were the
-only lines that changed.
+only lines that changed. A second bundle, of 0.4.0 releases, has the same three in
+`0.4.0/` (opengwasdb#576); a function that reads a bundle takes its directory, `BUNDLE` by
+default.
 """
 
 from __future__ import annotations
@@ -31,6 +33,9 @@ from ogquery.release import open_release
 BUNDLE = Path(__file__).resolve().parent
 RELEASES = BUNDLE / "releases"
 EXPECTED = BUNDLE / "expected"
+#: Every bundle's directory, by the format its releases are: the 0.4.0 bundle is a directory
+#: of the 0.3.0 one's, holding its own `releases`, `expected` and `VERSION`.
+BUNDLES = {"0.3.0": BUNDLE, "0.4.0": BUNDLE / "0.4.0"}
 
 
 def open_query(path: Path) -> Any:
@@ -38,20 +43,20 @@ def open_query(path: Path) -> Any:
     return query_release(open_release(path))
 
 
-def version() -> dict[str, str]:
+def version(bundle: Path = BUNDLE) -> dict[str, str]:
     """`VERSION`: the bundle's version and the `format_version` its releases are."""
-    lines = (BUNDLE / "VERSION").read_text(encoding="utf-8").splitlines()
+    lines = (bundle / "VERSION").read_text(encoding="utf-8").splitlines()
     return dict(line.split(" ", 1) for line in lines if line.strip())
 
 
-def release_names() -> list[str]:
+def release_names(bundle: Path = BUNDLE) -> list[str]:
     """Every release the bundle holds, by its directory name."""
-    return sorted(path.name for path in RELEASES.iterdir() if path.is_dir())
+    return sorted(path.name for path in (bundle / "releases").iterdir() if path.is_dir())
 
 
-def expected(name: str) -> dict[str, Any]:
-    """What release `name` must answer."""
-    return json.loads((EXPECTED / f"{name}.json").read_text(encoding="utf-8"))
+def expected(name: str, bundle: Path = BUNDLE) -> dict[str, Any]:
+    """What release `name` of the bundle must answer."""
+    return json.loads((bundle / "expected" / f"{name}.json").read_text(encoding="utf-8"))
 
 
 def answers(path: Path) -> dict[str, Any]:
