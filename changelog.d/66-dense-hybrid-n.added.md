@@ -7,7 +7,9 @@
   release reads its plane as before. A missing `sample_size` is NaN. A
   Hybrid's Dense rows (its Dense Component's `n` grid) and Overflow rows (its `n` plane)
   follow the one rule. Resolved rows carry an `n_basis` column, and an `n` that is not a
-  whole count is no longer truncated. A release whose `n` grid and scopes disagree, whose
-  declared grid or plane is absent or the wrong shape, or a Hybrid declaring N in one
-  component only, is refused naming the fault. A release that declares no N answers as
+  whole count is no longer truncated. A damaged release is refused, naming the fault, when it is opened:
+  an `n` grid and scopes that disagree; a grid, plane or by-variant `n` copy that is absent
+  or of the wrong shape or dtype; a Hybrid declaring N in one component only, or in the
+  wrong one; or, at 0.4.0, a `variant_level` Analysis with no N declared. An `n` code of 0,
+  which is no sample size, is refused when read, the Ragged plane's included. A release that declares no N answers as
   before, with no `n` key. `effective_n` is unchanged.

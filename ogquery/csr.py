@@ -112,6 +112,19 @@ class RaggedCSRReader:
                 "n array (ADR 0067)"
             )
         self._n: zarr.Array | None = self._root["n"] if encoding.n is not None else None
+        if self._n is not None and encoding.n is not None:
+            # Checked from the arrays' metadata, on opening: a plane the sequence does not
+            # line up with would hand one row's N to another (ADR 0006 §6).
+            if self._n.dtype != np.dtype(encoding.n.dtype):
+                raise ValueError(
+                    f"{path}: the n plane is {self._n.dtype}, not the declared {encoding.n.dtype}"
+                )
+            length = tuple(self._variant_index.shape)
+            if tuple(self._n.shape) != length:
+                raise ValueError(
+                    f"{path}: the n plane has shape {tuple(self._n.shape)}, not {length} "
+                    "(one code per row of the sequence)"
+                )
 
     @property
     def n_analyses(self) -> int:

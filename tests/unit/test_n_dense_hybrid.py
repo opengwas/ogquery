@@ -252,23 +252,11 @@ def test_a_hybrid_s_overflow_row_of_a_flagged_analysis_returns_its_plane_s_n(
     """`d` flagged, with its Overflow N in the plane and an all-missing grid column: the
     Overflow rows follow the rule the Dense rows do (the plane's N, else `sample_size`)."""
     release = _copy(HYBRID, tmp_path)
-    _flag_with_column(release, "d", release / "dense" / "data.zarr", fill=None)
-    ragged = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]
-    offsets = np.asarray(ragged["offsets"][:])
-    variants = np.asarray(ragged["variant_index"][:])
-    d = 3
-    codes = np.asarray(ragged["n"][:])
-    start, stop = int(offsets[d]), int(offsets[d + 1])
-    want = {}
-    for p in range(start, stop):
-        v = int(variants[p])
-        codes[p] = N_MISSING if p == start else 70_000 + v
-        want[v] = np.nan if p == start else float(70_000 + v)
-    ragged["n"][...] = codes
+    want = _flag_d(release)
     with open_query(release) as q:
         assert q.analysis("a").count
         found = q.analysis("d")
-        assert found.count == stop - start
+        assert found.count == len(want)
         for v, n, basis in zip(found["variant_index"], found["n"], found["n_basis"], strict=True):
             stored = want[int(v)]
             assert (float(n), str(basis)) == (
@@ -384,6 +372,152 @@ def test_a_hybrid_declaring_n_in_one_component_only_is_refused(tmp_path: Path) -
     with pytest.raises(ValueError, match="both components or neither"):
         with open_query(release) as q:
             q.analysis("b")
+
+
+def _flag_d(release: Path) -> dict[int, float]:
+    """Flag `d` in the Hybrid copy at `release`: an all-missing grid column, and its Overflow
+    rows' N in the plane (`70_000 + v`, missing on its first row). Each Overflow variant's
+    stored N, NaN where none is stored."""
+    _flag_with_column(release, "d", release / "dense" / "data.zarr", fill=None)
+    ragged = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]
+    offsets = np.asarray(ragged["offsets"][:])
+    variants = np.asarray(ragged["variant_index"][:])
+    codes = np.asarray(ragged["n"][:])
+    start, stop = int(offsets[3]), int(offsets[4])
+    want = {}
+    for p in range(start, stop):
+        v = int(variants[p])
+        codes[p] = N_MISSING if p == start else 70_000 + v
+        want[v] = np.nan if p == start else float(70_000 + v)
+    ragged["n"][...] = codes
+    return want
+
+
+def _replace_array(group: Any, name: str, values: np.ndarray) -> None:
+    del group[name]
+    made = group.create_array(name, shape=values.shape, dtype=values.dtype)
+    made[...] = values
+
+
+def _manifest_encoding(path: Path, edit: Callable[[dict[str, Any]], None]) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    edit(data["encoding"])
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _hybrid_plane_float32(release: Path) -> None:
+    ragged = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]
+    _replace_array(ragged, "n", np.asarray(ragged["n"][:]).astype(np.float32))
+
+
+def _hybrid_plane_short(release: Path) -> None:
+    ragged = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]
+    _replace_array(ragged, "n", np.asarray(ragged["n"][:1]))
+
+
+def _hybrid_copy_short(release: Path) -> None:
+    copy = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]["by_variant"]
+    _replace_array(copy, "n", np.asarray(copy["n"][:1]))
+
+
+def _hybrid_copy_int64(release: Path) -> None:
+    copy = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]["by_variant"]
+    _replace_array(copy, "n", np.asarray(copy["n"][:]).astype(np.int64))
+
+
+def _hybrid_root_declares_grid(release: Path) -> None:
+    _manifest_encoding(
+        release / "manifest.json",
+        lambda e: e.update(n_grid={"kind": "uint32", "analysis_index": [1]}),
+    )
+
+
+def _hybrid_dense_declares_plane(release: Path) -> None:
+    _manifest_encoding(
+        release / "dense" / "manifest.json", lambda e: e.update(n={"kind": "uint32"})
+    )
+
+
+def _hybrid_declares_no_n(release: Path) -> None:
+    _manifest_encoding(release / "manifest.json", lambda e: e.pop("n"))
+    _manifest_encoding(release / "dense" / "manifest.json", lambda e: e.pop("n_grid"))
+    shutil.rmtree(release / "data.zarr" / "ragged" / "n")
+    shutil.rmtree(release / "data.zarr" / "ragged" / "by_variant" / "n")
+    shutil.rmtree(release / "dense" / "data.zarr" / "n")
+
+
+@pytest.mark.parametrize(
+    ("damage", "fault"),
+    [
+        (_hybrid_plane_float32, r"n plane .*float32"),
+        (_hybrid_plane_short, r"n plane .*shape"),
+        (_hybrid_copy_short, r"by_variant/n .*shape"),
+        (_hybrid_copy_int64, r"by_variant/n .*int64"),
+        (_hybrid_root_declares_grid, r"root .*n_grid"),
+        (_hybrid_dense_declares_plane, r"Dense Component .*declares an n plane"),
+        (_hybrid_declares_no_n, r"\bb\b.*variant_level.*declares no per-variant N"),
+    ],
+    ids=["plane-dtype", "plane-shape", "copy-shape", "copy-dtype", "root-grid", "dense-plane",
+         "flagged-without-n"],
+)
+def test_a_damaged_hybrid_is_refused_on_opening(
+    tmp_path: Path, damage: Callable[[Path], None], fault: str
+) -> None:
+    release = _copy(HYBRID, tmp_path)
+    damage(release)
+    with pytest.raises(ValueError, match=fault):
+        open_query(release).close()
+
+
+def test_a_dense_release_with_a_flagged_analysis_and_no_n_is_refused_on_opening(
+    tmp_path: Path,
+) -> None:
+    release = _copy(DENSE, tmp_path)
+    _manifest_encoding(release / "manifest.json", lambda e: e.pop("n_grid"))
+    shutil.rmtree(release / "data.zarr" / "n")
+    with pytest.raises(ValueError, match=r"\bb\b.*variant_level.*declares no per-variant N"):
+        open_query(release).close()
+
+
+def test_a_dense_grid_code_of_zero_is_refused_never_stored(tmp_path: Path) -> None:
+    release = _copy(DENSE, tmp_path)
+    group = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    codes = np.asarray(group["n"][:])
+    codes[np.flatnonzero(codes[:, 0] != N_MISSING)[0], 0] = 0
+    group["n"][...] = codes
+    with open_query(release) as q:
+        with pytest.raises(ValueError, match="code 0"):
+            q.analysis("b")
+
+
+def test_an_overflow_code_of_zero_is_refused_never_stored(tmp_path: Path) -> None:
+    release = _copy(HYBRID, tmp_path)
+    _flag_d(release)
+    ragged = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]
+    codes = np.asarray(ragged["n"][:])
+    codes[int(ragged["offsets"][3]) + 1] = 0
+    ragged["n"][...] = codes
+    with open_query(release) as q:
+        with pytest.raises(ValueError, match="code 0"):
+            q.analysis("d")
+
+
+def test_a_by_variant_row_of_a_flagged_pair_the_sequence_lacks_is_refused(
+    tmp_path: Path,
+) -> None:
+    """A by-variant entry naming `b` (flagged, with no Overflow row) at an Overflow variant:
+    the sequence holds no such pair, so its N cannot be read, and the read raises."""
+    release = _copy(HYBRID, tmp_path)
+    _flag_d(release)
+    copy = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]["by_variant"]
+    analyses = np.asarray(copy["analysis_index"][:])
+    analyses[0] = 1
+    copy["analysis_index"][...] = analyses
+    offsets = np.asarray(copy["offsets"][:])
+    variant = int(np.searchsorted(offsets, 0, side="right") - 1)
+    with open_query(release) as q:
+        with pytest.raises(ValueError, match="does not hold"):
+            q.phewas(_ids(q, [variant])[0])
 
 
 # ── resolved rows ─────────────────────────────────────────────────────────

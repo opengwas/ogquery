@@ -1,15 +1,10 @@
-"""The stored per-variant N of a Dense or Hybrid release's cells (opengwasdb ADR 0117, ADR 0006).
+"""A Dense component's per-variant N grid, read (opengwasdb ADR 0117, ADR 0006).
 
-Two readers, one per place a 0.4.0 release keeps a flagged Analysis's N, each answering the
-same question -- the stored N of elementwise (variant, Analysis) cells, NaN where none is
-stored -- for the cells of `variant_level` Analyses only:
-
-- `DenseNGrid`, a Dense component's `n` grid (`encoding.n_grid`): one column per flagged
-  Analysis, so a read touches only those columns, never a whole row;
-- `OverflowN`, a Hybrid's Ragged Overflow `n` plane (the root's `encoding.n`), gathered at
-  the cells' flat positions.
-
-Neither decides what a row's `n` is: `Associations.with_n` does, once per answer.
+`DenseNGrid` answers the stored N of elementwise (variant, Analysis) cells of
+`variant_level` Analyses, NaN where none is stored, reading only those Analyses' columns of
+the `n` grid (`encoding.n_grid`), never a whole row. A Hybrid's Overflow rows are read from
+its sequence's `n` plane by the sequence's own reader (`RaggedCSRReader.pair_positions`,
+`n_at`). Neither decides what a row's `n` is: `Associations.with_n` does, once per answer.
 """
 
 from __future__ import annotations
@@ -18,23 +13,12 @@ from typing import Any
 
 import numpy as np
 
-from ogquery.encoding.plan import N_GRID_ARRAY, N_MISSING, NGridEncoding
-from ogquery.guard import CellSpaces
+from ogquery.encoding.codec import decode_sample_sizes
+from ogquery.encoding.plan import N_GRID_ARRAY, NGridEncoding
 
 #: A cross of the cells' distinct rows and columns is read whole (`oindex`) when it holds no
 #: more than this many times the cells; a scatter wider than that is read point by point.
 _CROSS_FACTOR = 4
-
-
-def decode_n_codes(codes: np.ndarray, *, source: str) -> np.ndarray:
-    """N codes as `float64` counts, NaN for `N_MISSING` (spec §6a); a code array that is not
-    `uint32` is a damaged release, refused."""
-    codes = np.asarray(codes)
-    if codes.dtype != np.uint32:
-        raise ValueError(f"{source}: n codes are {codes.dtype}, not the declared uint32")
-    out = codes.astype(np.float64)
-    out[codes == N_MISSING] = np.nan
-    return out
 
 
 class DenseNGrid:
@@ -90,41 +74,4 @@ class DenseNGrid:
                 codes = np.asarray(self._array.oindex[urows, ucols])[at_row, at_col]
         else:
             codes = np.asarray(self._array.vindex[rows, cols])
-        return decode_n_codes(codes, source=self._source)
-
-
-class OverflowN:
-    """A Hybrid's Ragged Overflow `n` plane, read at the cells' flat positions: their
-    Analyses' segments are binary-searched (`RaggedCSRReader.pair_positions`) and the plane
-    is gathered there. A cell the Overflow does not hold has no stored N (NaN)."""
-
-    def __init__(self, structure: Any, group: Any, *, source: str):
-        self._source = source
-        self._structure = structure
-        if "n" not in group:
-            raise ValueError(
-                f"{source}: the manifest declares an n plane but the Overflow carries no n "
-                "array (ADR 0067)"
-            )
-        self._array = group["n"]
-        length = int(structure.sequence_length)
-        if tuple(self._array.shape) != (length,):
-            raise ValueError(
-                f"{source}: the n plane has shape {tuple(self._array.shape)}, not ({length},) "
-                "(one code per row of the sequence)"
-            )
-
-    def read(self, rows: np.ndarray, analyses: np.ndarray, *, spaces: CellSpaces) -> np.ndarray:
-        """The stored N of the cells `(rows[i], analyses[i])`, rows in the Overflow's
-        (the Hybrid's shared) numbering."""
-        out = np.full(len(rows), np.nan, dtype=np.float64)
-        if len(rows) == 0:
-            return out
-        slots, positions = self._structure.pair_positions(
-            np.asarray(rows), np.asarray(analyses), expect_spaces=spaces
-        )
-        if len(slots):
-            unique, at = np.unique(positions, return_inverse=True)
-            codes = np.asarray(self._array.oindex[unique])[at]
-            out[slots] = decode_n_codes(codes, source=self._source)
-        return out
+        return decode_sample_sizes(codes, "uint32", source=self._source)

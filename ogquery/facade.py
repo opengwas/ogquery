@@ -95,7 +95,6 @@ from typing import Any, Literal, NoReturn, Self, cast, overload
 
 import numpy as np
 
-from ogquery import arrays as store_arrays
 from ogquery import stats as reader_stats
 from ogquery.analyses import AnalysesIndex
 from ogquery.associations import (
@@ -105,7 +104,7 @@ from ogquery.associations import (
     DenseGridReader,
     SubsetReader,
 )
-from ogquery.associations.dense_n import DenseNGrid, OverflowN
+from ogquery.associations.dense_n import DenseNGrid
 from ogquery.clumped_top_hits import (
     ClumpedTopHits,
     TopHitClumper,
@@ -113,10 +112,10 @@ from ogquery.clumped_top_hits import (
     concatenate,
 )
 from ogquery.cpra_query import RsidAliasWarning, VariantMissWarning
-from ogquery.csr import RAGGED_ZARR_PATH, RaggedCSRReader
+from ogquery.csr import RaggedCSRReader
 from ogquery.encoding.plan import NGridEncoding
 from ogquery.enums import CompletionState, PrimaryStorageLayout
-from ogquery.format import carries_variant_aliases
+from ogquery.format import carries_cpra, carries_variant_aliases
 from ogquery.guard import CellSpaces, IndexSpace, require_space
 from ogquery.hybrid import dense_to_shared_path, panel_rows
 from ogquery.indexed import (
@@ -801,6 +800,22 @@ def _variant_level(analyses: AnalysesIndex, n_grid: NGridEncoding, source: str) 
     return flagged
 
 
+def _refuse_flagged_without_n(analyses: AnalysesIndex, store: StoreRelease, source: str) -> None:
+    """A 0.4.0 Dense or Hybrid release that declares no per-variant N holds no
+    `variant_level` Analysis (spec §8): one that does has lost its N, and answering with its
+    `sample_size` would read as N it never had (ADR 0006 §6). A 0.3-series release writes
+    its scopes as its manifest gave them, with no N to keep, so it is not asked."""
+    if not carries_cpra(store.manifest.format_version):
+        return
+    for index, row in sorted(analyses.items()):
+        if row.get("sample_size_scope", "").strip() == "variant_level":
+            raise ValueError(
+                f"{source}: Analysis {index} ({row['analysis_id']}) is "
+                "sample_size_scope=variant_level, but the release declares no per-variant N "
+                "(encoding.n_grid, or a Hybrid's encoding.n): its N is missing (spec §8)"
+            )
+
+
 class StoreQuery(_StoreQueryBase):
     """Public query object that hides the physical store layout — Dense stores."""
 
@@ -853,11 +868,13 @@ class StoreQuery(_StoreQueryBase):
         self._top_hits = store.top_hit_tiers(self._root)
         n_grid = store.manifest.encoding.n_grid
         self._n_grid: DenseNGrid | None = None
-        if n_grid is not None and not _component:
-            self._n_grid = self.n_grid()
-            self._variant_level = _variant_level(
-                self._analyses, n_grid, f"Dense Store Release {store.path}"
-            )
+        if not _component:
+            source = f"Dense Store Release {store.path}"
+            if n_grid is None:
+                _refuse_flagged_without_n(self._analyses, store, source)
+            else:
+                self._n_grid = self.n_grid()
+                self._variant_level = _variant_level(self._analyses, n_grid, source)
 
     @property
     def _scored(self) -> bool:
@@ -1332,8 +1349,18 @@ class HybridStoreQuery(_StoreQueryBase):
         # The Dense Component's Rho Matrix, as its query opened it: read once (#496).
         self._rho_reader = self._dense.rho_reader()
         # Per-variant N, one half per component (spec §6a): the Dense Component's grid and
-        # the root's Overflow plane, both declared or neither.
+        # the root's Overflow plane, both declared or neither, and each only where it lives.
         n_grid, n_plane = self._dense_store.manifest.encoding.n_grid, store.manifest.encoding.n
+        if store.manifest.encoding.n_grid is not None:
+            raise ValueError(
+                f"Hybrid Store Release {store.path}: its root declares an n grid "
+                "(encoding.n_grid), which only its Dense Component declares (spec §6a)"
+            )
+        if self._dense_store.manifest.encoding.n is not None:
+            raise ValueError(
+                f"Hybrid Store Release {store.path}: its Dense Component declares an n plane "
+                "(encoding.n), which only its root's Overflow declares (spec §6a)"
+            )
         if (n_grid is None) != (n_plane is None):
             raise ValueError(
                 f"Hybrid Store Release {store.path} declares "
@@ -1342,14 +1369,11 @@ class HybridStoreQuery(_StoreQueryBase):
                 "neither (spec §6a, hybrid.plan)"
             )
         self._n_grid: DenseNGrid | None = None
-        self._overflow_n: OverflowN | None = None
-        if n_grid is not None:
+        if n_grid is None:
+            _refuse_flagged_without_n(self._analyses, store, f"Hybrid Store Release {store.path}")
+        else:
+            # The Overflow's plane was checked when its sequence opened (`RaggedCSRReader`).
             self._n_grid = self._dense.n_grid()
-            self._overflow_n = OverflowN(
-                self._csr,
-                store_arrays.open_group(store.path / RAGGED_ZARR_PATH),
-                source=f"Ragged Overflow of {store.path}",
-            )
             self._variant_level = _variant_level(
                 self._analyses, n_grid, f"Hybrid Store Release {store.path}"
             )
@@ -1420,13 +1444,36 @@ class HybridStoreQuery(_StoreQueryBase):
     def _stored_n(self, variant_index: np.ndarray, analysis_index: np.ndarray) -> np.ndarray:
         """A panel row's from the Dense Component's grid, an Overflow row's from its plane:
         a Dense row and an Overflow row answer by the one rule (`_with_n`)."""
-        assert self._n_grid is not None and self._overflow_n is not None
+        assert self._n_grid is not None
         on_panel, rows = self._panel_split(variant_index)
         out = np.empty(len(variant_index), dtype=np.float64)
         out[on_panel] = self._n_grid.read(rows[on_panel], analysis_index[on_panel])
-        out[~on_panel] = self._overflow_n.read(
-            variant_index[~on_panel], analysis_index[~on_panel], spaces=self._overflow.spaces
+        off = np.flatnonzero(~on_panel)
+        if len(off):
+            out[off] = self._overflow_n(variant_index[off], analysis_index[off])
+        return out
+
+    def _overflow_n(self, variant_index: np.ndarray, analysis_index: np.ndarray) -> np.ndarray:
+        """The stored N of Overflow rows, read from the sequence's `n` plane at the rows' flat
+        positions, through the sequence's own reader. Every row an answer holds is a pair the
+        sequence holds (a missing one too), so a pair it does not hold -- a by-variant entry
+        the sequence lacks -- is a damaged release, refused rather than given no N."""
+        slots, positions = self._csr.pair_positions(
+            variant_index, analysis_index, expect_spaces=self._overflow.spaces
         )
+        if len(slots) != len(variant_index):
+            lost = np.setdiff1d(np.arange(len(variant_index)), slots)[:5]
+            pairs = ", ".join(
+                f"(variant {int(variant_index[i])}, Analysis {int(analysis_index[i])})"
+                for i in lost
+            )
+            raise ValueError(
+                f"Ragged Overflow of {self.store.path}: its sequence does not hold {pairs}, "
+                "which its by-variant index names, so their N cannot be read (spec §11)"
+            )
+        out = np.empty(len(variant_index), dtype=np.float64)
+        unique, at = np.unique(positions, return_inverse=True)
+        out[slots] = self._csr.n_at(unique)[at]
         return out
 
     def _clump_tiers(self) -> tuple[TopHitTiers, ...]:

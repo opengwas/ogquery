@@ -53,8 +53,17 @@ per-variant N in place, and the repair's own verification has to be able to read
    - a grid column for an Analysis that is not `variant_level`;
    - a `variant_level` Analysis with no column;
    - a `sample_size_scope` that is neither `variant_level` nor `analysis_level`;
-   - a declared grid or plane that is absent, or the wrong shape or dtype;
-   - a Hybrid that declares N in one component only.
+   - a declared grid, plane or by-variant `n` copy that is absent, or has the wrong shape or
+     dtype;
+   - a Hybrid that declares N in one component only, or declares `n_grid` at its root, or
+     `n` in its Dense Component;
+   - in a 0.4.0 release that declares no N, a `variant_level` Analysis.
+
+   Two faults are refused on the read that meets them:
+   - a code of 0, which is no sample size (spec §6a), in the grid or the plane. One decoder,
+     `encoding.codec.decode_sample_sizes`, decodes both;
+   - an Overflow row whose pair the sequence does not hold, which is a by-variant entry the
+     sequence lacks.
 7. **`effective_n`** (spec §12.2) is untouched, and is never returned as `n`.
 
 ## Consequences
