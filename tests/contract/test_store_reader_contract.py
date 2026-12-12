@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -99,9 +100,44 @@ def test_the_0_4_0_bundle_holds_every_layout_and_names_its_format():
         ), name
 
 
+#: The 0.4.0 releases that keep per-variant N, whose committed answers opengwasdb wrote with
+#: a reader that returned no `n` from a Dense or Hybrid release. From ogquery#66 (ADR 0006)
+#: every answer of theirs carries `n` and `n_basis`, so until opengwasdb regenerates the
+#: bundle with this reader they are held to the answers less those two keys, and to carrying
+#: them. A regenerated bundle's answers hold the keys, and the test then says to empty this.
+AWAITING_N = frozenset({"dense_observed", "hybrid_observed"})
+
+
+def _without_n(node: Any) -> Any:
+    """`node` with every `n` and `n_basis` key set aside, at any depth."""
+    if isinstance(node, dict):
+        return {k: _without_n(v) for k, v in node.items() if k not in ("n", "n_basis")}
+    if isinstance(node, list):
+        return [_without_n(v) for v in node]
+    return node
+
+
+def _keys_at_any_depth(node: Any) -> set[str]:
+    if isinstance(node, dict):
+        return set(node).union(*(_keys_at_any_depth(v) for v in node.values()))
+    if isinstance(node, list):
+        return set().union(*(_keys_at_any_depth(v) for v in node))
+    return set()
+
+
 @pytest.mark.parametrize("name", CPRA_NAMES)
 def test_every_0_4_0_release_answers_as_expected(name: str):
-    assert mismatches(CPRA / "releases" / name, expected(name, CPRA)) == []
+    want = expected(name, CPRA)
+    if name not in AWAITING_N:
+        assert mismatches(CPRA / "releases" / name, want) == []
+        return
+    assert not {"n", "n_basis"} & _keys_at_any_depth(want), (
+        f"{name}'s committed answers now carry n: the bundle was regenerated with ogquery#66, "
+        "so take it out of AWAITING_N"
+    )
+    found = answers(CPRA / "releases" / name)
+    assert {"n", "n_basis"} <= _keys_at_any_depth(found), "a release keeping N answers n"
+    assert disagreements(_without_n(found), _without_n(want)) == []
 
 
 #: The values the libm derives (`ogquery.digests.VALUES`), compared to a few ulps across machines.

@@ -119,6 +119,8 @@ def _rows(
         }
         if "n" in result:
             row["n"] = _n_or_missing(result["n"], i)
+        if "n_basis" in result:  # a Dense or Hybrid release's: where `n` came from (ADR 0006)
+            row["n_basis"] = str(result["n_basis"][i])
         for name in ("r2_pred", "effective_n"):
             if name in result:  # a 0.4.0 completed release's score and effective sample size
                 value = float(result[name][i])
@@ -154,9 +156,13 @@ def _variant_identity(
 
 
 def _n_or_missing(n: np.ndarray, i: int) -> object:
-    """This association's stored sample size as an `int`, or "." where it has none."""
+    """This association's sample size, or "." where it has none: an `int` where it is a
+    whole count, as a stored N always is, and otherwise the `float` it is (an Analysis's
+    `sample_size` may be an effective N such as 63549.7), never truncated."""
     value = float(n[i])
-    return "." if not np.isfinite(value) else int(value)
+    if not np.isfinite(value):
+        return "."
+    return int(value) if value.is_integer() else value
 
 
 def _eaf_or_missing(result: Mapping[str, np.ndarray], i: int) -> object:

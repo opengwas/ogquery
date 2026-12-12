@@ -6,7 +6,8 @@ opengwasdb builds the Store Reader contract bundle (its `tests/store_reader_cont
 `tests/contract/SOURCE` names the opengwasdb commit the committed copy came from. The
 bundle's data -- `releases/`, `expected/`, `VERSION`, `.gitattributes` and the 0.4.0
 bundle in `0.4.0/` -- is that commit's, byte for byte. The rest of `tests/contract/` is
-ogquery's: `contract_reader.py` and the test import `ogquery`, and the README says where the bundle comes from.
+ogquery's: `contract_reader.py` and the test import `ogquery`, and the README says where
+the bundle comes from.
 
     python scripts/contract_bundle.py check
     python scripts/contract_bundle.py refresh --commit <opengwasdb sha>

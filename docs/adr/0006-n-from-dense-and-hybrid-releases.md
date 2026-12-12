@@ -1,0 +1,65 @@
+# `n` and `n_basis` from a Dense or Hybrid Store Release
+
+## Status
+
+Accepted on 12 Dec 2026, for [opengwas/ogquery#66](https://github.com/opengwas/ogquery/issues/66),
+under epic [opengwas/opengwasdb#579](https://github.com/opengwas/opengwasdb/issues/579). The owner
+ruled on the decisions below while the epic was split into tickets. The result contract grows
+by one key, `n_basis`, so it is recorded here.
+
+## Context
+
+opengwasdb ADR 0117 (#585, #586) lets a 0.4.0 Dense component keep the per-variant N of each
+Analysis whose source N varies (`sample_size_scope=variant_level`). The N sits in an `n` grid
+(`encoding.n_grid`) with one column per such Analysis. A Hybrid keeps its N in both
+components: its Dense Component's grid holds the panel rows, and its root's Ragged Overflow
+`n` plane (`encoding.n`) holds the off-panel rows (spec §6a). Every other Analysis stores no
+N, and its `sample_size` (spec §8) is all there is to say.
+
+A Ragged release has returned `n` since ADR 0067: its plane decoded, NaN where the build was
+given no N. ogquery returned nothing for a Dense or Hybrid release. OGS-00011's repair keeps
+per-variant N in place, and the repair's own verification has to be able to read it back.
+
+## Decision
+
+1. **When `n` appears.** A Dense release that declares an `n` grid, or a Hybrid whose Dense
+   Component declares one and whose root declares an `n` plane, returns `n` and `n_basis`
+   on every result, empty ones included. A release that declares neither answers exactly as
+   before, with no `n` key. A Ragged release is unchanged: it returns `n` from its plane, and
+   no `n_basis`.
+2. **Values, one rule per row.**
+   - A row of a `variant_level` Analysis returns its stored N, with basis `stored`.
+   - Where that row's stored N is missing, it returns the Analysis's `sample_size`, with basis
+     `fallback`.
+   - A row of any other Analysis returns its `sample_size`, with basis `analysis_level`.
+   - A `sample_size` that is missing, or not a positive finite number, is NaN. No value is
+     invented.
+3. **`n_basis`** is a new result key: an object array of the labels `stored`,
+   `analysis_level` and `fallback` (`ogquery.associations.record.NBasis`). A resolved row
+   carries it as a column, beside `n`.
+4. **Applied once.** The rule runs once per answer, after its rows are chosen
+   (`_StoreQueryBase._with_n`, beside `_with_scores`). A Hybrid applies it to the merged
+   answer, so a Dense row and an Overflow row follow the same rule. Its Dense Component's own
+   query never applies it.
+5. **What is read.** A row of an Analysis that is not `variant_level` reads no N array. A
+   `variant_level` row reads only the grid columns of `variant_level` Analyses
+   (`DenseNGrid`), as a compact cross by `oindex` or as points by `vindex`, never whole rows.
+   An Overflow row's N is gathered at its flat position in the plane (`OverflowN`).
+6. **A damaged release is refused, never defaulted.** These are refused when the facade
+   opens:
+   - a grid column for an Analysis that is not `variant_level`;
+   - a `variant_level` Analysis with no column;
+   - a `sample_size_scope` that is neither `variant_level` nor `analysis_level`;
+   - a declared grid or plane that is absent, or the wrong shape or dtype;
+   - a Hybrid that declares N in one component only.
+7. **`effective_n`** (spec §12.2) is untouched, and is never returned as `n`.
+
+## Consequences
+
+- Every Dense or Hybrid answer of a release with N carries two more keys, so their digests
+  change. opengwasdb's contract bundle has to be regenerated with this reader before ogquery's
+  copy of `dense_observed` and `hybrid_observed` agrees with it again.
+- A Hybrid's Overflow still reads its `n` plane, and its by-variant copy, on every Overflow
+  read, as a Ragged release does. The Hybrid drops that read's `n` and gathers N only for
+  `variant_level` rows. The Overflow reader (`CsrReader`, `ByVariantReader`) cannot yet be
+  told not to read the plane.

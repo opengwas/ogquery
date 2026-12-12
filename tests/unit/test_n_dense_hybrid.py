@@ -1,0 +1,420 @@
+"""`n` from a Dense or a Hybrid Store Release (opengwas/ogquery#66, ADR 0006).
+
+The fixtures are opengwasdb's 0.4.0 contract bundle (`tests/contract/0.4.0`, version 5),
+read only. Its `dense_observed` keeps Analysis `b`'s per-variant N in the `n` grid
+(`b` is `sample_size_scope=variant_level`, `a` and `c` are not); its `hybrid_observed`
+keeps `b`'s N in its Dense Component's grid beside an all-missing Overflow plane, and `d`
+lives in the Overflow alone. Every Analysis records `sample_size` 10,000. The literals are
+opengwasdb's `tests/cpra_contract_world.py` `n_of`: 9,000 to 9,800 by 100, missing at every
+thirteenth site.
+
+The oracle is the stored grid or plane read straight from Zarr, never through the reader.
+A copy (`_copy`) is edited only where a test needs a state the bundle does not hold.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import zarr
+from contract_reader import BUNDLES, open_query
+
+from ogquery.encoding.plan import N_MISSING
+from ogquery.hybrid import dense_to_shared_path
+
+RELEASES = BUNDLES["0.4.0"] / "releases"
+DENSE = RELEASES / "dense_observed"
+HYBRID = RELEASES / "hybrid_observed"
+SAMPLE_SIZE = 10_000.0
+#: `n_of`'s values: what a stored cell of `b` may hold.
+LITERALS = {float(9_000 + 100 * k) for k in range(9)}
+
+
+# ── oracles ───────────────────────────────────────────────────────────────
+
+
+def _grid(data: Path) -> np.ndarray:
+    """The `n` grid's one column (Analysis `b`), decoded: NaN where the code is missing."""
+    codes = np.asarray(zarr.open_group(str(data), mode="r")["n"][:, 0])
+    out = codes.astype(np.float64)
+    out[codes == N_MISSING] = np.nan
+    return out
+
+
+def _expect(answer: Any, stored_of: Callable[[int, int], float]) -> None:
+    """Every row of `answer` follows the rule: `b`'s row its stored N (basis `stored`), or
+    `sample_size` where none is stored (`fallback`); any other Analysis's `sample_size`
+    (`analysis_level`)."""
+    assert "n" in answer and "n_basis" in answer
+    flagged = {1}
+    for i, (v, a) in enumerate(zip(answer["variant_index"], answer["analysis_index"], strict=True)):
+        n, basis = float(answer["n"][i]), str(answer["n_basis"][i])
+        if int(a) in flagged:
+            stored = stored_of(int(v), int(a))
+            if np.isnan(stored):
+                assert (n, basis) == (SAMPLE_SIZE, "fallback"), (v, a)
+            else:
+                assert stored in LITERALS, stored
+                assert (n, basis) == (stored, "stored"), (v, a)
+        else:
+            assert (n, basis) == (SAMPLE_SIZE, "analysis_level"), (v, a)
+
+
+def _dense_stored(release: Path = DENSE) -> Callable[[int, int], float]:
+    grid = _grid(release / "data.zarr")
+    return lambda v, a: float(grid[v])
+
+
+def _hybrid_stored(release: Path = HYBRID) -> Callable[[int, int], float]:
+    """Stored N by shared variant: the Dense grid at its panel row, NaN in the Overflow
+    (whose plane holds only missing codes for `b`, which has no Overflow row)."""
+    grid = _grid(release / "dense" / "data.zarr")
+    panel = {int(s): p for p, s in enumerate(np.load(dense_to_shared_path(release)))}
+    return lambda v, a: float(grid[panel[v]]) if v in panel else np.nan
+
+
+def _ids(query: Any, rows: Any) -> list[str]:
+    table = query.variants_table()
+    key = "cpra" if "cpra" in next(iter(table.values())) else "alid"
+    return [table[int(v)][key] for v in rows]
+
+
+def _both_kinds(release: Path, data: Path, panel: np.ndarray | None = None) -> list[int]:
+    """Two variants of `b`'s, as the facade numbers them: one with a stored N, one without."""
+    grid = _grid(data)
+    z = np.asarray(zarr.open_group(str(data), mode="r")["z"][:, 1])
+    present = z != np.iinfo(np.int16).min
+    stored = int(np.flatnonzero(present & ~np.isnan(grid))[0])
+    missing = int(np.flatnonzero(present & np.isnan(grid))[0])
+    rows = [stored, missing]
+    return rows if panel is None else [int(panel[r]) for r in rows]
+
+
+# ── Dense ─────────────────────────────────────────────────────────────────
+
+
+def test_a_flagged_analysis_returns_its_stored_n_and_falls_back_where_none_is_stored() -> None:
+    with open_query(DENSE) as q:
+        found = q.analysis("b")
+        _expect(found, _dense_stored())
+        bases = set(found["n_basis"].tolist())
+        assert bases == {"stored", "fallback"}, bases
+
+
+def test_an_unflagged_analysis_returns_its_sample_size() -> None:
+    with open_query(DENSE) as q:
+        for analysis in ("a", "c"):
+            found = q.analysis(analysis)
+            assert found.count
+            _expect(found, _dense_stored())
+
+
+def test_phewas_lookup_range_and_top_hits_carry_n_on_every_row() -> None:
+    with open_query(DENSE) as q:
+        rows = _both_kinds(DENSE, DENSE / "data.zarr")
+        ids = _ids(q, rows)
+        for identifier in ids:
+            _expect(q.phewas(identifier), _dense_stored())
+        found = q.lookup(ids, ["a", "b", "c"])
+        assert set(found["n_basis"].tolist()) == {"stored", "fallback", "analysis_level"}
+        _expect(found, _dense_stored())
+        _expect(q.range_phewas("1", 1, 300_000_000), _dense_stored())
+        _expect(q.top_hits(threshold=5e-4), _dense_stored())
+        _expect(q.top_hits(threshold=5e-4, rank="strength", limit=3), _dense_stored())
+
+
+def test_an_empty_answer_carries_n_and_its_basis() -> None:
+    with open_query(DENSE) as q:
+        for found in (q.lookup([], ["b"]), q.phewas("rs999999999"), q.lookup(["1:1:A:C"], ["b"])):
+            assert found.count == 0
+            assert found["n"].dtype == np.float64 and len(found["n"]) == 0
+            assert len(found["n_basis"]) == 0
+
+
+def test_a_flagged_analysis_with_no_sample_size_falls_back_to_nan(tmp_path: Path) -> None:
+    release = _copy(DENSE, tmp_path)
+    _set_analysis(release, "b", sample_size="")
+    with open_query(release) as q:
+        found = q.analysis("b")
+    grid = _grid(release / "data.zarr")
+    gap = np.isnan(grid[found["variant_index"]])
+    assert gap.any() and (~gap).any()
+    assert np.isnan(found["n"][gap]).all()
+    assert set(found["n_basis"][gap].tolist()) == {"fallback"}
+    assert np.array_equal(found["n"][~gap], grid[found["variant_index"][~gap]])
+
+
+# ── how much it reads ─────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def n_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, Any]]]:
+    """Every selection read from an array named `n` (the Dense grid, the Overflow plane and
+    its by-variant copy), as (its store path, selection): a spy on the three ways zarr reads."""
+    reads: list[tuple[str, Any]] = []
+    for method in ("get_basic_selection", "get_orthogonal_selection", "get_coordinate_selection"):
+        original = getattr(zarr.Array, method)
+
+        def spy(self: Any, selection: Any, *args: Any, _o: Any = original, **kw: Any) -> Any:
+            if self.path.rsplit("/", 1)[-1] == "n":
+                reads.append((str(self.store_path), selection))
+            return _o(self, selection, *args, **kw)
+
+        monkeypatch.setattr(zarr.Array, method, spy)
+    yield reads
+
+
+def test_an_unflagged_analysis_reads_no_n_array(n_reads: list[tuple[str, Any]]) -> None:
+    with open_query(DENSE) as q:
+        ids = _ids(q, _both_kinds(DENSE, DENSE / "data.zarr"))
+        n_reads.clear()  # the oracle's own read
+        q.analysis("a")
+        q.lookup(ids, ["a", "c"])
+        q.top_hits(analysis_id="c", threshold=5e-4)
+        assert n_reads == []
+        q.analysis("b")
+        assert n_reads, "the spy sees a flagged Analysis's read"
+
+
+def test_a_hybrid_s_unflagged_analyses_read_no_n_grid(n_reads: list[tuple[str, Any]]) -> None:
+    """No unflagged Analysis reads the Dense Component's grid, and `b` reads only it. The
+    Overflow's plane is read by its sequence reader as a Ragged release's is, on every
+    Overflow read, as before #66: narrowing that read is not this reader's (the report)."""
+
+    def grid(reads: list[tuple[str, Any]]) -> list[tuple[str, Any]]:
+        return [r for r in reads if "/dense/data.zarr/n" in r[0].replace("\\", "/")]
+
+    with open_query(HYBRID) as q:
+        q.analysis("a")
+        q.analysis("d")
+        q.lookup(_ids(q, range(q.variant_count())), ["a", "d"])
+        assert grid(n_reads) == []
+        n_reads.clear()
+        q.analysis("b")
+        assert grid(n_reads) and len(grid(n_reads)) == len(n_reads), n_reads
+
+
+def test_a_flagged_cell_reads_only_flagged_columns(
+    tmp_path: Path, n_reads: list[tuple[str, Any]]
+) -> None:
+    """With two columns in the grid, a PheWAS of one variant reads `b`'s column alone."""
+    release = _copy(DENSE, tmp_path)
+    _flag_with_column(release, "c", release / "data.zarr", fill=lambda rows: rows + 20_000)
+    with open_query(release) as q:
+        identifier = _ids(q, [_both_kinds(release, release / "data.zarr")[0]])[0]
+        n_reads.clear()
+        found = q.lookup([identifier], ["b"])
+    assert found.count == 1
+    for _, selection in n_reads:
+        assert np.array_equal(np.atleast_1d(selection[1]), [0]), selection
+
+
+# ── Hybrid ────────────────────────────────────────────────────────────────
+
+
+def test_a_hybrid_merges_dense_and_overflow_rows_under_one_rule() -> None:
+    panel = np.load(dense_to_shared_path(HYBRID))
+    with open_query(HYBRID) as q:
+        found = q.analysis("b")
+        _expect(found, _hybrid_stored())
+        assert set(found["n_basis"].tolist()) == {"stored", "fallback"}
+        overflow = q.analysis("d")
+        assert overflow.count and not np.isin(overflow["variant_index"], panel).any()
+        _expect(overflow, _hybrid_stored())
+        dense_ids = _ids(q, _both_kinds(HYBRID, HYBRID / "dense" / "data.zarr", panel))
+        off = [int(v) for v in overflow["variant_index"][:2]]
+        found = q.lookup([*dense_ids, *_ids(q, off)], ["b", "d", "a"])
+        assert {"stored", "fallback", "analysis_level"} <= set(found["n_basis"].tolist())
+        _expect(found, _hybrid_stored())
+        for identifier in [*dense_ids, *_ids(q, off)]:
+            _expect(q.phewas(identifier), _hybrid_stored())
+        _expect(q.range_phewas("1", 1, 300_000_000), _hybrid_stored())
+        _expect(q.top_hits(threshold=5e-4), _hybrid_stored())
+        empty = q.lookup([], ["b"])
+        assert len(empty["n"]) == 0 and len(empty["n_basis"]) == 0
+
+
+def test_a_hybrid_s_overflow_row_of_a_flagged_analysis_returns_its_plane_s_n(
+    tmp_path: Path,
+) -> None:
+    """`d` flagged, with its Overflow N in the plane and an all-missing grid column: the
+    Overflow rows follow the rule the Dense rows do (the plane's N, else `sample_size`)."""
+    release = _copy(HYBRID, tmp_path)
+    _flag_with_column(release, "d", release / "dense" / "data.zarr", fill=None)
+    ragged = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]
+    offsets = np.asarray(ragged["offsets"][:])
+    variants = np.asarray(ragged["variant_index"][:])
+    d = 3
+    codes = np.asarray(ragged["n"][:])
+    start, stop = int(offsets[d]), int(offsets[d + 1])
+    want = {}
+    for p in range(start, stop):
+        v = int(variants[p])
+        codes[p] = N_MISSING if p == start else 70_000 + v
+        want[v] = np.nan if p == start else float(70_000 + v)
+    ragged["n"][...] = codes
+    with open_query(release) as q:
+        found = q.analysis("d")
+        assert found.count == stop - start
+        for v, n, basis in zip(found["variant_index"], found["n"], found["n_basis"], strict=True):
+            stored = want[int(v)]
+            assert (float(n), str(basis)) == (
+                (SAMPLE_SIZE, "fallback") if np.isnan(stored) else (stored, "stored")
+            )
+        b = q.analysis("b")
+        _expect(b, _hybrid_stored(release))
+
+
+# ── no N declared ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "release",
+    [
+        RELEASES / "dense_completed",
+        RELEASES / "hybrid_completed",
+        BUNDLES["0.3.0"] / "releases" / "dense_observed",
+        BUNDLES["0.3.0"] / "releases" / "hybrid_observed",
+    ],
+    ids=lambda p: f"{p.parents[1].name}/{p.name}",
+)
+def test_a_release_declaring_no_n_answers_without_the_keys(release: Path) -> None:
+    with open_query(release) as q:
+        ids = list(q.analyses_table())
+        first = q.analyses_table()[ids[0]]["analysis_id"]
+        for found in (q.analysis(first), q.lookup([], [first])):
+            assert "n" not in found and "n_basis" not in found
+            assert found.n is None and found.n_basis is None
+
+
+def test_a_ragged_release_s_n_is_unchanged(built_0_4: Callable[[str], Path]) -> None:
+    with open_query(built_0_4("ragged_completed")) as q:
+        found = q.analysis(q.analyses_table()[0]["analysis_id"])
+        assert "n" in found and "n_basis" not in found
+
+
+# ── a damaged release ─────────────────────────────────────────────────────
+
+
+def _damaged_scope_unflagged(release: Path) -> None:
+    _set_analysis(release, "b", sample_size_scope="analysis_level")
+
+
+def _damaged_scope_no_column(release: Path) -> None:
+    _set_analysis(release, "a", sample_size_scope="variant_level")
+
+
+def _damaged_scope_unknown(release: Path) -> None:
+    _set_analysis(release, "c", sample_size_scope="per_row")
+
+
+def _damaged_absent(release: Path) -> None:
+    shutil.rmtree(release / "data.zarr" / "n")
+
+
+def _damaged_shape(release: Path) -> None:
+    group = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    rows = group["n"].shape[0]
+    del group["n"]
+    group.create_array("n", shape=(rows - 1, 1), dtype="uint32", fill_value=N_MISSING)
+
+
+@pytest.mark.parametrize(
+    ("damage", "fault"),
+    [
+        (_damaged_scope_unflagged, r"column.*b.*not .*variant_level"),
+        (_damaged_scope_no_column, r"\ba\b.*variant_level.*no column"),
+        (_damaged_scope_unknown, r"sample_size_scope 'per_row'"),
+        (_damaged_absent, r"no n array"),
+        (_damaged_shape, r"shape"),
+    ],
+    ids=["column-for-unflagged", "flagged-without-column", "unknown-scope", "absent", "shape"],
+)
+def test_a_damaged_dense_release_is_refused_naming_the_fault(
+    tmp_path: Path, damage: Callable[[Path], None], fault: str
+) -> None:
+    release = _copy(DENSE, tmp_path)
+    damage(release)
+    with pytest.raises(ValueError, match=fault):
+        with open_query(release) as q:
+            q.analysis("b")
+
+
+def test_a_hybrid_declaring_n_in_one_component_only_is_refused(tmp_path: Path) -> None:
+    release = _copy(HYBRID, tmp_path)
+    manifest = release / "manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    del data["encoding"]["n"]
+    manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    shutil.rmtree(release / "data.zarr" / "ragged" / "n")
+    shutil.rmtree(release / "data.zarr" / "ragged" / "by_variant" / "n")
+    with pytest.raises(ValueError, match="both components or neither"):
+        with open_query(release) as q:
+            q.analysis("b")
+
+
+# ── resolved rows ─────────────────────────────────────────────────────────
+
+
+def test_a_resolved_row_carries_n_and_its_basis() -> None:
+    with open_query(DENSE) as q:
+        ids = _ids(q, _both_kinds(DENSE, DENSE / "data.zarr"))
+        rows = list(q.resolve(q.lookup(ids, ["a", "b"])))
+    assert {row["n_basis"] for row in rows} == {"stored", "fallback", "analysis_level"}
+    for row in rows:
+        assert row["n"] == (10_000 if row["n_basis"] != "stored" else row["n"])
+        assert isinstance(row["n"], int)
+
+
+# ── helpers ───────────────────────────────────────────────────────────────
+
+
+def _copy(release: Path, tmp_path: Path) -> Path:
+    return Path(shutil.copytree(release, tmp_path / release.name))
+
+
+def _set_analysis(release: Path, analysis_id: str, **values: str) -> None:
+    path = release / "analyses.tsv"
+    lines = path.read_text(encoding="utf-8").split("\n")
+    columns = lines[0].lstrip("#").split("\t")
+    for i, line in enumerate(lines[1:], start=1):
+        cells = line.split("\t")
+        if line and not line.startswith("#") and cells[columns.index("analysis_id")] == analysis_id:
+            for column, value in values.items():
+                cells[columns.index(column)] = value
+            lines[i] = "\t".join(cells)
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _flag_with_column(
+    release: Path,
+    analysis_id: str,
+    data: Path,
+    *,
+    fill: Callable[[np.ndarray], np.ndarray] | None,
+) -> None:
+    """Flag `analysis_id` and give it a second column of the grid in `data` (all missing
+    without `fill`), declared in that component's manifest."""
+    _set_analysis(release, analysis_id, sample_size_scope="variant_level")
+    index = {"a": 0, "b": 1, "c": 2, "d": 3}[analysis_id]
+    group = zarr.open_group(str(data), mode="r+")
+    old = np.asarray(group["n"][:])
+    rows = old.shape[0]
+    column = (
+        np.full(rows, N_MISSING, dtype=np.uint32)
+        if fill is None
+        else fill(np.arange(rows)).astype(np.uint32)
+    )
+    del group["n"]
+    made = group.create_array("n", shape=(rows, 2), dtype="uint32", fill_value=N_MISSING)
+    made[...] = np.column_stack([old[:, 0], column])
+    manifest = data.parent / "manifest.json"
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["encoding"]["n_grid"]["analysis_index"] = sorted([1, index])
+    manifest.write_text(json.dumps(payload, indent=2), encoding="utf-8")

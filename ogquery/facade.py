@@ -14,7 +14,12 @@ derives from its own ``z`` and ``se`` by `stats.association_statistics` and
 nothing else derives again (ADR 0104). A Ragged release carrying per-association sample sizes adds
 ``"n"`` (float64, NaN where the build was given no N for the pair) to every
 result, empty ones included, and a release without the plane never has the key
-(ADR 0067).
+(ADR 0067). A Dense or Hybrid release that declares per-variant N (a Dense
+``encoding.n_grid``; a Hybrid's Dense Component ``n_grid`` and root ``n``) adds ``"n"``
+and ``"n_basis"`` to every result, empty ones included: a ``variant_level`` Analysis's
+row has its stored N (``stored``) or, where none is stored, its ``sample_size``
+(``fallback``); any other Analysis's row its ``sample_size`` (``analysis_level``); NaN
+where that is missing too (ADR 0006). One that declares none has neither key.
 
 Ordering -- `analysis()`, `phewas()`, `range_phewas()`, `range_by_analysis()`,
 and `lookup()` make no ordering guarantee beyond grouping (rows for one scan
@@ -90,6 +95,7 @@ from typing import Any, Literal, NoReturn, Self, cast, overload
 
 import numpy as np
 
+from ogquery import arrays as store_arrays
 from ogquery import stats as reader_stats
 from ogquery.analyses import AnalysesIndex
 from ogquery.associations import (
@@ -99,6 +105,7 @@ from ogquery.associations import (
     DenseGridReader,
     SubsetReader,
 )
+from ogquery.associations.dense_n import DenseNGrid, OverflowN
 from ogquery.clumped_top_hits import (
     ClumpedTopHits,
     TopHitClumper,
@@ -106,7 +113,8 @@ from ogquery.clumped_top_hits import (
     concatenate,
 )
 from ogquery.cpra_query import RsidAliasWarning, VariantMissWarning
-from ogquery.csr import RaggedCSRReader
+from ogquery.csr import RAGGED_ZARR_PATH, RaggedCSRReader
+from ogquery.encoding.plan import NGridEncoding
 from ogquery.enums import CompletionState, PrimaryStorageLayout
 from ogquery.format import carries_variant_aliases
 from ogquery.guard import CellSpaces, IndexSpace, require_space
@@ -394,13 +402,14 @@ def _stamped[F: Callable[..., Any]](read: F) -> F:
     never overwrites it: an answer stamped with another space is refused. Only an empty
     answer, which holds no index, may carry none, and is given the facade's.
 
-    The answer also gets its `effective_n` (`_with_scores`), from the rows it returns. A caller
-    that will still select rows from it -- a Hybrid merging its components and applying a limit
-    -- reads `method.unscored` instead and derives once, from the rows it finally returns."""
+    The answer also gets its `effective_n` (`_with_scores`) and, on a release declaring
+    per-variant N, its `n` (`_with_n`), from the rows it returns (`_finished`). A caller that
+    will still select rows from it -- a Hybrid merging its components and applying a limit --
+    reads `method.unscored` instead and derives once, from the rows it finally returns."""
 
     @wraps(read)
     def stamped(self: Any, *args: Any, **kwargs: Any) -> Associations:
-        return cast(Associations, self._with_scores(verified(self, *args, **kwargs)))
+        return cast(Associations, self._finished(verified(self, *args, **kwargs)))
 
     def verified(self: Any, *args: Any, **kwargs: Any) -> Associations:
         found: Associations = read(self, *args, **kwargs)
@@ -439,6 +448,10 @@ class _StoreQueryBase:
     _variant_axis: AnyVariantAxis
     _top_hits: TopHitTiers
     store: StoreRelease
+    #: Whether each Analysis is `variant_level`, by `analysis_index`, on a release that declares
+    #: per-variant N (a Dense or Hybrid one, ADR 0006); None on every other, whose answers
+    #: `_with_n` leaves as they are.
+    _variant_level: np.ndarray | None = None
 
     @property
     def _scored(self) -> bool:
@@ -459,6 +472,33 @@ class _StoreQueryBase:
         return found.with_sample_sizes(
             self._analyses.sample_sizes(), lambda i: dict(self._analyses.items())[i]["analysis_id"]
         )
+
+    def _finished(self, found: Associations) -> Associations:
+        """An answer whose rows are chosen, given what is derived from them: `effective_n`
+        (`_with_scores`) and `n` (`_with_n`)."""
+        return self._with_n(self._with_scores(found))
+
+    def _with_n(self, found: Associations) -> Associations:
+        """An answer with `n` and `n_basis` (`Associations.with_n`), on a release declaring
+        per-variant N, applied once, after the rows are chosen; any other answer as it is.
+        Only a `variant_level` Analysis's rows read a stored N (`_stored_n`)."""
+        level = self._variant_level
+        if level is None:
+            return found
+        analyses = found.analysis_index.astype(np.int64)
+        flagged = level[analyses]
+        stored = np.full(found.count, np.nan, dtype=np.float64)
+        if flagged.any():
+            stored[flagged] = self._stored_n(
+                found.variant_index[flagged].astype(np.int64), analyses[flagged]
+            )
+        return found.with_n(
+            stored, variant_level=level, sample_sizes=self._analyses.sample_sizes()
+        )
+
+    def _stored_n(self, variant_index: np.ndarray, analysis_index: np.ndarray) -> np.ndarray:
+        """The stored N of `variant_level` Analyses' cells, NaN where none is stored."""
+        raise NotImplementedError
 
     @property
     def variant_space(self) -> IndexSpace:
@@ -651,7 +691,7 @@ class _StoreQueryBase:
             found = self._top_hits_associations.unscored(  # type: ignore[attr-defined]
                 self, analysis_id=analysis_id, threshold=threshold, observed_only=observed_only,
             )
-            return self._with_scores(rank_top_hits(found, limit=limit, rank=rank))
+            return self._finished(rank_top_hits(found, limit=limit, rank=rank))
         if rank != "genome":
             raise ValueError(
                 'a clumped answer is in genomic order: rank="strength" needs clump=False'
@@ -659,8 +699,8 @@ class _StoreQueryBase:
         clumped = self._clumped_top_hits(analysis_id, threshold, clump_options)._finish(
             observed_only=observed_only, limit=limit,
         )
-        # `effective_n` from the rows the answer returns, once they are chosen (`_stamped`).
-        return replace(clumped, associations=self._with_scores(clumped.associations))
+        # `effective_n` and `n` from the rows the answer returns, once they are chosen.
+        return replace(clumped, associations=self._finished(clumped.associations))
 
     def _top_hits_associations(
         self,
@@ -734,6 +774,33 @@ class _StoreQueryBase:
         )
 
 
+def _variant_level(analyses: AnalysesIndex, n_grid: NGridEncoding, source: str) -> np.ndarray:
+    """Whether each Analysis is `variant_level` (`AnalysesIndex.variant_level`), refusing a
+    release whose `n` grid and scopes disagree (spec §8, `dense_sample_size.scope`): a
+    column for an Analysis that is not `variant_level`, or one that is with no column. Its
+    answers would otherwise read one Analysis's N as another's, or invent none."""
+    flagged = analyses.variant_level()
+    rows = analyses.all()
+
+    def named(index: int) -> str:
+        row = rows.get(index)
+        return f"{index} ({row['analysis_id']})" if row else f"{index} (no Analysis)"
+
+    columns = set(n_grid.analysis_index)
+    level = set(np.flatnonzero(flagged).tolist())
+    for index in sorted(columns - level):
+        raise ValueError(
+            f"{source}: the n grid has a column for Analysis {named(index)}, which is not "
+            "sample_size_scope=variant_level (spec §8)"
+        )
+    for index in sorted(level - columns):
+        raise ValueError(
+            f"{source}: Analysis {named(index)} is sample_size_scope=variant_level but has "
+            "no column of the n grid (spec §8)"
+        )
+    return flagged
+
+
 class StoreQuery(_StoreQueryBase):
     """Public query object that hides the physical store layout — Dense stores."""
 
@@ -743,10 +810,13 @@ class StoreQuery(_StoreQueryBase):
         *,
         variant_axis: AnyVariantAxis | None = None,
         analyses: AnalysesIndex | None = None,
+        _component: bool = False,
     ):
         """`variant_axis` and `analyses`, when given, are read in place of the release's
         own and are not closed with it: a Hybrid hands its Dense Component its shared
-        Analyses and its shared axis seen in panel rows (#472)."""
+        Analyses and its shared axis seen in panel rows (#472). `_component` says the
+        query is a Hybrid's Dense Component's, whose answers the Hybrid gives `n`, once,
+        merged (`HybridStoreQuery`)."""
         self.store = store
         scope = store._scope
         self._analyses = (
@@ -781,10 +851,31 @@ class StoreQuery(_StoreQueryBase):
             else None
         )
         self._top_hits = store.top_hit_tiers(self._root)
+        n_grid = store.manifest.encoding.n_grid
+        self._n_grid: DenseNGrid | None = None
+        if n_grid is not None and not _component:
+            self._n_grid = self.n_grid()
+            self._variant_level = _variant_level(
+                self._analyses, n_grid, f"Dense Store Release {store.path}"
+            )
 
     @property
     def _scored(self) -> bool:
         return self._grid.scored
+
+    def n_grid(self) -> DenseNGrid | None:
+        """The `n` grid this grid's plan declares (`encoding.n_grid`), opened and checked
+        against the grid, or None for none: a Hybrid reads its Dense Component's."""
+        declared = self.store.manifest.encoding.n_grid
+        if declared is None:
+            return None
+        return DenseNGrid(
+            self._root, declared, self._grid.n_variants, source=f"Dense grid {self.store.path}"
+        )
+
+    def _stored_n(self, variant_index: np.ndarray, analysis_index: np.ndarray) -> np.ndarray:
+        assert self._n_grid is not None
+        return self._n_grid.read(variant_index, analysis_index)
 
     def close(self) -> None:
         if self._owns_axis:
@@ -1230,12 +1321,35 @@ class HybridStoreQuery(_StoreQueryBase):
             self._dense_store,
             variant_axis=PanelVariantAxis(shared, self._dense_to_shared),
             analyses=self._analyses,
+            _component=True,
         )
         self._overflow.open_variant_index(self._variant_axis.n_variants)
         _require_reader_spaces(self, self._overflow.spaces, f"Ragged Overflow of {store.path}")
         self._top_hits = store.top_hit_tiers()  # overflow's own tiers
         # The Dense Component's Rho Matrix, as its query opened it: read once (#496).
         self._rho_reader = self._dense.rho_reader()
+        # Per-variant N, one half per component (spec §6a): the Dense Component's grid and
+        # the root's Overflow plane, both declared or neither.
+        n_grid, n_plane = self._dense_store.manifest.encoding.n_grid, store.manifest.encoding.n
+        if (n_grid is None) != (n_plane is None):
+            raise ValueError(
+                f"Hybrid Store Release {store.path} declares "
+                f"{'an n grid in its Dense Component' if n_grid else 'an n plane at its root'} "
+                "and not the other half: a Hybrid keeps its N in both components or "
+                "neither (spec §6a, hybrid.plan)"
+            )
+        self._n_grid: DenseNGrid | None = None
+        self._overflow_n: OverflowN | None = None
+        if n_grid is not None:
+            self._n_grid = self._dense.n_grid()
+            self._overflow_n = OverflowN(
+                self._csr,
+                store_arrays.open_group(store.path / RAGGED_ZARR_PATH),
+                source=f"Ragged Overflow of {store.path}",
+            )
+            self._variant_level = _variant_level(
+                self._analyses, n_grid, f"Hybrid Store Release {store.path}"
+            )
 
     @property
     def _scored(self) -> bool:
@@ -1293,11 +1407,27 @@ class HybridStoreQuery(_StoreQueryBase):
         return panel_rows(self._dense_to_shared, shared_indices)
 
     def _overflow_read(self, cells: Cells, *, observed_only: bool) -> Associations:
-        """The Overflow's rows for a region, without the `n` a Hybrid never reports."""
-        found = self._overflow.read(
-            cells, observed_only=observed_only, expect_spaces=self._overflow.spaces
+        """The Overflow's rows for a region. Its plane's `n`, read as a Ragged release reads
+        it, is not joined: a Hybrid's `n` is `_with_n`'s, for the merged rows."""
+        found = replace(
+            self._overflow.read(
+                cells, observed_only=observed_only, expect_spaces=self._overflow.spaces
+            ),
+            n=None,
         )
         return found.unscored_as_observed() if self._scored else found
+
+    def _stored_n(self, variant_index: np.ndarray, analysis_index: np.ndarray) -> np.ndarray:
+        """A panel row's from the Dense Component's grid, an Overflow row's from its plane:
+        a Dense row and an Overflow row answer by the one rule (`_with_n`)."""
+        assert self._n_grid is not None and self._overflow_n is not None
+        on_panel, rows = self._panel_split(variant_index)
+        out = np.empty(len(variant_index), dtype=np.float64)
+        out[on_panel] = self._n_grid.read(rows[on_panel], analysis_index[on_panel])
+        out[~on_panel] = self._overflow_n.read(
+            variant_index[~on_panel], analysis_index[~on_panel], spaces=self._overflow.spaces
+        )
+        return out
 
     def _clump_tiers(self) -> tuple[TopHitTiers, ...]:
         return (self._dense._top_hits, self._top_hits)
