@@ -34,8 +34,12 @@ cell rather than paying for a lookup. The
 analysis side comes from `analyses.all()`, already fully loaded at
 store-open (ADR 0030, no extra I/O). Rows are yielded lazily, so the CLI's
 CSV writer streams rather than materialising the whole resolved table. `n`
-rides the row the same way, but only from a result that carries it -- a Ragged
-release with a per-association sample-size plane (ADR 0067).
+rides the row the same way, but only from a result that carries it: a Ragged
+release with a per-association sample-size plane (ADR 0067), or a Dense or Hybrid
+release that keeps per-variant N, whose rows add `n_basis` -- `stored`,
+`analysis_level` or `fallback` -- beside it (ADR 0006). `n` is an `int` where it is a
+whole count and the `float` it is otherwise (a non-whole `sample_size`), `.` where
+there is none.
 """
 
 from __future__ import annotations

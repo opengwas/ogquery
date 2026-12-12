@@ -579,6 +579,41 @@ def test_a_resolved_row_carries_n_and_its_basis(tmp_path: Path) -> None:
     assert seen == {"stored", "fallback", "analysis_level"}
 
 
+def _top_hits_tsv(
+    capsys: pytest.CaptureFixture[str], *argv: str
+) -> tuple[list[str], list[dict[str, str]]]:
+    from ogquery.cli import main
+
+    assert main(["top-hits", *argv]) == 0
+    out = capsys.readouterr().out.splitlines()
+    header = out[0].split("\t")
+    return header, [dict(zip(header, line.split("\t"), strict=True)) for line in out[1:]]
+
+
+def test_the_top_hits_tsv_carries_n_and_its_basis(capsys: pytest.CaptureFixture[str]) -> None:
+    """`ogquery top-hits` writes `n` and `n_basis` before `association_status`, as resolved."""
+    stored = _dense_stored()
+    for analysis in ("a", "b"):
+        header, rows = _top_hits_tsv(
+            capsys, str(DENSE), "--analysis", analysis, "--threshold", "5e-4"
+        )
+        assert header[-3:] == ["n", "n_basis", "association_status"], header
+        assert rows
+        with open_query(DENSE) as q:
+            hits = q.top_hits(analysis_id=analysis, threshold=5e-4)
+        _expect(hits, stored)
+        for row, n, basis in zip(rows, hits["n"], hits["n_basis"], strict=True):
+            assert (float(row["n"]), row["n_basis"]) == (float(n), str(basis))
+
+
+def test_the_top_hits_tsv_of_a_release_without_n_is_unchanged(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    release = RELEASES / "dense_completed"
+    header, _ = _top_hits_tsv(capsys, str(release), "--analysis", "a", "--threshold", "5e-4")
+    assert "n" not in header and "n_basis" not in header
+
+
 # ── helpers ───────────────────────────────────────────────────────────────
 
 

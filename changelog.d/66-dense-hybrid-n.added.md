@@ -6,7 +6,7 @@
   included: its reader now reads the plane only for flagged Analyses' rows, and a Ragged
   release reads its plane as before. A missing `sample_size` is NaN. A
   Hybrid's Dense rows (its Dense Component's `n` grid) and Overflow rows (its `n` plane)
-  follow the one rule. Resolved rows carry an `n_basis` column, and an `n` that is not a
+  follow the one rule. Resolved rows, and `ogquery top-hits`' TSV, carry an `n_basis` column, and an `n` that is not a
   whole count is no longer truncated. A damaged release is refused, naming the fault, when it is opened:
   an `n` grid and scopes that disagree; a grid, plane or by-variant `n` copy that is absent
   or of the wrong shape or dtype; a Hybrid declaring N in one component only, or in the

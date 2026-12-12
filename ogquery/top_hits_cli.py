@@ -3,7 +3,9 @@
 
 Each row is a Top Hit in genomic order: its key, named as the release spells it (`alid` at
 0.3.0, `cpra` at 0.4.0: `resolve`'s own), `z`, `se`, `p` and `association_status`. Those are the
-names `ogquery ld clump` reads, so the output can be piped into it unchanged.
+names `ogquery ld clump` reads, so the output can be piped into it unchanged. A release that
+keeps sample sizes adds `n` before `association_status`, and a Dense or Hybrid one `n_basis`
+beside it (ADR 0006), as `resolve` gives them: `.` where a row has no `n`.
 
 With `--clump` each row adds `lead_<key>` (its lead's key, empty outside any clump), the signed
 `r` (empty likewise), `clump_status` (`lead`, `member`, `absent`, `ambiguous` or `imputed`, as the
@@ -57,6 +59,10 @@ REQUEST_REFUSALS = (
     CpraNormalFormMismatch,
 )
 _PLAIN = ("z", "se", "p", "association_status")
+#: The columns only some releases' answers carry, written before `association_status` when the
+#: answer carries them: `n` (a Ragged plane's, or a Dense or Hybrid release's, ADR 0006) and
+#: `n_basis` (a Dense or Hybrid release's).
+_OPTIONAL = ("n", "n_basis")
 
 
 def add_parser(
@@ -93,12 +99,18 @@ def _blank_if_nan(value: float) -> object:
     return "" if math.isnan(value) else value
 
 
-def _row(resolved: dict[str, object], key: str) -> dict[str, object]:
+def _plain(optional: list[str]) -> list[str]:
+    """`_PLAIN` with the answer's `optional` columns before `association_status`."""
+    return [*_PLAIN[:-1], *optional, _PLAIN[-1]]
+
+
+def _row(resolved: dict[str, object], key: str, optional: list[str]) -> dict[str, object]:
     return {
         key: resolved[key],
         "z": resolved["z"],
         "se": resolved["se"],
         "p": resolved["pval"],
+        **{name: resolved[name] for name in optional},
         "association_status": resolved["association_status"],
     }
 
@@ -112,7 +124,8 @@ def top_hit_rows(
     threshold = {} if arguments.threshold is None else {"threshold": arguments.threshold}
     if not arguments.clump:
         hits = q.top_hits(analysis_id=arguments.analysis, **threshold)
-        return [key, *_PLAIN], [_row(r, key) for r in q.resolve(hits)]
+        optional = [name for name in _OPTIONAL if name in hits]
+        return [key, *_plain(optional)], [_row(r, key, optional) for r in q.resolve(hits)]
     clumped: ClumpedTopHits = q.top_hits(
         analysis_id=arguments.analysis, clump=True, **threshold,
         clump_options=TopHitClumpOptions(ld_store=ld_store, r2=arguments.r2, kb=arguments.kb),
@@ -122,10 +135,11 @@ def top_hit_rows(
         clumped.associations.take(led), variant_index=clumped.lead_variant_index[led]
     )
     lead_keys = {int(i): str(r[key]) for i, r in zip(led, q.resolve(leads), strict=True)}
-    columns = [key, *_PLAIN, f"lead_{key}", "r", "clump_status", "source", "ld_store"]
+    optional = [name for name in _OPTIONAL if name in clumped.associations]
+    columns = [key, *_plain(optional), f"lead_{key}", "r", "clump_status", "source", "ld_store"]
     rows = []
     for i, resolved_row in enumerate(q.resolve(clumped.associations)):
-        row = _row(resolved_row, key)
+        row = _row(resolved_row, key, optional)
         row[f"lead_{key}"] = lead_keys.get(i, "")
         row["r"] = _blank_if_nan(float(clumped.r[i]))
         row["clump_status"] = str(clumped.clump_status[i])
