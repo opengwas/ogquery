@@ -539,6 +539,9 @@ class TopHitTiers:
         self.identity = group_identity(root, explicit=identity, _scope=_scope)
         self._root = root
         self._tiers: dict[str, TopHitTier | None] = {}
+        # Each stored tier's key by its threshold, read once: choosing a tier reads every
+        # tier's attributes, and a query must not do that again (#244).
+        self._thresholds: dict[float, str] | None = None
         # The release's manifest's `clumps` entry (spec §2), None where it has none: which
         # tier's Clumps a reader may read (`TopHitTier.clumps`).
         self._clumps = clumps
@@ -586,11 +589,14 @@ class TopHitTiers:
 
     def _keys_by_threshold(self) -> dict[float, str]:
         """Each stored tier's key, by the threshold it was written for; none without an index."""
-        try:
-            group = self._root[TOP_HIT_GROUP]
-        except KeyError:
-            return {}
-        return {tier_threshold(key, group[key]): key for key in group}
+        if self._thresholds is None:
+            try:
+                group = self._root[TOP_HIT_GROUP]
+            except KeyError:
+                self._thresholds = {}  # no index: kept too, so no query probes for it again
+            else:
+                self._thresholds = {tier_threshold(key, group[key]): key for key in group}
+        return self._thresholds
 
     def stored_thresholds(self) -> list[float]:
         """The thresholds this store has a tier for, tightest first."""
