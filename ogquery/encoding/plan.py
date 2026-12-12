@@ -338,6 +338,60 @@ class NEncoding:
         )
 
 
+#: The Dense per-variant N grid's array, beside `z` in a Dense component's group
+#: (opengwasdb ADR 0117): `[n_variants x k]`, one column per Analysis its plan names.
+N_GRID_ARRAY = "n"
+
+
+@dataclass(frozen=True)
+class NGridEncoding:
+    """A Dense component's per-variant N grid (opengwasdb#585, ADR 0117).
+
+    The grid holds a column only for each Analysis whose row N varies, the
+    `sample_size_scope=variant_level` ones; ``analysis_index`` maps each column to its
+    Analysis, strictly ascending. Its codes are the Ragged `n` plane's: `uint32`, the
+    count itself, `N_MISSING` where the row has none. It is not that plane, and declares
+    nothing about `se`: a Dense `se` keeps its measured plan beside it.
+    """
+
+    analysis_index: tuple[int, ...]
+    kind: str = "uint32"
+
+    @property
+    def dtype(self) -> str:
+        return "uint32"
+
+    def to_manifest(self) -> dict[str, Any]:
+        return {"kind": self.kind, "analysis_index": list(self.analysis_index)}
+
+    @classmethod
+    def from_manifest(cls, data: dict[str, Any]) -> NGridEncoding:
+        kind = str(data.get("kind"))
+        if kind != "uint32":
+            raise UnsupportedEncoding(
+                f"n_grid encoding kind {kind!r} is not implemented by this build; "
+                "this release cannot be read (spec §21)"
+            )
+        if "analysis_index" not in data:
+            raise UnsupportedEncoding("n_grid declares no analysis_index column map")
+        columns = data["analysis_index"]
+        if not isinstance(columns, list) or not columns:
+            raise UnsupportedEncoding(
+                "n_grid names no Analysis: a grid is declared only to hold one"
+            )
+        for column in columns:
+            if isinstance(column, bool) or not isinstance(column, int) or column < 0:
+                raise UnsupportedEncoding(
+                    f"n_grid's column map holds {column!r}, which is not an analysis_index"
+                )
+        if any(b <= a for a, b in zip(columns, columns[1:], strict=False)):
+            raise UnsupportedEncoding(
+                f"n_grid's column map {columns!r} is not strictly ascending, so a column's "
+                "Analysis cannot be told"
+            )
+        return cls(analysis_index=tuple(columns), kind=kind)
+
+
 class EafBaselineError(Exception):
     """A baseline array is missing, or does not describe the cells given."""
 
@@ -507,6 +561,9 @@ class StoreEncoding:
     #: The optional per-association sample-size plane; `None` when the release
     #: has none, and then omitted from the manifest entirely (ADR 0067).
     n: NEncoding | None = None
+    #: The optional Dense per-variant N grid (opengwasdb ADR 0117); `None` when the
+    #: component has none, and then omitted from the manifest entirely.
+    n_grid: NGridEncoding | None = None
 
     @classmethod
     def decide(cls, measurements: EncodingMeasurements) -> StoreEncoding:
@@ -563,6 +620,7 @@ class StoreEncoding:
             ),
             version=self.version,
             n=self.n,
+            n_grid=self.n_grid,
         )
 
     def to_manifest(self) -> dict[str, Any]:
@@ -574,6 +632,8 @@ class StoreEncoding:
         }
         if self.n is not None:
             payload["n"] = self.n.to_manifest()
+        if self.n_grid is not None:
+            payload["n_grid"] = self.n_grid.to_manifest()
         return payload
 
     @classmethod
@@ -615,6 +675,9 @@ class StoreEncoding:
             # written before the plane existed, and every release since that
             # was given no sample-size input (ADR 0067).
             n=NEncoding.from_manifest(data["n"]) if "n" in data else None,
+            # Optional too: a block without `n_grid` is every component without the
+            # Dense grid (opengwasdb ADR 0117).
+            n_grid=NGridEncoding.from_manifest(data["n_grid"]) if "n_grid" in data else None,
         )
         if plan.n is not None and plan.se.is_residual:
             # `decide` never writes this pairing; a block that declares it was

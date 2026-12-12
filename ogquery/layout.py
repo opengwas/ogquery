@@ -86,6 +86,10 @@ class ArrayRole(StrEnum):
     DENSE_STATISTIC_PLANE = "dense_statistic_plane"
     #: The 2-D `uint8` imputed mask that accompanies a completed Dense grid.
     DENSE_IMPUTED_MASK = "dense_imputed_mask"
+    #: The 2-D `uint32` per-variant N grid of a Dense component, `[n_variants x k]` over
+    #: its `variant_level` Analyses only (opengwasdb ADR 0117). Its own role, though laid
+    #: out as a statistic plane, because its columns are not the grid's Analyses.
+    DENSE_SAMPLE_SIZE_GRID = "dense_sample_size_grid"
     #: The 1-D per-variant `uint8` `on_panel` mask of a completed Dense grid.
     DENSE_ON_PANEL = "dense_on_panel"
     #: A 1-D Ragged CSR association sequence: `z`, `se`, `eaf`, `variant_index`,
@@ -247,6 +251,7 @@ _LAYOUTS: Mapping[ArrayRole, Callable[[_LayoutContext], tuple[int, ...]]] = Mapp
     {
         ArrayRole.DENSE_STATISTIC_PLANE: _dense_grid,
         ArrayRole.DENSE_IMPUTED_MASK: _dense_grid,
+        ArrayRole.DENSE_SAMPLE_SIZE_GRID: _dense_grid,
         ArrayRole.DENSE_ON_PANEL: _dense_on_panel,
         ArrayRole.ASSOCIATION_SEQUENCE: _association_sequence,
         ArrayRole.ASSOCIATION_OFFSETS: _association_offsets,
@@ -533,6 +538,7 @@ _SHARD_LAYOUTS: Mapping[ArrayRole, Callable[[_ShardContext], tuple[int, ...]]] =
         {
             ArrayRole.DENSE_STATISTIC_PLANE: _shard_dense_grid,
             ArrayRole.DENSE_IMPUTED_MASK: _shard_dense_grid,
+            ArrayRole.DENSE_SAMPLE_SIZE_GRID: _shard_dense_grid,
             ArrayRole.DENSE_ON_PANEL: _shard_element_cap,
             ArrayRole.ASSOCIATION_SEQUENCE: _shard_ragged_sequence,
             ArrayRole.ASSOCIATION_OFFSETS: _shard_whole_array,
