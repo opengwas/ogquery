@@ -3,5 +3,5 @@
 # `python scripts/contract_bundle.py check` (pixi: contract-check), and CI, hold it.
 # Refresh with `python scripts/contract_bundle.py refresh --commit <sha>` (README.md).
 repository https://github.com/opengwas/opengwasdb.git
-commit af62d1728064431a14eafaaa7026876b5e46cd67
+commit 57879d2d52a9eabb73bffd3218e000ea6862f7b6
 path tests/store_reader_contract

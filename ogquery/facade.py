@@ -1417,7 +1417,7 @@ class HybridStoreQuery(_StoreQueryBase):
         threshold: float = 5e-8,
         observed_only: bool = False,
     ) -> Associations:
-        """Genomic-order top hits of both components, from a stored tier only.
+        """Genomic-order top hits of both components, from their stored tiers.
 
         The Dense Component answers from its tightest tier at or above `threshold`, cut at
         it, and cannot scan, so a threshold looser than every tier raises

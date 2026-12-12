@@ -48,8 +48,8 @@ class UnstoredThresholdError(ValueError):
         # it changes only with opengwasdb's bundle.
         super().__init__(
             f"threshold {threshold:g} is not a stored top-hit tier of this release "
-            f"(stored: {named}); a Dense or Hybrid release answers top_hits at a "
-            "stored tier only"
+            f"(stored: {named}); a Dense or Hybrid release answers top_hits at any "
+            "threshold at or below its loosest stored tier"
         )
 
     @property
