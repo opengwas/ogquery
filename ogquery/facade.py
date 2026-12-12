@@ -801,19 +801,21 @@ def _variant_level(analyses: AnalysesIndex, n_grid: NGridEncoding, source: str) 
 
 
 def _refuse_flagged_without_n(analyses: AnalysesIndex, store: StoreRelease, source: str) -> None:
-    """A 0.4.0 Dense or Hybrid release that declares no per-variant N holds no
-    `variant_level` Analysis (spec §8): one that does has lost its N, and answering with its
-    `sample_size` would read as N it never had (ADR 0006 §6). A 0.3-series release writes
-    its scopes as its manifest gave them, with no N to keep, so it is not asked."""
+    """A 0.4.0 Dense or Hybrid release that declares no per-variant N states every
+    Analysis's scope all the same, read by the one parser (`AnalysesIndex.variant_level`,
+    which refuses one that is neither), and holds no `variant_level` Analysis (spec §8): one
+    that does has lost its N, and answering with its `sample_size` would read as N it never
+    had (ADR 0006 §6). A 0.3-series release writes its scopes as its manifest gave them,
+    with no N to keep, so it is not asked."""
     if not carries_cpra(store.manifest.format_version):
         return
-    for index, row in sorted(analyses.items()):
-        if row.get("sample_size_scope", "").strip() == "variant_level":
-            raise ValueError(
-                f"{source}: Analysis {index} ({row['analysis_id']}) is "
-                "sample_size_scope=variant_level, but the release declares no per-variant N "
-                "(encoding.n_grid, or a Hybrid's encoding.n): its N is missing (spec §8)"
-            )
+    rows = analyses.all()
+    for index in np.flatnonzero(analyses.variant_level()).tolist():
+        raise ValueError(
+            f"{source}: Analysis {index} ({rows[index]['analysis_id']}) is "
+            "sample_size_scope=variant_level, but the release declares no per-variant N "
+            "(encoding.n_grid, or a Hybrid's encoding.n): its N is missing (spec §8)"
+        )
 
 
 class StoreQuery(_StoreQueryBase):
@@ -870,6 +872,11 @@ class StoreQuery(_StoreQueryBase):
         self._n_grid: DenseNGrid | None = None
         if not _component:
             source = f"Dense Store Release {store.path}"
+            if store.manifest.encoding.n is not None:
+                raise ValueError(
+                    f"{source}: it declares an n plane (encoding.n), which only a Ragged "
+                    "component keeps; a Dense release keeps its N in encoding.n_grid (spec §6a)"
+                )
             if n_grid is None:
                 _refuse_flagged_without_n(self._analyses, store, source)
             else:

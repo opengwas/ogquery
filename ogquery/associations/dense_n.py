@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 
 from ogquery.encoding.codec import decode_sample_sizes
-from ogquery.encoding.plan import N_GRID_ARRAY, NGridEncoding
+from ogquery.encoding.plan import N_GRID_ARRAY, N_MISSING, NGridEncoding
 
 #: A cross of the cells' distinct rows and columns is read whole (`oindex`) when it holds no
 #: more than this many times the cells; a scatter wider than that is read point by point.
@@ -43,6 +43,13 @@ class DenseNGrid:
             )
         if self._array.dtype != np.uint32:
             raise ValueError(f"{source}: the n grid is {self._array.dtype}, not uint32")
+        # An unwritten chunk reads as the fill value: any other than N_MISSING would hand a
+        # cell the builder never wrote a count it never had (spec §6a).
+        if int(self._array.fill_value) != N_MISSING:
+            raise ValueError(
+                f"{source}: the n grid has fill_value {self._array.fill_value}, not N_MISSING "
+                f"({N_MISSING}), so an unwritten cell would read as a count (spec §6a)"
+            )
         self._columns = np.asarray(n_grid.analysis_index, dtype=np.int64)
 
     @property

@@ -185,9 +185,10 @@ class AnalysesIndex:
         """Whether each Analysis is `sample_size_scope=variant_level`, indexed by
         `analysis_index` (bool; False where no Analysis has the index).
 
-        Asked only of a release that declares per-variant N (ADR 0006), whose builder
-        states every Analysis's scope: a scope that is neither `variant_level` nor
-        `analysis_level`, blank included, is refused by name rather than read as either.
+        Asked of a 0.4.0 Dense or Hybrid release, and of any release that declares
+        per-variant N (ADR 0006), whose builder states every Analysis's scope: a scope that
+        is neither `variant_level` nor `analysis_level`, blank included, is refused by name
+        rather than read as either. The one parser of the scope.
         """
         top = max(self._by_index, default=-1)
         flagged = np.zeros(top + 1, dtype=bool)
@@ -196,8 +197,8 @@ class AnalysesIndex:
             if scope not in SAMPLE_SIZE_SCOPES:
                 raise ValueError(
                     f"Analysis {index} ({row['analysis_id']}) declares sample_size_scope "
-                    f"{scope!r}, which is neither of {sorted(SAMPLE_SIZE_SCOPES)}: a release "
-                    "keeping per-variant N states every Analysis's scope (spec §8)"
+                    f"{scope!r}, which is neither of {sorted(SAMPLE_SIZE_SCOPES)}: a 0.4.0 Dense "
+                    "or Hybrid release states every Analysis's scope (spec §8)"
                 )
             flagged[index] = scope == "variant_level"
         return flagged

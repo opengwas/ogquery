@@ -52,12 +52,18 @@ per-variant N in place, and the repair's own verification has to be able to read
    opens:
    - a grid column for an Analysis that is not `variant_level`;
    - a `variant_level` Analysis with no column;
-   - a `sample_size_scope` that is neither `variant_level` nor `analysis_level`;
+   - in any 0.4.0 Dense or Hybrid release, N declared or not, a `sample_size_scope` that is
+     neither `variant_level` nor `analysis_level`, blank included. One parser,
+     `AnalysesIndex.variant_level`, reads the scope for every check;
    - a declared grid, plane or by-variant `n` copy that is absent, or has the wrong shape or
-     dtype;
-   - a Hybrid that declares N in one component only, or declares `n_grid` at its root, or
-     `n` in its Dense Component;
+     dtype; and a grid whose `fill_value` is not `N_MISSING`, which would read an unwritten
+     cell as a count;
+   - a Dense release, or a Hybrid's Dense Component, that declares a Ragged-style
+     `encoding.n`;
+   - a Hybrid that declares N in one component only, or declares `n_grid` at its root;
    - in a 0.4.0 release that declares no N, a `variant_level` Analysis.
+
+   A release that declares no N and states valid scopes answers exactly as before.
 
    Two faults are refused on the read that meets them:
    - a code of 0, which is no sample size (spec §6a), in the grid or the plane. One decoder,

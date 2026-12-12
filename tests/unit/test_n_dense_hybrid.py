@@ -361,6 +361,20 @@ def _damaged_shape(release: Path) -> None:
     group.create_array("n", shape=(rows - 1, 1), dtype="uint32", fill_value=N_MISSING)
 
 
+def _damaged_fill(release: Path) -> None:
+    group = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    _replace_array(group, "n", np.asarray(group["n"][:]), fill_value=0)
+
+
+def _damaged_dtype(release: Path) -> None:
+    group = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    _replace_array(group, "n", np.asarray(group["n"][:]).astype(np.uint64))
+
+
+def _damaged_declares_plane(release: Path) -> None:
+    _manifest_encoding(release / "manifest.json", lambda e: e.update(n={"kind": "uint32"}))
+
+
 @pytest.mark.parametrize(
     ("damage", "fault"),
     [
@@ -369,8 +383,12 @@ def _damaged_shape(release: Path) -> None:
         (_damaged_scope_unknown, r"sample_size_scope 'per_row'"),
         (_damaged_absent, r"no n array"),
         (_damaged_shape, r"shape"),
+        (_damaged_fill, r"fill_value 0"),
+        (_damaged_dtype, r"n grid is uint64"),
+        (_damaged_declares_plane, r"Dense Store Release .*declares an n plane"),
     ],
-    ids=["column-for-unflagged", "flagged-without-column", "unknown-scope", "absent", "shape"],
+    ids=["column-for-unflagged", "flagged-without-column", "unknown-scope", "absent", "shape",
+         "fill", "dtype", "declares-plane"],
 )
 def test_a_damaged_dense_release_is_refused_naming_the_fault(
     tmp_path: Path, damage: Callable[[Path], None], fault: str
@@ -414,9 +432,9 @@ def _flag_d(release: Path) -> dict[int, float]:
     return want
 
 
-def _replace_array(group: Any, name: str, values: np.ndarray) -> None:
+def _replace_array(group: Any, name: str, values: np.ndarray, **options: Any) -> None:
     del group[name]
-    made = group.create_array(name, shape=values.shape, dtype=values.dtype)
+    made = group.create_array(name, shape=values.shape, dtype=values.dtype, **options)
     made[...] = values
 
 
@@ -444,6 +462,14 @@ def _hybrid_copy_short(release: Path) -> None:
 def _hybrid_copy_int64(release: Path) -> None:
     copy = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]["by_variant"]
     _replace_array(copy, "n", np.asarray(copy["n"][:]).astype(np.int64))
+
+
+def _hybrid_plane_absent(release: Path) -> None:
+    shutil.rmtree(release / "data.zarr" / "ragged" / "n")
+
+
+def _hybrid_copy_absent(release: Path) -> None:
+    shutil.rmtree(release / "data.zarr" / "ragged" / "by_variant" / "n")
 
 
 def _hybrid_root_declares_grid(release: Path) -> None:
@@ -477,9 +503,11 @@ def _hybrid_declares_no_n(release: Path) -> None:
         (_hybrid_root_declares_grid, r"root .*n_grid"),
         (_hybrid_dense_declares_plane, r"Dense Component .*declares an n plane"),
         (_hybrid_declares_no_n, r"\bb\b.*variant_level.*declares no per-variant N"),
+        (_hybrid_plane_absent, r"declares an n plane but .* no n array"),
+        (_hybrid_copy_absent, r"by_variant/n is present on one side only"),
     ],
     ids=["plane-dtype", "plane-shape", "copy-shape", "copy-dtype", "root-grid", "dense-plane",
-         "flagged-without-n"],
+         "flagged-without-n", "plane-absent", "copy-absent"],
 )
 def test_a_damaged_hybrid_is_refused_on_opening(
     tmp_path: Path, damage: Callable[[Path], None], fault: str
@@ -497,6 +525,19 @@ def test_a_dense_release_with_a_flagged_analysis_and_no_n_is_refused_on_opening(
     _manifest_encoding(release / "manifest.json", lambda e: e.pop("n_grid"))
     shutil.rmtree(release / "data.zarr" / "n")
     with pytest.raises(ValueError, match=r"\bb\b.*variant_level.*declares no per-variant N"):
+        open_query(release).close()
+
+
+@pytest.mark.parametrize("name", ["dense_completed", "hybrid_completed"])
+@pytest.mark.parametrize("scope", ["per_row", ""])
+def test_a_0_4_0_release_without_n_refuses_a_scope_it_cannot_read(
+    tmp_path: Path, name: str, scope: str
+) -> None:
+    """A 0.4.0 Dense or Hybrid release states every Analysis's scope whether or not it keeps
+    N (spec §8); one that is neither scope, blank included, is refused by the one parser."""
+    release = _copy(RELEASES / name, tmp_path)
+    _set_analysis(release, "a", sample_size_scope=scope)
+    with pytest.raises(ValueError, match=rf"\ba\b.*sample_size_scope {scope!r}"):
         open_query(release).close()
 
 
