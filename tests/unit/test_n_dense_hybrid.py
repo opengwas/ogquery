@@ -544,14 +544,39 @@ def test_a_by_variant_row_of_a_flagged_pair_the_sequence_lacks_is_refused(
 # ── resolved rows ─────────────────────────────────────────────────────────
 
 
-def test_a_resolved_row_carries_n_and_its_basis() -> None:
-    with open_query(DENSE) as q:
-        ids = _ids(q, _both_kinds(DENSE, DENSE / "data.zarr"))
-        rows = list(q.resolve(q.lookup(ids, ["a", "b"])))
-    assert {row["n_basis"] for row in rows} == {"stored", "fallback", "analysis_level"}
-    for row in rows:
-        assert row["n"] == (10_000 if row["n_basis"] != "stored" else row["n"])
-        assert isinstance(row["n"], int)
+def test_a_resolved_row_carries_n_and_its_basis(tmp_path: Path) -> None:
+    """The expected N come from this test's own literals, written into a copy's grid: `b`'s
+    cell at variant v holds `70_000 + v`, or none where v is a multiple of 3, and `b`'s
+    `sample_size` is the non-whole 12345.5, which a fallback row carries as it is."""
+    release = _copy(DENSE, tmp_path)
+    group = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    rows = np.arange(group["n"].shape[0])
+    codes = np.where(rows % 3 == 0, N_MISSING, 70_000 + rows).astype(np.uint32)
+    group["n"][...] = codes[:, None]
+    _set_analysis(release, "b", sample_size="12345.5")
+    with open_query(release) as q:
+        present = np.flatnonzero(
+            np.asarray(zarr.open_group(str(release / "data.zarr"), mode="r")["z"][:, 1])
+            != np.iinfo(np.int16).min
+        )
+        wanted = [int(v) for v in present[:12]]
+        assert {v % 3 == 0 for v in wanted} == {True, False}
+        found = q.lookup(_ids(q, wanted), ["a", "b"])
+        rows_out = list(q.resolve(found))
+    assert len(rows_out) == found.count
+    seen = set()
+    for row, v, a in zip(rows_out, found["variant_index"], found["analysis_index"], strict=True):
+        v, a = int(v), int(a)
+        if a == 0:
+            want: tuple[object, str] = (10_000, "analysis_level")
+        elif v % 3 == 0:
+            want = (12345.5, "fallback")
+        else:
+            want = (70_000 + v, "stored")
+        assert (row["n"], row["n_basis"]) == want, (v, a, row)
+        assert type(row["n"]) is type(want[0])
+        seen.add(want[1])
+    assert seen == {"stored", "fallback", "analysis_level"}
 
 
 # ── helpers ───────────────────────────────────────────────────────────────

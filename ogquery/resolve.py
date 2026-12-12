@@ -98,6 +98,8 @@ def _rows(
     variant_index = result["variant_index"]
     derived = statistics_of(result)
 
+    # Read once per answer: a record builds its label columns afresh on each access.
+    n_basis = result["n_basis"] if "n_basis" in result else None
     identity = variant_axis.identity_by_indices(variant_index, expect_space=space)
     info = (
         _variant_info(variant_axis, variant_index, space) if include_variant_info else {}
@@ -119,8 +121,8 @@ def _rows(
         }
         if "n" in result:
             row["n"] = _n_or_missing(result["n"], i)
-        if "n_basis" in result:  # a Dense or Hybrid release's: where `n` came from (ADR 0006)
-            row["n_basis"] = str(result["n_basis"][i])
+        if n_basis is not None:  # a Dense or Hybrid release's: where `n` came from (ADR 0006)
+            row["n_basis"] = str(n_basis[i])
         for name in ("r2_pred", "effective_n"):
             if name in result:  # a 0.4.0 completed release's score and effective sample size
                 value = float(result[name][i])
