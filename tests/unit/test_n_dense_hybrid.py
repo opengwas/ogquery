@@ -564,6 +564,19 @@ def test_an_overflow_code_of_zero_is_refused_never_stored(tmp_path: Path) -> Non
             q.analysis("d")
 
 
+def test_the_sequence_reader_s_strict_gather_refuses_a_pair_it_does_not_hold() -> None:
+    """`RaggedCSRReader.n_pairs(strict=True)`, the one gather a Hybrid's Overflow reads N
+    through, refuses a pair the sequence lacks; unstrict, as Ragged reads it, it is NaN."""
+    with open_query(HYBRID) as q:
+        csr = q._csr
+        held = q.analysis("d")
+        vi = np.array([int(held["variant_index"][0]), 0], dtype=np.int64)
+        ai = np.array([3, 0], dtype=np.int64)  # Analysis a holds no Overflow row
+        assert np.isnan(csr.n_pairs(vi, ai, expect_spaces=csr.spaces)[1])
+        with pytest.raises(ValueError, match=r"does not hold \(variant 0, Analysis 0\)"):
+            csr.n_pairs(vi, ai, expect_spaces=csr.spaces, strict=True)
+
+
 def test_a_by_variant_row_of_a_flagged_pair_the_sequence_lacks_is_refused(
     tmp_path: Path,
 ) -> None:

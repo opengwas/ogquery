@@ -1461,27 +1461,12 @@ class HybridStoreQuery(_StoreQueryBase):
         return out
 
     def _overflow_n(self, variant_index: np.ndarray, analysis_index: np.ndarray) -> np.ndarray:
-        """The stored N of Overflow rows, read from the sequence's `n` plane at the rows' flat
-        positions, through the sequence's own reader. Every row an answer holds is a pair the
-        sequence holds (a missing one too), so a pair it does not hold -- a by-variant entry
-        the sequence lacks -- is a damaged release, refused rather than given no N."""
-        slots, positions = self._csr.pair_positions(
-            variant_index, analysis_index, expect_spaces=self._overflow.spaces
+        """The stored N of Overflow rows, gathered by the sequence's own reader. Every row an
+        answer holds is a pair the sequence holds (a missing one too), so the gather is
+        strict: a pair it does not hold is a damaged release, refused rather than given no N."""
+        return self._csr.n_pairs(
+            variant_index, analysis_index, expect_spaces=self._overflow.spaces, strict=True
         )
-        if len(slots) != len(variant_index):
-            lost = np.setdiff1d(np.arange(len(variant_index)), slots)[:5]
-            pairs = ", ".join(
-                f"(variant {int(variant_index[i])}, Analysis {int(analysis_index[i])})"
-                for i in lost
-            )
-            raise ValueError(
-                f"Ragged Overflow of {self.store.path}: its sequence does not hold {pairs}, "
-                "which its by-variant index names, so their N cannot be read (spec §11)"
-            )
-        out = np.empty(len(variant_index), dtype=np.float64)
-        unique, at = np.unique(positions, return_inverse=True)
-        out[slots] = self._csr.n_at(unique)[at]
-        return out
 
     def _clump_tiers(self) -> tuple[TopHitTiers, ...]:
         return (self._dense._top_hits, self._top_hits)
