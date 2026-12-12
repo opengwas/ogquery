@@ -183,7 +183,8 @@ def test_setting_n_aside_hides_nothing_else():
     `n_basis`, and on a value named `n` that is not an association answer's own. It reads a
     release that keeps N, in `AWAITING_N` or not: its expected answers, with `n` set aside,
     are what an awaiting release's hold, whether the bundle has been regenerated or not."""
-    manifest = json.loads((CPRA / "releases" / KEEPS_N / "manifest.json").read_text("utf-8"))
+    path = CPRA / "releases" / KEEPS_N / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
     assert manifest["encoding"].get("n_grid"), f"{KEEPS_N} no longer keeps N"
     want, found = _without_n(expected(KEEPS_N, CPRA)), _cpra_answers(KEEPS_N)
     _agrees_but_for_n(found, want)
