@@ -79,8 +79,13 @@ class CsrReader:
         requires_mask: bool | None = None,
         identity: ReleaseIdentity | None = None,
         _scope: ReleaseScope | None = None,
+        read_n: bool = True,
     ) -> None:
         self._path = Path(store_path)
+        #: Whether a read carries the `n` plane where the component has one. A Hybrid's
+        #: Overflow reads with it off and gathers N for its flagged Analyses' rows alone
+        #: (ogquery#66, ADR 0006); a Ragged release reads it on every read (ADR 0067).
+        self._read_n = read_n
         # Which release this reads is settled first, before the mask or a plane is asked
         # about: a `data.zarr` its manifest does not describe is refused as that. Its
         # manifest is read once, here, and its spaces handed to the structure beneath.
@@ -121,13 +126,15 @@ class CsrReader:
         requires_mask: bool | None = None,
         identity: ReleaseIdentity | None = None,
         _scope: ReleaseScope | None = None,
+        read_n: bool = True,
     ) -> CsrReader:
         """A Reference-Completed component's imputed mask says which rows are
         imputed, so one without it is refused rather than read as all-observed
         (spec §15). Whether the component is completed is its release's manifest
         -- or, with none, its sequence's `completion_state` record -- unless the
         caller says (`requires_mask`); a component that records neither is refused.
-        `identity` is the release's where no manifest is reachable (`RaggedCSRReader`)."""
+        `identity` is the release's where no manifest is reachable (`RaggedCSRReader`).
+        `read_n` False reads no `n` plane, which a Hybrid's Overflow asks (ogquery#66)."""
         return cls(
             store_path,
             encoding,
@@ -135,6 +142,7 @@ class CsrReader:
             requires_mask=requires_mask,
             identity=identity,
             _scope=_scope,
+            read_n=read_n,
         )
 
     @property
@@ -144,7 +152,8 @@ class CsrReader:
 
     @property
     def carries_n(self) -> bool:
-        return self.structure.has_n
+        """Whether a read carries `n`: the component has the plane and the reader reads it."""
+        return self.structure.has_n and self._read_n
 
     @property
     def n_analyses(self) -> int:
@@ -166,7 +175,7 @@ class CsrReader:
                 f"build it with 'ogdb build-variant-index {self._path}'"
             )
         self._by_variant = ByVariantReader._discovered(
-            self._path, self._encoding, n_variants, self._spaces.variant
+            self._path, self._encoding, n_variants, self._spaces.variant, read_n=self._read_n
         )
         self._n_variants = int(n_variants)
 

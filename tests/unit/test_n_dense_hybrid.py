@@ -182,22 +182,28 @@ def test_an_unflagged_analysis_reads_no_n_array(n_reads: list[tuple[str, Any]]) 
         assert n_reads, "the spy sees a flagged Analysis's read"
 
 
-def test_a_hybrid_s_unflagged_analyses_read_no_n_grid(n_reads: list[tuple[str, Any]]) -> None:
-    """No unflagged Analysis reads the Dense Component's grid, and `b` reads only it. The
-    Overflow's plane is read by its sequence reader as a Ragged release's is, on every
-    Overflow read, as before #66: narrowing that read is not this reader's (the report)."""
-
-    def grid(reads: list[tuple[str, Any]]) -> list[tuple[str, Any]]:
-        return [r for r in reads if "/dense/data.zarr/n" in r[0].replace("\\", "/")]
-
+def test_a_hybrid_s_unflagged_analyses_read_no_n_array(n_reads: list[tuple[str, Any]]) -> None:
+    """No unflagged Analysis reads an N array: not the Dense Component's grid, not the
+    Overflow's plane, not its by-variant copy, by Analysis, by variant (an Overflow variant's
+    PheWAS holds only `d`'s rows) or by lookup. `b` reads only the grid."""
     with open_query(HYBRID) as q:
+        off = [int(v) for v in q.analysis("d")["variant_index"][:3]]
+        n_reads.clear()
         q.analysis("a")
         q.analysis("d")
+        for identifier in _ids(q, off):
+            assert set(q.phewas(identifier)["n_basis"].tolist()) == {"analysis_level"}
         q.lookup(_ids(q, range(q.variant_count())), ["a", "d"])
-        assert grid(n_reads) == []
-        n_reads.clear()
+        q.top_hits(analysis_id="d", threshold=5e-4)
+        assert n_reads == []
         q.analysis("b")
-        assert grid(n_reads) and len(grid(n_reads)) == len(n_reads), n_reads
+        assert n_reads and all(
+            "/dense/data.zarr/n" in path.replace("\\", "/") for path, _ in n_reads
+        ), n_reads
+
+
+def _overflow_plane(reads: list[tuple[str, Any]]) -> list[tuple[str, Any]]:
+    return [r for r in reads if r[0].replace("\\", "/").endswith("/data.zarr/ragged/n")]
 
 
 def test_a_flagged_cell_reads_only_flagged_columns(
@@ -241,7 +247,7 @@ def test_a_hybrid_merges_dense_and_overflow_rows_under_one_rule() -> None:
 
 
 def test_a_hybrid_s_overflow_row_of_a_flagged_analysis_returns_its_plane_s_n(
-    tmp_path: Path,
+    tmp_path: Path, n_reads: list[tuple[str, Any]]
 ) -> None:
     """`d` flagged, with its Overflow N in the plane and an all-missing grid column: the
     Overflow rows follow the rule the Dense rows do (the plane's N, else `sample_size`)."""
@@ -260,6 +266,7 @@ def test_a_hybrid_s_overflow_row_of_a_flagged_analysis_returns_its_plane_s_n(
         want[v] = np.nan if p == start else float(70_000 + v)
     ragged["n"][...] = codes
     with open_query(release) as q:
+        assert q.analysis("a").count
         found = q.analysis("d")
         assert found.count == stop - start
         for v, n, basis in zip(found["variant_index"], found["n"], found["n_basis"], strict=True):
@@ -269,6 +276,26 @@ def test_a_hybrid_s_overflow_row_of_a_flagged_analysis_returns_its_plane_s_n(
             )
         b = q.analysis("b")
         _expect(b, _hybrid_stored(release))
+        # The Overflow's plane is read for the flagged Analysis's rows alone.
+        n_reads.clear()
+        q.analysis("a")
+        q.lookup(_ids(q, list(want)), ["a"])
+        assert n_reads == []
+        q.lookup(_ids(q, list(want)), ["d"])
+        assert _overflow_plane(n_reads) and len(_overflow_plane(n_reads)) == len(n_reads)
+
+
+def test_a_ragged_release_reads_its_plane_as_before(
+    built_0_4: Callable[[str], Path], n_reads: list[tuple[str, Any]]
+) -> None:
+    """The gate is a Hybrid's alone: a Ragged release's every read carries its plane."""
+    with open_query(built_0_4("ragged_completed")) as q:
+        first = q.analyses_table()[0]["analysis_id"]
+        found = q.analysis(first)
+        assert _overflow_plane(n_reads), n_reads
+        n_reads.clear()
+        q.phewas(_ids(q, [int(found["variant_index"][0])])[0])
+        assert any(path.endswith("by_variant/n") for path, _ in n_reads), n_reads
 
 
 # ── no N declared ─────────────────────────────────────────────────────────

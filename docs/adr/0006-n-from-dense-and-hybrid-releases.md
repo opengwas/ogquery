@@ -44,7 +44,10 @@ per-variant N in place, and the repair's own verification has to be able to read
 5. **What is read.** A row of an Analysis that is not `variant_level` reads no N array. A
    `variant_level` row reads only the grid columns of `variant_level` Analyses
    (`DenseNGrid`), as a compact cross by `oindex` or as points by `vindex`, never whole rows.
-   An Overflow row's N is gathered at its flat position in the plane (`OverflowN`).
+   A Hybrid's Overflow reader reads no `n` plane, and no by-variant copy of it
+   (`CsrReader(read_n=False)`, the owner's ruling of 12 Dec 2026). A `variant_level`
+   Overflow row's N is gathered at its flat position in the plane (`OverflowN`). A Ragged
+   release reads its plane on every read, as before.
 6. **A damaged release is refused, never defaulted.** These are refused when the facade
    opens:
    - a grid column for an Analysis that is not `variant_level`;
@@ -59,7 +62,5 @@ per-variant N in place, and the repair's own verification has to be able to read
 - Every Dense or Hybrid answer of a release with N carries two more keys, so their digests
   change. opengwasdb's contract bundle has to be regenerated with this reader before ogquery's
   copy of `dense_observed` and `hybrid_observed` agrees with it again.
-- A Hybrid's Overflow still reads its `n` plane, and its by-variant copy, on every Overflow
-  read, as a Ragged release does. The Hybrid drops that read's `n` and gathers N only for
-  `variant_level` rows. The Overflow reader (`CsrReader`, `ByVariantReader`) cannot yet be
-  told not to read the plane.
+- A Hybrid had no Overflow `n` plane before #586. Its Overflow therefore reads the plane
+  only for `variant_level` rows, so an unflagged Analysis costs what it did before.

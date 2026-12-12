@@ -1298,12 +1298,15 @@ class HybridStoreQuery(_StoreQueryBase):
         # The Overflow at store/data.zarr/ragged.
         # The Overflow is observed by construction (ADR 0026): it never carries an
         # imputed mask, even in a Reference-Completed release, so it reads without one.
+        # It reads no `n` plane: a Hybrid's `n` is `_with_n`'s, which gathers the plane at its
+        # flagged Analyses' rows alone (`OverflowN`), so an unflagged one reads no N (#66).
         self._overflow = CsrReader.open(
             store.path,
             store.manifest.encoding,
             source=f"Ragged Overflow of {store.path}",
             requires_mask=False,
             _scope=scope,
+            read_n=False,
         )
         self._csr = self._overflow.structure
         self._analyses = AnalysesIndex(store.path, _scope=scope)  # shared analyses.tsv
@@ -1407,13 +1410,10 @@ class HybridStoreQuery(_StoreQueryBase):
         return panel_rows(self._dense_to_shared, shared_indices)
 
     def _overflow_read(self, cells: Cells, *, observed_only: bool) -> Associations:
-        """The Overflow's rows for a region. Its plane's `n`, read as a Ragged release reads
-        it, is not joined: a Hybrid's `n` is `_with_n`'s, for the merged rows."""
-        found = replace(
-            self._overflow.read(
-                cells, observed_only=observed_only, expect_spaces=self._overflow.spaces
-            ),
-            n=None,
+        """The Overflow's rows for a region, without `n`: its reader reads no plane, and a
+        Hybrid's `n` is `_with_n`'s, for the merged rows."""
+        found = self._overflow.read(
+            cells, observed_only=observed_only, expect_spaces=self._overflow.spaces
         )
         return found.unscored_as_observed() if self._scored else found
 
