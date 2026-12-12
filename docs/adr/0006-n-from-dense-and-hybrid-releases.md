@@ -78,7 +78,8 @@ per-variant N in place, and the repair's own verification has to be able to read
 ## Consequences
 
 - Every Dense or Hybrid answer of a release with N carries two more keys, so their digests
-  change. opengwasdb's contract bundle has to be regenerated with this reader before ogquery's
-  copy of `dense_observed` and `hybrid_observed` agrees with it again.
+  change. opengwasdb regenerated its contract bundle with this reader (0.4.0 bundle 6,
+  opengwasdb `ae7b8dd4`), so ogquery's copy of `dense_observed` and `hybrid_observed`
+  compares `n` and `n_basis` with the rest of each answer.
 - A Hybrid had no Overflow `n` plane before #586. Its Overflow therefore reads the plane
   only for `variant_level` rows, so an unflagged Analysis costs what it did before.
