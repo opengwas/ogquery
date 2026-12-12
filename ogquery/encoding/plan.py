@@ -573,8 +573,8 @@ class StoreEncoding:
         needs uniform precision, and the sparse overflow table means no data
         property can make that choice wrong.
         R2 -- `se` uses the smallest measured residual range that passes every
-        gate, otherwise the entire plane remains `float16` -- and stays
-        `float16`, unmeasured, beside an `n` plane (`_decide_se`).
+        gate, otherwise the entire plane remains `float16` (`_decide_se`),
+        whether or not the release keeps an `n` plane (opengwasdb ADR 0117).
         R3..R5 -- `eaf` is decided by `_decide_eaf` below, from measured
         residual spread and measured bytes.
         R6 -- `n` is `uint32` when the build supplies per-association sample
@@ -582,7 +582,7 @@ class StoreEncoding:
         """
         return cls(
             z=ZEncoding(kind="int16_fixed", scale=DEFAULT_Z_SCALE),
-            se=_decide_se(measurements.se, n_plane=measurements.n_plane),
+            se=_decide_se(measurements.se),
             eaf=_decide_eaf(measurements.eaf),
             n=NEncoding() if measurements.n_plane else None,
         )
@@ -679,14 +679,10 @@ class StoreEncoding:
             # Dense grid (opengwasdb ADR 0117).
             n_grid=NGridEncoding.from_manifest(data["n_grid"]) if "n_grid" in data else None,
         )
-        if plan.n is not None and plan.se.is_residual:
-            # `decide` never writes this pairing; a block that declares it was
-            # written by something else, and decoding it would hand out SEs coded
-            # under a model that assumes one N per Analysis (ADR 0067 §4).
-            raise UnsupportedEncoding(
-                f"encoding block declares an n plane beside se {plan.se.kind}, but an n "
-                "plane requires float16 se (ADR 0067 §4); this release cannot be read"
-            )
+        # An `n` plane beside an `int8_residual` `se` reads like any other: the rule
+        # that kept `se` in `float16` beside it (ADR 0067 §4) is lifted by opengwasdb
+        # ADR 0117 (#586), since the SEs are the same values whether or not their
+        # rows' N is kept, and the residual's own gates bound its error.
         return plan
 
 
@@ -738,18 +734,16 @@ def _decide_eaf(measurements: EafMeasurements | None) -> EafEncoding:
     return EafEncoding(kind="int8_residual", residual_range=chosen)
 
 
-def _decide_se(measurements: SeMeasurements | None, *, n_plane: bool = False) -> SeEncoding:
+def _decide_se(measurements: SeMeasurements | None) -> SeEncoding:
     """`int8_residual` where it passes every gate, `float16` otherwise.
 
-    Never residual beside a per-association `n` plane (ADR 0067). The residual
-    predicts `log(se)` from `log(2f(1 - f))` with one intercept per Analysis,
-    which assumes one N per Analysis; where N varies by pair the residual
-    absorbs `-1/2 log N`. On eQTLGen, whose N spans 2.5 decades, that forced the
-    widest range and a 0.79% worst-case SE error against `float16`'s 0.049%.
-    The gates would still pass it -- they bound the error at 1% -- so the rule
-    is stated here rather than left to the measurements.
+    The same beside an `n` plane. ADR 0067 §4 once kept `se` in `float16` there,
+    because where N varies by pair the residual absorbs `-1/2 log N`; opengwasdb
+    ADR 0117 lifted that rule (#586). The gates still bound the residual's
+    worst-case error, and a builder that wants `float16` beside its plane still
+    gets it by giving no measurements.
     """
-    if n_plane or measurements is None or not measurements.eligible:
+    if measurements is None or not measurements.eligible:
         return SeEncoding("float16")
     for candidate in SE_RANGE_CANDIDATES:
         if (
