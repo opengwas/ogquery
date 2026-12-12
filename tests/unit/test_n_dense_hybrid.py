@@ -674,20 +674,29 @@ def _top_hits_tsv(
     return header, [dict(zip(header, line.split("\t"), strict=True)) for line in out[1:]]
 
 
-def test_the_top_hits_tsv_carries_n_and_its_basis(capsys: pytest.CaptureFixture[str]) -> None:
-    """`ogquery top-hits` writes `n` and `n_basis` before `association_status`, as resolved."""
-    stored = _dense_stored()
+@pytest.mark.parametrize("clump", [False, True], ids=["plain", "clumped"])
+@pytest.mark.parametrize("release", [DENSE, HYBRID], ids=["dense", "hybrid"])
+def test_the_top_hits_tsv_carries_n_and_its_basis(
+    capsys: pytest.CaptureFixture[str], release: Path, clump: bool
+) -> None:
+    """`ogquery top-hits` writes `n` and `n_basis` before `association_status`, as resolved,
+    with `--clump` too (the stored Clumps' rows), for an unflagged and a flagged Analysis."""
     for analysis in ("a", "b"):
         header, rows = _top_hits_tsv(
-            capsys, str(DENSE), "--analysis", analysis, "--threshold", "5e-4"
+            capsys, str(release), "--analysis", analysis,
+            *(["--clump"] if clump else ["--threshold", "5e-4"]),
         )
-        assert header[-3:] == ["n", "n_basis", "association_status"], header
-        assert rows
-        with open_query(DENSE) as q:
-            hits = q.top_hits(analysis_id=analysis, threshold=5e-4)
-        _expect(hits, stored)
-        for row, n, basis in zip(rows, hits["n"], hits["n_basis"], strict=True):
-            assert (float(row["n"]), row["n_basis"]) == (float(n), str(basis))
+        at = header.index("association_status")
+        assert header[at - 2 : at] == ["n", "n_basis"], header
+        with open_query(release) as q:
+            if clump:
+                hits = q.top_hits(analysis_id=analysis, clump=True).associations
+            else:
+                hits = q.top_hits(analysis_id=analysis, threshold=5e-4)
+        assert rows and len(rows) == hits.count
+        want = [(float(n), str(basis)) for n, basis in zip(hits["n"], hits["n_basis"], strict=True)]
+        assert [(float(row["n"]), row["n_basis"]) for row in rows] == want
+        assert {basis for _, basis in want} == {"analysis_level" if analysis == "a" else "stored"}
 
 
 def test_the_top_hits_tsv_of_a_release_without_n_is_unchanged(
