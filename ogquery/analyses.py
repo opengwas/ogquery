@@ -161,23 +161,23 @@ class AnalysesIndex:
         return dict(self._by_index)
 
     def sample_sizes(self) -> np.ndarray:
-        """Each Analysis's recorded `sample_size`, indexed by `analysis_index` (float64).
+        """Each Analysis's reference N, indexed by `analysis_index` (float64): the
+        `completion_reference_n` its completion recorded where that is positive and finite
+        (opengwasdb#587: an Analysis that keeps per-variant N is scaled to its largest stored
+        N, not its `sample_size`), else its recorded `sample_size`.
 
-        NaN where the Analysis records none, a number that is not positive and finite, or
-        text that is not a number: it is the reference N an imputed row's `effective_n`
-        is made from, and a row is refused rather than given one it does not have
-        (`Associations.with_sample_sizes`).
+        NaN where the Analysis records neither as a number that is positive and finite: it
+        is the reference N an imputed row's `effective_n` is made from, and a row is refused
+        rather than given one it does not have (`Associations.with_sample_sizes`).
         """
         if self._sample_sizes is None:
             top = max(self._by_index, default=-1)
             sizes = np.full(top + 1, np.nan, dtype=np.float64)
             for index, row in self._by_index.items():
-                try:
-                    value = float(row.get("sample_size", "").strip())
-                except ValueError:
-                    continue
-                if np.isfinite(value) and value > 0:
-                    sizes[index] = value
+                recorded = _positive(row.get("completion_reference_n", ""))
+                sizes[index] = recorded if recorded is not None else (
+                    _positive(row.get("sample_size", "")) or np.nan
+                )
             self._sample_sizes = sizes
         return self._sample_sizes
 
@@ -208,3 +208,12 @@ class AnalysesIndex:
         -- unlike `all()`, this doesn't copy, so it's for callers that only
         read (a caller wanting an owned dict to mutate should use `all()`)."""
         return self._by_index.items()
+
+
+def _positive(text: str) -> float | None:
+    """``text`` as a positive, finite number; None where it is blank or anything else."""
+    try:
+        value = float(text.strip())
+    except ValueError:
+        return None
+    return value if np.isfinite(value) and value > 0 else None
