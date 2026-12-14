@@ -186,6 +186,44 @@ def test_an_analysis_reads_its_imputed_rows_with_score_and_effective_n(
             assert np.isnan(v["r2_pred"]) and np.isnan(v["effective_n"]), cell
 
 
+def _record_reference_n(release: Path, reference_n: list[str]) -> None:
+    """The release's `analyses.tsv` with `completion_reference_n` appended, one per row."""
+    table = release / "analyses.tsv"
+    lines = [line for line in table.read_text(encoding="utf-8").split("\n") if line]
+    assert "completion_reference_n" not in lines[0], "fixture: the bundle records none"
+    rows = [f"{lines[0]}\tcompletion_reference_n"]
+    rows += [f"{line}\t{n}" for line, n in zip(lines[1:], reference_n, strict=True)]
+    table.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def test_effective_n_is_stated_from_the_recorded_reference_n(
+    completed: tuple[str, Path],
+) -> None:
+    """opengwasdb#587 (owner ruling of 14 December 2026): a completion scales an Analysis
+    that keeps per-variant N to its largest stored N, not its `sample_size`, and records
+    that reference N as `completion_reference_n`; an imputed row's `effective_n` is it times
+    the score. A blank or non-positive one falls back to `sample_size`, as a release without
+    the column does (`test_an_analysis_reads_its_imputed_rows_with_score_and_effective_n`)."""
+    layout, release = completed
+    sizes = _sizes(release)
+    want = _expected(release, layout)
+    imputed = sorted({analysis for _, analysis in want})
+    assert imputed, "fixture: an imputed Analysis"
+    # The first imputed Analysis was scaled to 30% of its sample_size; every other records a
+    # blank, or 0, and so is stated from its sample_size.
+    scaled = imputed[0]
+    reference = [n * 0.3 if i == scaled else n for i, n in enumerate(sizes)]
+    _record_reference_n(release, [
+        repr(reference[i]) if i == scaled else ("" if i % 2 else "0") for i in range(len(sizes))
+    ])
+    with open_query(release) as q:
+        got: dict[tuple[int, int], dict[str, Any]] = {}
+        for row in q.analyses_table().values():
+            got.update(_by_cell(q.analysis(row["analysis_id"])))
+    for (variant, analysis), code in want.items():
+        assert got[(variant, analysis)]["effective_n"] == reference[analysis] * code / 254
+
+
 def test_a_variant_read_gives_the_same_score_as_the_analysis_read(
     completed: tuple[str, Path],
 ) -> None:
