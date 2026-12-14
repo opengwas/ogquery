@@ -346,8 +346,10 @@ class VariantTable:
         """Refuse a key a store of this form could never hold under that spelling, rather than
         call it Absent. A sorted store refuses a reference-first indel ALID and an SNV ALID spelt
         with its alleles reversed; a CPRA store refuses a CPRA that is not normal by shape,
-        naming the trimmed one (ADR 0108 §9, item 5), and one whose REF and ALT swapped the store
-        holds (`ReversedSnv`), since Absent would read as "not in the panel"."""
+        naming the trimmed one (ADR 0108 §9, item 5), and a substitution whose REF and ALT swapped
+        the store holds (`ReversedSnv`), since Absent would read as "not in the panel". An indel
+        whose swap the store holds is Absent: the swap is the other of an insertion and a
+        deletion, a different variant."""
         if self._form == SORTED_FORM:
             where = f"the Store at {self.location}"
             refuse_reference_first_indel(key, where)
@@ -362,6 +364,8 @@ class VariantTable:
             raise NotNormalCpra(
                 key, f"{locus[0]}:{position}:{trimmed_ref}:{trimmed_alt}"
             )
+        if len(ref) != len(alt):
+            return  # an insertion and a deletion of the same bases are two CPRAs (opengwasdb#462)
         swapped = parse_cpra(key).swapped()
         if self._found_rows([swapped])[0] >= 0:
             raise ReversedSnv(
