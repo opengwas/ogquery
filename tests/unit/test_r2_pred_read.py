@@ -249,18 +249,27 @@ UNUSABLE = [
     # As the writer spells 1e306: canonical and finite, but 1e306 x 254 is no float64.
     str(int(1e306)),
 ]
+#: One of each kind of `UNUSABLE` value -- blank, not a number, not the writer's spelling,
+#: an overflowing `effective_n` -- asked of every layout; the rest, one parser's cases
+#: (`analyses._recorded_reference_n`), of the Dense layout alone.
+EVERY_LAYOUT = ["", "10k", "1e4", "1e308"]
+UNUSABLE_CASES = [(layout, r) for layout in LAYOUTS for r in EVERY_LAYOUT] + [
+    ("dense_completed", r) for r in UNUSABLE if r not in EVERY_LAYOUT
+]
 
 
-@pytest.mark.parametrize("recorded", UNUSABLE, ids=lambda r: repr(r[:12]))
+@pytest.mark.parametrize(
+    ("layout", "recorded"), UNUSABLE_CASES, ids=lambda r: r if r in LAYOUTS else repr(r[:12])
+)
 def test_an_imputed_row_whose_recorded_reference_n_is_unusable_is_refused_not_given_sample_size(
-    completed: tuple[str, Path], recorded: str
+    copy_built_0_4: Callable[[str], Path], layout: str, recorded: str
 ) -> None:
     """A release that records `completion_reference_n` records it for every completed
     Analysis, blank only where an Analysis was not completed (spec §7a). So an imputed row
     whose Analysis records it blank, or as anything but a positive number, is refused by
     name on every read that returns it: never stated from the `sample_size` the completion
     did not scale it to (the reader's error that #579 found, 403,506 for 5,773)."""
-    layout, release = completed
+    release = copy_built_0_4(layout)
     sizes = _sizes(release)
     want = _expected(release, layout)
     target = sorted({analysis for _, analysis in want})[0]
