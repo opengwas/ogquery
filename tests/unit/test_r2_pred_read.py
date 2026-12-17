@@ -246,8 +246,8 @@ def _spell(n: float) -> str:
 
 
 #: Unusable `completion_reference_n` values: blank, not positive, not a number, and
-#: numbers the writer never spells -- Python's underscores, an exponent, a trailing `.0`,
-#: padding -- or whose `effective_n` (reference N x code) no float64 holds.
+#: numbers the writer never spells -- Python's underscores, an exponent on a whole count, a
+#: trailing `.0`, padding -- or whose `effective_n` (reference N x code) no float64 holds.
 UNUSABLE = [
     "", "0", "-5000", "nan", "inf", "10k", "1_000", "1e4", "10000.0", " 10000",
     "1e308", "1" + "0" * 306, "1" + "0" * 400,
@@ -849,23 +849,87 @@ def test_a_variant_level_reference_n_is_a_whole_count(layout: str, tmp_path: Pat
             q.analysis("b")
 
 
+@pytest.mark.parametrize("spelt", ["10000.5", "1e-05"])
 @pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
 def test_an_analysis_level_reference_n_may_be_a_non_whole_sample_size(
-    layout: str, tmp_path: Path
+    layout: str, spelt: str, tmp_path: Path
 ) -> None:
     """An `analysis_level` Analysis is completed at its `sample_size`, which may be
     fractional, and the writer keeps it as its shortest round-tripping decimal: `a`
-    recording 10,000.5 for both reads, `effective_n` 10,000.5 x code / 254 and `n` 10,000.5."""
+    recording it for both reads, `effective_n` it x code / 254 and `n` it. That decimal has
+    an exponent where Python's `repr` gives one, a fraction under 1e-4 (`spell_reference_n
+    (0.00001)` is `1e-05`), and is read; a whole count with one (`1e4`) is not the writer's
+    spelling and is refused (`UNUSABLE`)."""
     release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
-    set_analysis(release, "a", sample_size="10000.5", completion_reference_n="10000.5")
+    set_analysis(release, "a", sample_size=spelt, completion_reference_n=spelt)
+    assert _spell(float(spelt)) == spelt
     with open_query(release) as q:
         found = q.analysis("a")
     imputed = found["association_status"] == "imputed"
     assert imputed.any()
     codes = np.rint(found["r2_pred"][imputed] * 254)
-    assert (found["effective_n"][imputed] == 10_000.5 * codes / 254).all()
-    assert (found["n"] == 10_000.5).all()
+    assert (found["effective_n"][imputed] == float(spelt) * codes / 254).all()
+    assert (found["n"] == float(spelt)).all()
     assert set(found["n_basis"].tolist()) == {"analysis_level"}
+
+
+#: Finite sample sizes too large to be a reference N: x 254 overflows a float64.
+HUGE = ["1e306", "1e307", str(int(1e306))]
+
+
+@pytest.mark.parametrize("value", HUGE, ids=lambda v: v[:6])
+@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_a_huge_finite_sample_size_is_still_the_observed_n(
+    layout: str, value: str, tmp_path: Path
+) -> None:
+    """The observed `n`'s fallback is the recorded `sample_size` as recorded: only a
+    reference N must give a representable `effective_n`. `c` (`analysis_level`, no imputed
+    row) answers its `sample_size` as `n`, and `b`'s rows with no stored N, its imputed ones
+    included, answer it by `fallback`, while `b`'s `effective_n` is still made from its
+    recorded `completion_reference_n`, 9,800: never NaN in its place."""
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
+    set_analysis(release, "c", sample_size=value)
+    set_analysis(release, "b", sample_size=value)
+    with open_query(release) as q:
+        c, b = q.analysis("c"), q.analysis("b")
+    assert c.count and (c["n"] == float(value)).all()
+    assert set(c["n_basis"].tolist()) == {"analysis_level"}
+    fallback = b["n_basis"] == "fallback"
+    assert fallback.any() and (b["n"][fallback] == float(value)).all()
+    imputed = b["association_status"] == "imputed"
+    assert imputed.any()
+    codes = np.rint(b["r2_pred"][imputed] * 254)
+    assert (b["effective_n"][imputed] == 9_800 * codes / 254).all()
+
+
+@pytest.mark.parametrize(
+    "value", ["1_000", "inf", "nan", "10k", "", "1e400", "1" + "0" * 400], ids=lambda v: v[:8]
+)
+def test_a_malformed_observed_sample_size_is_no_n(value: str, tmp_path: Path) -> None:
+    """Strict as before: a `sample_size` that is not a positive, finite number spelt in
+    digits is no `n` (NaN), never read by Python's looser `float`, and one past a float64's
+    range is NaN too, never an infinite `n`."""
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / "dense_completed", tmp_path)
+    set_analysis(release, "c", sample_size=value)
+    with open_query(release) as q:
+        c = q.analysis("c")
+    assert c.count and np.isnan(c["n"]).all()
+
+
+@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_a_huge_legacy_sample_size_is_no_reference_n(layout: str, tmp_path: Path) -> None:
+    """The reference path apart: a release without `completion_reference_n` that keeps no
+    per-variant N reads `sample_size` as the reference N, and one whose `effective_n` would
+    overflow is refused by name on `a`'s imputed rows; `a`'s observed rows still read."""
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
+    drop_column(release, "completion_reference_n", scopes="analysis_level")
+    drop_n(release)
+    set_analysis(release, "a", sample_size="1e306")
+    with open_query(release) as q:
+        with pytest.raises(record.MissingSampleSize, match="\\(a, sample_size '1e306'\\)"):
+            q.analysis("a")
+        assert q.analysis("a", observed_only=True).count
+        q.analysis("b")
 
 
 @pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])

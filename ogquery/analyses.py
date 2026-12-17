@@ -209,7 +209,7 @@ class AnalysesIndex:
                 if recorded:
                     sizes[index] = _recorded_reference_n(row) or np.nan
                 elif self._sample_size_is_reference(row, stores_n=stores_n):
-                    sizes[index] = _positive(_cell(row, "sample_size")) or np.nan
+                    sizes[index] = _as_reference(_positive(_cell(row, "sample_size"))) or np.nan
             self._reference_ns[stores_n] = sizes
         return self._reference_ns[stores_n]
 
@@ -296,25 +296,35 @@ _NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
 
 def _positive(text: str) -> float | None:
-    """``text`` (padding stripped) as a positive number whose `effective_n` a float64
-    holds (times `R2_SCALE`, the largest code, finite); None where it is blank or anything
-    else, so an overflowing value is refused by name rather than read as infinity."""
+    """``text`` (padding stripped) as a positive, finite number spelt as `_NUMBER`; None
+    where it is blank or anything else (one too large for a float64 included), never a
+    value invented. What an observed sample size may be, however large."""
     text = text.strip()
     if not _NUMBER.fullmatch(text):
         return None
     value = float(text)
-    return value if value > 0 and np.isfinite(value * R2_SCALE) else None
+    return value if value > 0 and np.isfinite(value) else None
+
+
+def _as_reference(value: float | None) -> float | None:
+    """`value` where it can be a reference N: one whose `effective_n` a float64 holds
+    (times `R2_SCALE`, the largest code, finite). None otherwise, so an imputed row's
+    `effective_n` is refused by name rather than read as infinity; the same value is still
+    an observed `n` (`sample_sizes`)."""
+    return value if value is not None and np.isfinite(value * R2_SCALE) else None
 
 
 def _recorded_reference_n(row: Mapping[str, str | None]) -> float | None:
     """`completion_reference_n` where opengwasdb's writer spells it so (`model/analyses.py`,
     `spell_reference_n`; spec §7a): a whole count without a decimal point, any other
-    number as its shortest round-tripping decimal, and nothing else -- no padding, `.0`,
-    exponent or underscore. An Analysis that keeps per-variant N (`variant_level`) records
-    its largest stored N, a whole count; an `analysis_level` one its `sample_size`, which
-    may be fractional. None where it is not so spelt, or not `_positive`."""
+    number as its shortest round-tripping decimal (`repr`), and nothing else -- no
+    padding, `.0` or underscore. That decimal has an exponent only where `repr` writes one
+    for a fraction, below 1e-4 (`1e-05`); a whole count never has one (`1e4` is refused).
+    An Analysis that keeps per-variant N (`variant_level`) records its largest stored N, a
+    whole count; an `analysis_level` one its `sample_size`, which may be fractional. None
+    where it is not so spelt, or not `_positive` and `_as_reference`."""
     text = _cell(row, "completion_reference_n")
-    value = _positive(text)
+    value = _as_reference(_positive(text))
     if value is None or text != (str(int(value)) if value.is_integer() else repr(value)):
         return None
     if _scope(row) == "variant_level" and not value.is_integer():

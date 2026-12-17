@@ -4,12 +4,15 @@ its row short of it, or spells it other than opengwasdb's writer does, is refuse
 returns it, rather than given an `effective_n` from the `sample_size` its completion did
 not scale it to** (opengwas/ogquery#66, opengwas/opengwasdb#579, #587). The writer spells
 a whole count without a decimal point and any other number as its shortest
-round-tripping decimal, so `1_000`, `1e4`, `10000.0`, padded text and a value whose
-`effective_n` overflows a float64 are refused, as is a fractional value for a
-`variant_level` Analysis, whose reference N is its largest stored N. A fractional
-`analysis_level` reference N, its `sample_size`, reads. A completion since the 14 December
+round-tripping decimal (Python's `repr`, which writes an exponent only for a fraction
+below 1e-4: `1e-05` reads), so `1_000`, a whole count with an exponent (`1e4`), `10000.0`,
+padded text and a value whose `effective_n` overflows a float64 are refused, as is a
+fractional value for a `variant_level` Analysis, whose reference N is its largest stored
+N. A fractional `analysis_level` reference N, its `sample_size`, reads. The overflow limit
+is the reference N's alone: a finite `sample_size` however large is still a row's observed
+`n`, and one past a float64's range is no `n` (NaN), never infinity. A completion since the 14 December
 2026 ruling writes the column for every Analysis, blank only where it did not complete
 one, so an Analysis that was not completed still reads its observed rows, and a row cut
 short no longer stops another Analysis's read. A release without the column is read by
-the rule `66-legacy-reference-n-evidence` states: its absence alone says nothing of which
+the rule `66-legacy-reference-n-evidence` states (breaking): its absence alone says nothing of which
 rule a completion applied.
