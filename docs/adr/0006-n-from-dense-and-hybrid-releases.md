@@ -84,7 +84,7 @@ per-variant N in place, and the repair's own verification has to be able to read
   `2c068160`) the completed releases keep `b`'s N too, and the release without N is a copy
   with its grid removed (`tests/unit/test_n_dense_hybrid.py`, `_without_n`). Bundle 8's
   answers had been written by a reader whose fallback `n` was the Analysis's
-  `completion_reference_n`, against §2 and §7. Bundle 9 (opengwasdb `c80a67c3`, #597) is
+  `completion_reference_n`, against §2 and §7. Bundle 9 (opengwasdb `b46d1105`, #597) is
   regenerated with the corrected reader, and in it only `n` moves: `b`'s fallback rows in
   `dense_completed` and `hybrid_completed` read 10,000, not 9,800.
 - A Hybrid had no Overflow `n` plane before #586. Its Overflow therefore reads the plane
