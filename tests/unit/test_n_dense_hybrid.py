@@ -25,6 +25,10 @@ import numpy as np
 import pytest
 import zarr
 from contract_reader import BUNDLES, open_query
+from release_edits import copy_release as _copy
+from release_edits import drop_n
+from release_edits import manifest_encoding as _manifest_encoding
+from release_edits import set_analysis as _set_analysis
 
 from ogquery.encoding.plan import N_MISSING
 from ogquery.hybrid import dense_to_shared_path
@@ -372,14 +376,7 @@ def _without_n(name: str, tmp_path: Path) -> Path:
     without N."""
     release = _copy(RELEASES / name, tmp_path)
     _set_analysis(release, "b", sample_size_scope="analysis_level")
-    if (release / "dense").is_dir():
-        _manifest_encoding(release / "manifest.json", lambda e: e.pop("n"))
-        _manifest_encoding(release / "dense" / "manifest.json", lambda e: e.pop("n_grid"))
-        for array in ("dense/data.zarr/n", "data.zarr/ragged/n", "data.zarr/ragged/by_variant/n"):
-            shutil.rmtree(release / array)
-    else:
-        _manifest_encoding(release / "manifest.json", lambda e: e.pop("n_grid"))
-        shutil.rmtree(release / "data.zarr" / "n")
+    drop_n(release)
     return release
 
 
@@ -515,10 +512,6 @@ def _replace_array(group: Any, name: str, values: np.ndarray, **options: Any) ->
     made[...] = values
 
 
-def _manifest_encoding(path: Path, edit: Callable[[dict[str, Any]], None]) -> None:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    edit(data["encoding"])
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 def _hybrid_plane_float32(release: Path) -> None:
@@ -757,21 +750,8 @@ def test_the_top_hits_tsv_of_a_release_without_n_is_unchanged(
 # ── helpers ───────────────────────────────────────────────────────────────
 
 
-def _copy(release: Path, tmp_path: Path) -> Path:
-    return Path(shutil.copytree(release, tmp_path / release.name))
 
 
-def _set_analysis(release: Path, analysis_id: str, **values: str) -> None:
-    path = release / "analyses.tsv"
-    lines = path.read_text(encoding="utf-8").split("\n")
-    columns = lines[0].lstrip("#").split("\t")
-    for i, line in enumerate(lines[1:], start=1):
-        cells = line.split("\t")
-        if line and not line.startswith("#") and cells[columns.index("analysis_id")] == analysis_id:
-            for column, value in values.items():
-                cells[columns.index(column)] = value
-            lines[i] = "\t".join(cells)
-    path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def _flag_with_column(

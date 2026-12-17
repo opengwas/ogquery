@@ -9,7 +9,6 @@ arithmetic, with the sample sizes the fixture writes into `analyses.tsv` (10,000
 from __future__ import annotations
 
 import json
-import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -19,6 +18,7 @@ import pytest
 import zarr
 from contract_reader import BUNDLES, RELEASES, open_query
 from format_0_4 import cpras, source_n
+from release_edits import copy_release, cut_row, drop_column, drop_n, set_analysis
 
 import ogquery.associations.record as record
 import ogquery.encoding.plan as plan
@@ -217,8 +217,8 @@ def test_effective_n_is_stated_from_the_recorded_reference_n(
     """opengwasdb#587 (owner ruling of 14 December 2026): a completion scales an Analysis
     that keeps per-variant N to its largest stored N, not its `sample_size`, and records
     that reference N as `completion_reference_n` for every completed Analysis; an imputed
-    row's `effective_n` is it times the score. A release without the column was completed
-    before the ruling, at `sample_size`
+    row's `effective_n` is it times the score. Where the column is absent, the release
+    stores no per-variant N here, so both rules give `sample_size`
     (`test_an_analysis_reads_its_imputed_rows_with_score_and_effective_n`)."""
     layout, release = completed
     sizes = _sizes(release)
@@ -228,8 +228,8 @@ def test_effective_n_is_stated_from_the_recorded_reference_n(
     # The first imputed Analysis was scaled to 30% of its sample_size; every other records
     # its sample_size, as a completion writes it for an Analysis that keeps no N.
     scaled = imputed[0]
-    reference = [n * 0.3 if i == scaled else n for i, n in enumerate(sizes)]
-    _record_reference_n(release, [repr(n) for n in reference])
+    reference = [n * 3 // 10 if i == scaled else n for i, n in enumerate(sizes)]
+    _record_reference_n(release, [_spell(n) for n in reference])
     with open_query(release) as q:
         got: dict[tuple[int, int], dict[str, Any]] = {}
         for row in q.analyses_table().values():
@@ -238,9 +238,25 @@ def test_effective_n_is_stated_from_the_recorded_reference_n(
         assert got[(variant, analysis)]["effective_n"] == reference[analysis] * code / 254
 
 
-@pytest.mark.parametrize(
-    "recorded", ["", "0", "-5000", "nan", "inf", "10k"], ids=lambda r: repr(r)
-)
+def _spell(n: float) -> str:
+    """A reference N as opengwasdb's writer spells it (`model/analyses.py`,
+    `spell_reference_n`): a whole count without a decimal point, any other number as its
+    shortest round-tripping decimal."""
+    return str(int(n)) if float(n).is_integer() else repr(float(n))
+
+
+#: Unusable `completion_reference_n` values: blank, not positive, not a number, and
+#: numbers the writer never spells -- Python's underscores, an exponent, a trailing `.0`,
+#: padding -- or whose `effective_n` (reference N x code) no float64 holds.
+UNUSABLE = [
+    "", "0", "-5000", "nan", "inf", "10k", "1_000", "1e4", "10000.0", " 10000",
+    "1e308", "1" + "0" * 306, "1" + "0" * 400,
+    # As the writer spells 1e306: canonical and finite, but 1e306 x 254 is no float64.
+    str(int(1e306)),
+]
+
+
+@pytest.mark.parametrize("recorded", UNUSABLE, ids=lambda r: repr(r[:12]))
 def test_an_imputed_row_whose_recorded_reference_n_is_unusable_is_refused_not_given_sample_size(
     completed: tuple[str, Path], recorded: str
 ) -> None:
@@ -254,7 +270,7 @@ def test_an_imputed_row_whose_recorded_reference_n_is_unusable_is_refused_not_gi
     want = _expected(release, layout)
     target = sorted({analysis for _, analysis in want})[0]
     _record_reference_n(
-        release, [recorded if i == target else repr(n) for i, n in enumerate(sizes)]
+        release, [recorded if i == target else _spell(n) for i, n in enumerate(sizes)]
     )
     variant = next(v for v, a in want if a == target)
     with open_query(release) as q:
@@ -306,22 +322,8 @@ def test_the_bundle_states_effective_n_from_its_recorded_reference_n(layout: str
     assert all(np.isnan(v["effective_n"]) for v in c_rows)
 
 
-def _strip_reference_n(release: Path, *, scopes: str | None = None) -> None:
-    """The release's `analyses.tsv` without its `completion_reference_n` column (and, with
-    `scopes`, every `sample_size_scope` set to it)."""
-    table = release / "analyses.tsv"
-    lines = [line.split("\t") for line in table.read_text(encoding="utf-8").split("\n") if line]
-    drop = lines[0].index("completion_reference_n")
-    scope = lines[0].index("sample_size_scope")
-    for i, cells in enumerate(lines):
-        if i and scopes is not None:
-            cells[scope] = scopes
-        del cells[drop]
-    table.write_text("\n".join("\t".join(c) for c in lines) + "\n", encoding="utf-8")
 
 
-def _bundle_copy(layout: str, tmp_path: Path) -> Path:
-    return Path(shutil.copytree(BUNDLES["0.4.0"] / "releases" / layout, tmp_path / layout))
 
 
 @pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
@@ -334,8 +336,8 @@ def test_a_stripped_reference_n_on_n_aware_data_refuses_the_analysis_that_keeps_
     (`variant_level`) has no evidence of its reference N -- 9,800 under the ruling, 10,000
     before -- so its imputed rows are refused on every read, never stated from 10,000. `a`
     (`analysis_level`) stores no N, so both rules give its `sample_size`: it reads."""
-    release = _bundle_copy(layout, tmp_path)
-    _strip_reference_n(release)
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
+    drop_column(release, "completion_reference_n")
     want = _expected(release, layout)
     b_variant = next(v for v, a in want if a == 1)
     with open_query(release) as q:
@@ -361,7 +363,7 @@ def test_a_stripped_reference_n_on_a_ragged_plane_refuses_every_analysis_that_ke
     plane (`variant_level`); without `completion_reference_n` no Analysis has evidence of
     its reference N, so each imputed row is refused, never stated from `sample_size`."""
     release = copy_built_0_4("ragged_completed")
-    _strip_reference_n(release)
+    drop_column(release, "completion_reference_n")
     with open_query(release) as q:
         for row in q.analyses_table().values():
             with pytest.raises(record.MissingSampleSize, match="records no completion_ref"):
@@ -377,12 +379,12 @@ def test_a_legacy_release_without_per_variant_n_reads_its_sample_size(
     changed, whatever its scopes say, blank included. Bundle 9's releases with their N, the
     column and (for Ragged, which declares none) every scope removed: each imputed row's
     `effective_n` is its `sample_size`, 10,000, times the score."""
-    release = _bundle_copy(layout, tmp_path)
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
     if layout == "ragged_completed":
-        _strip_reference_n(release, scopes="")
+        drop_column(release, "completion_reference_n", scopes="")
     else:
-        _strip_reference_n(release, scopes="analysis_level")
-        _drop_n(release)
+        drop_column(release, "completion_reference_n", scopes="analysis_level")
+        drop_n(release)
     want = _expected(release, layout)
     with open_query(release) as q:
         got: dict[tuple[int, int], dict[str, Any]] = {}
@@ -393,21 +395,6 @@ def test_a_legacy_release_without_per_variant_n_reads_its_sample_size(
         assert got[cell]["effective_n"] == 10_000 * code / 254
 
 
-def _drop_n(release: Path) -> None:
-    """A Dense or Hybrid release with its per-variant N removed, declared and stored."""
-    def edit(path: Path, key: str) -> None:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-        manifest["encoding"].pop(key)
-        path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-
-    if (release / "dense").is_dir():
-        edit(release / "manifest.json", "n")
-        edit(release / "dense" / "manifest.json", "n_grid")
-        for array in ("dense/data.zarr/n", "data.zarr/ragged/n", "data.zarr/ragged/by_variant/n"):
-            shutil.rmtree(release / array)
-    else:
-        edit(release / "manifest.json", "n_grid")
-        shutil.rmtree(release / "data.zarr" / "n")
 
 
 def _ids_of(query: Any, rows: list[int]) -> list[str]:
@@ -839,3 +826,110 @@ def test_the_facade_compares_a_tier_mask_with_the_components_by_name() -> None:
     with pytest.raises(ValueError, match="r2_pred"):
         _require_tier_mask(Tier(), "r2_pred", "source")  # type: ignore[arg-type]
     _require_tier_mask(Tier(), "imputed", "source")  # type: ignore[arg-type]
+
+
+# ── what `completion_reference_n` may hold (opengwasdb `spell_reference_n`) ──────────────
+
+
+def _b_imputed(q: Any) -> tuple[int, str]:
+    """`b`'s first imputed row's variant and its CPRA."""
+    found = q.analysis("b")
+    variant = int(found.variant_index[found["association_status"] == "imputed"][0])
+    return variant, _ids_of(q, [variant])[0]
+
+
+@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_a_variant_level_reference_n_is_a_whole_count(layout: str, tmp_path: Path) -> None:
+    """An Analysis that keeps per-variant N is completed at its largest stored N, a whole
+    count: `b` recording 9,800.5 is malformed and refused by name, never rounded."""
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
+    set_analysis(release, "b", completion_reference_n="9800.5")
+    with open_query(release) as q:
+        with pytest.raises(record.MissingSampleSize, match="'9800.5'"):
+            q.analysis("b")
+
+
+@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_an_analysis_level_reference_n_may_be_a_non_whole_sample_size(
+    layout: str, tmp_path: Path
+) -> None:
+    """An `analysis_level` Analysis is completed at its `sample_size`, which may be
+    fractional, and the writer keeps it as its shortest round-tripping decimal: `a`
+    recording 10,000.5 for both reads, `effective_n` 10,000.5 x code / 254 and `n` 10,000.5."""
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
+    set_analysis(release, "a", sample_size="10000.5", completion_reference_n="10000.5")
+    with open_query(release) as q:
+        found = q.analysis("a")
+    imputed = found["association_status"] == "imputed"
+    assert imputed.any()
+    codes = np.rint(found["r2_pred"][imputed] * 254)
+    assert (found["effective_n"][imputed] == 10_000.5 * codes / 254).all()
+    assert (found["n"] == 10_000.5).all()
+    assert set(found["n_basis"].tolist()) == {"analysis_level"}
+
+
+@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_a_short_row_refuses_only_its_own_imputed_rows(layout: str, tmp_path: Path) -> None:
+    """`b`'s row cut short before `completion_reference_n` (a TSV row with fewer cells
+    than its header): `b`'s imputed rows are refused by name, as for a blank; every other
+    read -- `a`'s imputed and observed rows, `c`, `b`'s observed rows -- reads as before."""
+    pristine = BUNDLES["0.4.0"] / "releases" / layout
+    release = copy_release(pristine, tmp_path)
+    cut_row(release, "b", before="completion_reference_n")
+    with open_query(pristine) as q:
+        want = {aid: _by_cell(q.analysis(aid)) for aid in ("a", "c")}
+        want_b = _by_cell(q.analysis("b", observed_only=True))
+        _, cpra = _b_imputed(q)
+    with open_query(release) as q:
+        for read in (lambda: q.analysis("b"), lambda: q.phewas(cpra)):
+            with pytest.raises(record.MissingSampleSize, match="1 \\(b, completion_reference_n"):
+                read()
+        for aid in ("a", "c"):
+            assert _same(_by_cell(q.analysis(aid)), want[aid])
+        assert _same(_by_cell(q.analysis("b", observed_only=True)), want_b)
+        q.lookup([cpra], ["a", "c"])
+
+
+def _same(got: dict[Any, dict[str, Any]], want: dict[Any, dict[str, Any]]) -> bool:
+    """Two answers by cell, equal value by value, NaN equal to NaN."""
+    if got.keys() != want.keys():
+        return False
+    return all(
+        got[cell].keys() == want[cell].keys()
+        and all(
+            got[cell][k] == want[cell][k]
+            or (isinstance(want[cell][k], float) and np.isnan(want[cell][k])
+                and np.isnan(got[cell][k]))
+            for k in want[cell]
+        )
+        for cell in want
+    )
+
+
+@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_the_staged_gcst90624455_lookup_at_fixture_scale(layout: str, tmp_path: Path) -> None:
+    """The #579 example, independently: OGS-00011's GCST90624455 keeps per-variant N,
+    records `sample_size` 403,506 and `completion_reference_n` 5,773, and its imputed row
+    at 6:32574861:T:C holds code 250. Given those to `b` and one of its imputed cells, the
+    lookup answers `n` 403,506 by `fallback` and `effective_n` 5,773 x 250 / 254 =
+    5,682.086614173229: the literals, not values the reader computed."""
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
+    set_analysis(release, "b", sample_size="403506", completion_reference_n="5773")
+    with open_query(release) as q:
+        variant, cpra = _b_imputed(q)
+    row = variant
+    data = release / "data.zarr"
+    if layout == "hybrid_completed":
+        data = release / "dense" / "data.zarr"
+        shared = np.load(dense_to_shared_path(release))
+        row = int(np.flatnonzero(shared == variant)[0])
+    grid = zarr.open_group(str(data), mode="r+")["r2_pred"]
+    grid[row, 1] = 250
+    with open_query(release) as q:
+        found = q.lookup([cpra], ["b"])
+    assert found.count == 1
+    assert found["association_status"][0] == "imputed"
+    assert found["n"][0] == 403_506.0
+    assert found["n_basis"][0] == "fallback"
+    assert found["effective_n"][0] == 5682.086614173229
+    assert np.rint(found["r2_pred"][0] * 254) == 250

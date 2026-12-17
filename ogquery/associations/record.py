@@ -478,8 +478,12 @@ class Associations(Mapping[str, np.ndarray]):
     #: observed or missing row); None on a component that carries no score plane (0.3.x, or
     #: observed by construction). The `r2_pred` column decodes it. Not a key of the mapping view.
     r2_code: np.ndarray | None = None
-    #: Each Analysis's recorded `sample_size`, indexed by `analysis_index` (NaN where it records
-    #: none positive); set by `with_sample_sizes`. Not a key of the mapping view.
+    #: Each Analysis's **reference N**, indexed by `analysis_index`: the N its imputed rows'
+    #: `effective_n` is scaled from (`AnalysesIndex.reference_ns`: its recorded
+    #: `completion_reference_n`, or its `sample_size` only where that is the reference N; NaN
+    #: where there is no evidence of one). The name is older than the distinction and is kept,
+    #: as opengwasdb reads it; it is never the observed `n`'s fallback, which `with_n` is given
+    #: apart. Set by `with_sample_sizes`. Not a key of the mapping view.
     sample_sizes: np.ndarray | None = None
     #: Whether a `limit` left out rows the answer would otherwise hold: `top_hits` sets it (#59),
     #: and a read with no limit is never truncated. Not a key of the mapping view.
@@ -612,8 +616,9 @@ class Associations(Mapping[str, np.ndarray]):
 
     @cached_property
     def effective_n(self) -> np.ndarray:
-        """`sample_size x r2_pred` on imputed rows, NaN elsewhere (float64). Needs the
-        Analyses' `sample_size` (`with_sample_sizes`); observed rows keep `n` as it is."""
+        """`reference N x r2_pred` on imputed rows, NaN elsewhere (float64). Needs each
+        Analysis's reference N (`sample_sizes`, set by `with_sample_sizes`); observed rows keep
+        `n` as it is."""
         if self.r2_code is None or self.sample_sizes is None:
             raise KeyError("effective_n")
         out = effective_n_of(self.sample_sizes[self.analysis_index.astype(np.int64)], self.r2_code)
@@ -668,8 +673,10 @@ class Associations(Mapping[str, np.ndarray]):
         """The same rows with `n` and `n_basis`, by one rule (ADR 0006): a row of a
         `variant_level` Analysis (`variant_level`, by `analysis_index`) has its `stored` N, or,
         where that is NaN, its Analysis's `sample_size` (`FALLBACK`); a row of any other
-        Analysis has its Analysis's `sample_size` (`ANALYSIS_LEVEL`). `sample_sizes` is NaN
-        where an Analysis records none, and so is the `n` it gives: never a value invented.
+        Analysis has its Analysis's `sample_size` (`ANALYSIS_LEVEL`). The `sample_sizes`
+        argument is each Analysis's recorded `sample_size` (`AnalysesIndex.sample_sizes`), not
+        the reference N the record's own `sample_sizes` holds; NaN where an Analysis records
+        none, and so is the `n` it gives: never a value invented.
 
         `stored` is per row, NaN on a row of an Analysis that is not `variant_level` (no N
         array is read for one). `effective_n` is untouched (spec §12.2). A record that already

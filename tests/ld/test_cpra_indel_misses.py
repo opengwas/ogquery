@@ -11,30 +11,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 import zarr
-from test_cpra_store import cpra_store
+from test_cpra_store import cpra_index_of, cpra_store, write_like
 
 import ogquery.ld
 from ogquery.alid import ReversedSnv
 from ogquery.cpra_query import NotNormalCpra
 from ogquery.format import _forget_opened_forms
-from ogquery.ld.store import StoreReader, layout
-
-
-def _replace(group: zarr.Group, name: str, values: np.ndarray) -> None:
-    old = group[name]
-    assert isinstance(old, zarr.Array)
-    options = dict(
-        shape=values.shape,
-        dtype=old.dtype,
-        chunks=old.chunks,
-        shards=old.shards,
-        fill_value=old.fill_value,
-        compressors=old.compressors,
-        serializer=old.serializer,
-    )
-    del group[name]
-    made = group.create_array(name, **options)
-    made[...] = values
+from ogquery.ld.store import StoreReader
 
 
 def _plant(
@@ -77,10 +60,9 @@ def _plant(
     variants["position"][:] = positions
     index = variants["cpra_index"]
     assert isinstance(index, zarr.Group)
-    first_keys, rows = layout.alid_keys(np.asarray(keys, dtype=str))
-    order = np.argsort(first_keys.view(layout.ALID_KEY_DTYPE).ravel(), kind="stable")
-    _replace(index, "cpra", first_keys[order].reshape(-1))
-    _replace(index, "row", rows[order].astype(np.int32))
+    index_keys, rows = cpra_index_of(np.asarray(keys, dtype=str))
+    write_like(index, "cpra", index_keys, like=index["cpra"])
+    write_like(index, "row", rows, like=index["row"])
     return path, held, opposite
 
 
