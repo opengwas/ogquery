@@ -15,6 +15,7 @@ from test_cpra_store import cpra_index_of, cpra_store, write_like
 
 import ogquery.ld
 from ogquery.alid import ReversedSnv
+from ogquery.cpra import format_cpra
 from ogquery.cpra_query import NotNormalCpra
 from ogquery.format import _forget_opened_forms
 from ogquery.ld.store import StoreReader
@@ -44,8 +45,8 @@ def _plant(
     ref, alt = ("AC", "GT") if mnv else (("GA", "G") if held_deletion else ("G", "GA"))
     if alleles is not None:
         ref, alt = alleles
-    held = f"{chrom}:{position}:{ref}:{alt}"
-    opposite = f"{chrom}:{position}:{alt}:{ref}"
+    held = format_cpra(chrom, position, ref, alt)
+    opposite = format_cpra(chrom, position, alt, ref)
     keys = np.asarray(variants["cpra"][:]).astype(object)
     refs = np.asarray(variants["ref"][:]).astype(object)
     alts = np.asarray(variants["alt"][:]).astype(object)
@@ -90,7 +91,7 @@ def test_nonminimal_indel_still_refused_before_missing_indel_exemption(tmp_path:
     path, insertion, _ = _plant(tmp_path / "nonminimal")
     chrom, position, _, _ = insertion.split(":")
     with ogquery.ld.open(path) as store, pytest.raises(NotNormalCpra):
-        store.has([f"{chrom}:{position}:GAA:GA"])
+        store.has([format_cpra(chrom, position, "GAA", "GA")])
 
 
 def test_true_snv_reverse_still_refused(tmp_path: Path) -> None:
@@ -109,7 +110,7 @@ def test_true_snv_reverse_still_refused(tmp_path: Path) -> None:
     )
     chrom, position, ref, alt = key.split(":")
     with ogquery.ld.open(path) as store, pytest.raises(ReversedSnv):
-        store.has([f"{chrom}:{position}:{alt}:{ref}"])
+        store.has([format_cpra(chrom, position, alt, ref)])
 
 
 def test_existing_mnv_reverse_policy_is_unchanged(tmp_path: Path) -> None:

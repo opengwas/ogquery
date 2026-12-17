@@ -555,14 +555,6 @@ def _hybrid_dense_declares_plane(release: Path) -> None:
     )
 
 
-def _hybrid_declares_no_n(release: Path) -> None:
-    _manifest_encoding(release / "manifest.json", lambda e: e.pop("n"))
-    _manifest_encoding(release / "dense" / "manifest.json", lambda e: e.pop("n_grid"))
-    shutil.rmtree(release / "data.zarr" / "ragged" / "n")
-    shutil.rmtree(release / "data.zarr" / "ragged" / "by_variant" / "n")
-    shutil.rmtree(release / "dense" / "data.zarr" / "n")
-
-
 @pytest.mark.parametrize(
     ("damage", "fault"),
     [
@@ -572,7 +564,7 @@ def _hybrid_declares_no_n(release: Path) -> None:
         (_hybrid_copy_int64, r"by_variant/n .*int64"),
         (_hybrid_root_declares_grid, r"root .*n_grid"),
         (_hybrid_dense_declares_plane, r"Dense Component .*declares an n plane"),
-        (_hybrid_declares_no_n, r"\bb\b.*variant_level.*declares no per-variant N"),
+        (drop_n, r"\bb\b.*variant_level.*declares no per-variant N"),
         (_hybrid_plane_absent, r"declares an n plane but .* no n array"),
         (_hybrid_copy_absent, r"by_variant/n is present on one side only"),
     ],
@@ -592,8 +584,7 @@ def test_a_dense_release_with_a_flagged_analysis_and_no_n_is_refused_on_opening(
     tmp_path: Path,
 ) -> None:
     release = _copy(DENSE, tmp_path)
-    _manifest_encoding(release / "manifest.json", lambda e: e.pop("n_grid"))
-    shutil.rmtree(release / "data.zarr" / "n")
+    drop_n(release)
     with pytest.raises(ValueError, match=r"\bb\b.*variant_level.*declares no per-variant N"):
         open_query(release).close()
 
