@@ -558,13 +558,13 @@ class Associations(Mapping[str, np.ndarray]):
     # ── the mapping view ────────────────────────────────────────────────────
 
     def _column_names(self) -> tuple[str, ...]:
-        n = ("n",) if self.n is not None else ()
+        n: tuple[str, ...] = ("n",) if self.n is not None else ()
         n = (*n, "n_basis") if self.n_basis is not None else n
         r2 = ("r2_code",) if self.r2_code is not None else ()
         return ("variant_index", "analysis_index", "z", "se", "eaf", *n, *r2, "status")
 
     def _keys(self) -> tuple[str, ...]:
-        n = ("n",) if self.n is not None else ()
+        n: tuple[str, ...] = ("n",) if self.n is not None else ()
         n = (*n, "n_basis") if self.n_basis is not None else n
         score = ("r2_pred",) if self.r2_code is not None else ()
         effective = (
