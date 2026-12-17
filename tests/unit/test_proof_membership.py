@@ -201,3 +201,49 @@ def test_the_scope_leaves_the_facade_it_came_from_as_it_was(tmp_path: Path) -> N
         with pytest.raises(ValueError, match="takes no limit"):
             scoped.top_hits(threshold=5e-4, limit=3)
         assert q.top_hits(threshold=5e-4, limit=3).count == 3
+
+
+class _Adapter:
+    """A `query=` opener's answer that wraps the native facade, as a caller's adapter does:
+    it answers `analysis` itself (counting the calls) and forwards every other public name,
+    and, with `private`, every private one too, the scope hook included."""
+
+    def __init__(self, path: Path, *, private: bool) -> None:
+        self._q = open_query(path)
+        self._private = private
+        self.asked = 0
+
+    def __enter__(self) -> _Adapter:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._q.close()
+
+    def analysis(self, *args: Any, **kwargs: Any) -> Any:
+        self.asked += 1
+        return self._q.analysis(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_") and not self._private:
+            raise AttributeError(name)
+        return getattr(self._q, name)
+
+
+@pytest.mark.parametrize("private", [False, True], ids=["public-only", "forwarding"])
+def test_a_query_adapter_is_projected_as_it_answers(private: bool) -> None:
+    """The documented `query=` opener keeps working (ogquery ADR 0001): an adapter that is
+    not the native facade is asked every question itself, and its answers are projected
+    as they come, rows of an Analysis the reference drops removed by the projection. The
+    scope hook is the native facade's own: never found through an adapter's forwarding,
+    which would answer from the facade behind it, past the adapter. On the unaltered
+    release the answers equal the native, scoped projection's."""
+    layout = "ragged_completed"
+    opened: list[_Adapter] = []
+
+    def query(path: Path) -> _Adapter:
+        opened.append(_Adapter(path, private=private))
+        return opened[-1]
+
+    got = digests.projected_arrays(RELEASES / layout, _reference(layout, without="b"), query=query)
+    assert digests.array_differences(_want(layout), got) == []
+    assert opened[0].asked > 0
