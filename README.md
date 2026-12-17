@@ -58,6 +58,18 @@ An association answer is a mapping of numpy arrays (`z`, `se`, `beta`, `pval`,
 `eaf`, `association_status`, `variant_index`, `analysis_index`); `lookup`,
 `analysis` and `range_phewas` are the other shapes (`ogquery.facade`).
 
+A release that keeps per-variant N adds `n`, the observed sample size, and a Dense or
+Hybrid one `n_basis` beside it: `stored`, `fallback` (a `variant_level` row with no stored
+N, which reads the Analysis's `sample_size`) or `analysis_level` (ADR 0006). A 0.4.0
+Reference-Completed release adds `r2_pred` and, on imputed rows only, `effective_n`: the
+Analysis's recorded `completion_reference_n` times the score, never returned as `n`.
+**Breaking for older completed releases** (opengwas/ogquery#66): one that records no
+`completion_reference_n` reads `sample_size` as the reference N only where both rules give
+it, where the release keeps no per-variant N or the Analysis is `analysis_level`. Any other
+imputed row, and one whose recorded value is blank, cut short or not spelt as opengwasdb
+writes it, is refused by name (`ogquery.associations.MissingSampleSize`) rather than given
+an `effective_n` the completion did not apply.
+
 **A 0.2.x or 0.1.0 release** answers its variants from `variants.tsv.gz`, a
 BGZF/tabix file that needs pysam. ogquery refuses to query one alone, with an
 error (`ogquery.release.VariantTableReaderRequired`) naming the release's
@@ -172,13 +184,20 @@ ogquery top-hits RELEASE --analysis ID --clump [--ld-store STORE] [--r2 R2] [--k
 
 Each row has its key (`alid` or `cpra`, as the release spells it), `z`, `se`, `p` and
 `association_status`: the names `ogquery ld clump` reads, so the output can be piped into it
-unchanged. `--clump` adds `lead_<key>`, the signed `r`, `clump_status`, `source` (`stored` or
-`computed`) and `ld_store` (the LD Store's name, `r2` and `kb`); `lead_<key>` and `r` are empty
-outside a clump. With none of `--ld-store`, `--r2`, `--kb` the stored Clumps are read; an Analysis
-with none and no `--ld-store` is refused. `--threshold` is the library's default, the stored tier, if not given; a Dense or Hybrid
-release refuses a tier it does not store, and a Ragged release scans for it. An unknown Analysis, a
-refused or unopenable release or LD Store, or `--ld-store`, `--r2` or `--kb` without `--clump`
-exits 2 with the reason on stderr.
+unchanged. A release that keeps sample sizes adds `n` before `association_status` (a Ragged
+release's `n` plane, or a Dense or Hybrid release's per-variant N), and a Dense or Hybrid one
+`n_basis` beside it; a row with no `n` writes `.`. `--clump` adds `lead_<key>`, the signed
+`r`, `clump_status`, `source` (`stored` or `computed`) and `ld_store` (the LD Store's name, `r2`
+and `kb`); `lead_<key>` and `r` are empty outside a clump. With none of `--ld-store`, `--r2`,
+`--kb` the stored Clumps are read; an Analysis with none and no `--ld-store` is refused.
+`--threshold` is the library's 5e-8 if not given. The hits are read from the tightest stored
+tier at or above it and cut there, so a Dense or Hybrid release answers any threshold its
+loosest stored tier covers and refuses a looser one, and a Ragged release scans for a threshold
+it has no tier for. An unknown Analysis; a refused or unopenable release or LD Store, a release
+whose query refuses its declarations (a `sample_size_scope` that is neither scope, or N
+declared where the layout keeps none) included; an imputed Top Hit whose Analysis records no
+usable reference N (`MissingSampleSize`); or `--ld-store`, `--r2` or `--kb` without `--clump`
+exits 2 with the reason on one stderr line, and writes nothing to stdout.
 
 A Top Hit whose `p` is missing is written as `nan`, and `ogquery ld clump` refuses that line,
 naming it, so such output does not feed `ld clump` unchanged.

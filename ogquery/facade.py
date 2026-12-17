@@ -921,16 +921,18 @@ class StoreQuery(_StoreQueryBase):
             if n_grid is None:
                 _refuse_flagged_without_n(self._analyses, store, source)
             else:
-                self._n_grid = self.n_grid()
+                self._n_grid = self._open_n_grid()
                 self._variant_level = _variant_level(self._analyses, n_grid, source)
 
     @property
     def _scored(self) -> bool:
         return self._grid.scored
 
-    def n_grid(self) -> DenseNGrid | None:
+    def _open_n_grid(self) -> DenseNGrid | None:
         """The `n` grid this grid's plan declares (`encoding.n_grid`), opened and checked
-        against the grid, or None for none: a Hybrid reads its Dense Component's."""
+        against the grid, or None for none: a Hybrid reads its Dense Component's. Private: the
+        grid's `read` takes rows and Analyses with no index space, so only the facade asks it,
+        with an answer's verified rows (`_stored_n`)."""
         declared = self.store.manifest.encoding.n_grid
         if declared is None:
             return None
@@ -1178,6 +1180,14 @@ class RaggedStoreQuery(_StoreQueryBase):
 
     def __init__(self, store: StoreRelease):
         self.store = store
+        # Only a Dense component declares an `n` grid; a Ragged release's N is its `n`
+        # plane's, so one that declares a grid is refused, not read without it (spec §6a).
+        if store.manifest.encoding.n_grid is not None:
+            raise ValueError(
+                f"Ragged Store Release {store.path}: it declares an n grid (encoding.n_grid), "
+                "which only a Dense component declares; a Ragged release keeps its N in "
+                "encoding.n (spec §6a)"
+            )
         self._variant_axis = store.variant_axis(aliases=False)
         self._reader = CsrReader.open(
             store.path,
@@ -1422,7 +1432,7 @@ class HybridStoreQuery(_StoreQueryBase):
             _refuse_flagged_without_n(self._analyses, store, f"Hybrid Store Release {store.path}")
         else:
             # The Overflow's plane was checked when its sequence opened (`RaggedCSRReader`).
-            self._n_grid = self._dense.n_grid()
+            self._n_grid = self._dense._open_n_grid()
             self._variant_level = _variant_level(
                 self._analyses, n_grid, f"Hybrid Store Release {store.path}"
             )
@@ -1542,8 +1552,11 @@ class HybridStoreQuery(_StoreQueryBase):
         if indexed_subset is not None:
             try:
                 return self._remap_dense(
-                    self._dense.analysis(
-                        analysis_id, observed_only=observed_only, indexed_subset=indexed_subset
+                    self._dense.analysis.unscored(  # type: ignore[attr-defined]
+                        self._dense,
+                        analysis_id,
+                        observed_only=observed_only,
+                        indexed_subset=indexed_subset,
                     )
                 )
             except IndexedSubsetError as exc:
@@ -1555,7 +1568,13 @@ class HybridStoreQuery(_StoreQueryBase):
                     self.store.path, self._dense.store.path, exc
                 ) from exc
         index = self._analysis_index(analysis_id)
-        dense = self._remap_dense(self._dense.analysis(analysis_id, observed_only=observed_only))
+        # Unscored: `effective_n` is derived once, from the merged rows this facade returns
+        # (`_finished`), not first by the Dense Component, before a scope drops its rows.
+        dense = self._remap_dense(
+            self._dense.analysis.unscored(  # type: ignore[attr-defined]
+                self._dense, analysis_id, observed_only=observed_only
+            )
+        )
         overflow = self._overflow_read(Cells.analysis(index), observed_only=observed_only)
         return Associations.concat([dense, overflow])
 

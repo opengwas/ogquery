@@ -208,11 +208,12 @@ class AnalysesIndex:
             top = max(self._by_index, default=-1)
             sizes = np.full(top + 1, np.nan, dtype=np.float64)
             recorded = self._records_column
+            sample_sizes = self.sample_sizes()
             for index, row in self._by_index.items():
                 if recorded:
                     sizes[index] = _recorded_reference_n(row) or np.nan
                 elif self._sample_size_is_reference(row, stores_n=stores_n):
-                    sizes[index] = _positive(_cell(row, "sample_size")) or np.nan
+                    sizes[index] = sample_sizes[index]
             self._reference_ns[stores_n] = sizes
         return self._reference_ns[stores_n]
 
@@ -221,6 +222,12 @@ class AnalysesIndex:
         row = self._by_index[index]
         if self._records_column:
             recorded = _shown(row, "completion_reference_n")
+            if not _states_a_scope(row):
+                return (
+                    f"{row['analysis_id']}, completion_reference_n {recorded} with "
+                    f"sample_size_scope {_scope(row)!r}, which is neither of "
+                    f"{sorted(SAMPLE_SIZE_SCOPES)}"
+                )
             return f"{row['analysis_id']}, completion_reference_n {recorded}"
         if self._sample_size_is_reference(row, stores_n=stores_n):
             return f"{row['analysis_id']}, sample_size {_shown(row, 'sample_size')}"
@@ -311,13 +318,24 @@ def _recorded_reference_n(row: Mapping[str, str | None]) -> float | None:
     An Analysis that keeps per-variant N (`variant_level`) records its largest stored N, a
     whole count its `n` plane can hold (at most `N_MAX`: `N_MISSING` is no N); an
     `analysis_level` one its `sample_size`, which may be fractional and no plane bounds.
-    None where it is not so spelt, or not `_positive`. Whether its `effective_n` is a
+    None where it is not so spelt, not `_positive`, or beside a `sample_size_scope` the
+    writer never states (`_states_a_scope`). Whether its `effective_n` is a
     float64 depends on each row's score, and is judged on the rows a read returns
     (`Associations.with_sample_sizes`)."""
     text = _cell(row, "completion_reference_n")
     value = _positive(text)
     if value is None or text != (str(int(value)) if value.is_integer() else repr(value)):
         return None
+    if not _states_a_scope(row):
+        return None
     if _scope(row) == "variant_level" and not (value.is_integer() and value <= N_MAX):
         return None
     return value
+
+
+def _states_a_scope(row: Mapping[str, str | None]) -> bool:
+    """Whether `sample_size_scope` is one the writer states, or blank, as a Ragged build may
+    leave it (opengwasdb's `build_besd` keeps the manifest's): any other text says nothing
+    of which rule spelt the Analysis's recorded reference N, so it records none."""
+    scope = _scope(row)
+    return scope in SAMPLE_SIZE_SCOPES or not scope

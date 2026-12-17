@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ogquery.analyses import UnknownAnalysisError
+from ogquery.associations import MissingSampleSize
 from ogquery.clumped_top_hits import (
     ClumpConfiguration,
     ClumpedTopHits,
@@ -37,7 +38,7 @@ from ogquery.clumped_top_hits import (
 from ogquery.encoding.plan import UnsupportedEncoding
 from ogquery.format import CpraNormalFormMismatch, UnsupportedFormatVersion
 from ogquery.ld_clump_cli import KEY_COLUMNS
-from ogquery.release import VariantTableReaderRequired, open_release
+from ogquery.release import open_release
 from ogquery.top_hits import MalformedClumps, UnstoredThresholdError
 
 if TYPE_CHECKING:
@@ -49,14 +50,22 @@ if TYPE_CHECKING:
 #: every `ValueError` or `KeyError` of a malformed manifest or release (`ReleaseIdUnknown`,
 #: `MalformedRsidIndex`, an unreadable manifest). Caught around `open_release` alone.
 OPENING_REFUSALS = (OSError, UnsupportedFormatVersion, UnsupportedEncoding, ValueError, KeyError)
+#: What refuses opening the release's query and axis, once `open_release` has read it: a
+#: `ValueError` naming a declaration the layout's facade refuses (a `sample_size_scope` that is
+#: neither scope, an `n` grid or plane the layout does not keep, or one its scopes disagree
+#: with; spec §6a, §8), `VariantTableReaderRequired` among them. A `KeyError` or `OSError`
+#: there is no refusal and is not translated.
+QUERY_REFUSALS = (ValueError,)
 #: What the library refuses a Top-Hit request with, beyond `Refusal` and `InputError`; they share
-#: no base class. `CpraNormalFormMismatch` is computed clumping's.
+#: no base class. `CpraNormalFormMismatch` is computed clumping's; `MissingSampleSize` is a
+#: returned imputed row whose Analysis records no usable reference N.
 REQUEST_REFUSALS = (
     UnstoredThresholdError,
     UnknownAnalysisError,
     ClumpUnavailable,
     MalformedClumps,
     CpraNormalFormMismatch,
+    MissingSampleSize,
 )
 _PLAIN = ("z", "se", "p", "association_status")
 #: The columns only some releases' answers carry, written before `association_status` when the
@@ -166,7 +175,7 @@ def run(arguments: argparse.Namespace) -> int:
         try:  # a 0.2 release with no Variant Table reader refuses its query and its axis
             query = stack.enter_context(release.query())
             axis = stack.enter_context(closing(release.variant_axis(aliases=False)))
-        except VariantTableReaderRequired as error:
+        except QUERY_REFUSALS as error:
             return _refused(f"cannot open {arguments.release}: {error}")
         key = next(c for c in axis.identity_columns if c in KEY_COLUMNS)
         ld_store = None

@@ -11,31 +11,14 @@ import shutil
 
 import pytest
 from contract_reader import RELEASES, open_query
-from zarr.storage import LocalStore
+from store_reads import METADATA_KEYS, store_reads
 
 from ogquery.top_hits import UnstoredThresholdError
-
-#: Store keys that hold Zarr metadata rather than chunk bytes, v2 and v3.
-METADATA_KEYS = (".zarray", ".zgroup", ".zattrs", ".zmetadata", "zarr.json")
 
 
 def _counting(monkeypatch) -> list[str]:
     """Record every metadata key read or probed through a LocalStore from now on."""
-    seen: list[str] = []
-
-    def counting(method: str) -> None:
-        original = getattr(LocalStore, method)
-
-        async def wrapper(self, key, *args, **kwargs):
-            if key.endswith(METADATA_KEYS):
-                seen.append(f"{method}:{key}")
-            return await original(self, key, *args, **kwargs)
-
-        monkeypatch.setattr(LocalStore, method, wrapper)
-
-    for method in ("get", "exists"):
-        counting(method)
-    return seen
+    return store_reads(monkeypatch, lambda key: key.endswith(METADATA_KEYS), probes=True)
 
 
 def test_a_release_without_a_top_hit_index_is_not_probed_for_one_again(tmp_path, monkeypatch):

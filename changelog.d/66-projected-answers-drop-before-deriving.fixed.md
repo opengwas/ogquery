@@ -6,6 +6,7 @@ or top-hit question there returned the rows of the Analyses the splice drops, so
 them with no usable reference N refused the question for every Analysis, though the
 projection would have dropped its rows. Every comparison is kept, no question is skipped
 and no limit applies before the projection; an imputed row of a kept Analysis with no
-usable reference N is refused by name as before, and an ordinary read is unchanged. A caller's `query=` adapter keeps working as before: one that is not the native facade
+usable reference N is refused by name as before, and an ordinary read is unchanged. A Hybrid's `analysis` derives them once, from its merged
+rows, as its other reads do: its Dense Component no longer scores the rows first. A caller's `query=` adapter keeps working as before: one that is not the native facade
 is asked every question itself and its answers are projected as they come, the scope
 applying to the native facade alone.

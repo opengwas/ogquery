@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ from release_edits import copy_release as _copy
 from release_edits import drop_n
 from release_edits import manifest_encoding as _manifest_encoding
 from release_edits import set_analysis as _set_analysis
+from store_reads import store_reads
 
 from ogquery.encoding.plan import N_MISSING
 from ogquery.hybrid import dense_to_shared_path
@@ -166,36 +167,10 @@ _N_CHUNK = re.compile(r"(^|/)n/(?!(zarr\.json|\.zarray|\.zattrs|\.zgroup)$)")
 
 @pytest.fixture
 def n_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
-    """Every N chunk read, as its path (the store's root and the key, `/`-separated): a spy
-    on the store itself, under every array read path zarr has (selections, `blocks`, masks,
-    asynchronous reads), so no path can read N unseen."""
-    reads: list[str] = []
-    store = zarr.storage.LocalStore
-
-    def record(self: Any, keys: Iterable[str]) -> None:
-        root = str(self.root).replace("\\", "/")
-        reads.extend(f"{root}/{key}" for key in keys if _N_CHUNK.search(key))
-
-    # Each of the store's reads, synchronous and asynchronous, single and ranged: a plain
-    # wrapper hands back what the read returns (a coroutine or an iterator alike).
-    def spying(read: Any) -> Any:
-        def spy(self: Any, key: str, *args: Any, **kw: Any) -> Any:
-            record(self, [key])
-            return read(self, key, *args, **kw)
-
-        return spy
-
-    for name in ("get", "get_sync", "get_ranges", "get_ranges_sync"):
-        monkeypatch.setattr(store, name, spying(getattr(store, name)))
-    partial = store.get_partial_values
-
-    def spy_partial(self: Any, prototype: Any, key_ranges: Any) -> Any:
-        key_ranges = list(key_ranges)
-        record(self, [key for key, _ in key_ranges])
-        return partial(self, prototype, key_ranges)
-
-    monkeypatch.setattr(store, "get_partial_values", spy_partial)
-    yield reads
+    """Every N chunk read, as its path (`store_reads`, the spy on the store itself, under
+    every array read path zarr has: selections, `blocks`, masks, asynchronous reads), so no
+    path can read N unseen."""
+    yield store_reads(monkeypatch, _N_CHUNK.search)
 
 
 @pytest.mark.parametrize(
@@ -577,6 +552,23 @@ def test_a_damaged_hybrid_is_refused_on_opening(
     release = _copy(HYBRID, tmp_path)
     damage(release)
     with pytest.raises(ValueError, match=fault):
+        open_query(release).close()
+
+
+@pytest.mark.parametrize("name", ["ragged_observed", "ragged_completed"])
+def test_a_ragged_release_declaring_an_n_grid_is_refused_on_opening(
+    tmp_path: Path, name: str
+) -> None:
+    """Only a Dense component declares `n_grid` (spec §6a): a Ragged release that declares it
+    is refused when it is opened, as a Hybrid root that declares it is (`root-grid` above),
+    never read as if the declaration were not there (final review of PR #72: `b` returned
+    331 rows without `n`)."""
+    release = _copy(RELEASES / name, tmp_path)
+    _manifest_encoding(
+        release / "manifest.json",
+        lambda e: e.update(n_grid={"kind": "uint32", "analysis_index": [1]}),
+    )
+    with pytest.raises(ValueError, match=r"Ragged .*declares an n grid \(encoding.n_grid\)"):
         open_query(release).close()
 
 

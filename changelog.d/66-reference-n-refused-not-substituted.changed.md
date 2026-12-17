@@ -8,7 +8,10 @@ round-tripping decimal (Python's `repr`, which writes an exponent only for a fra
 below 1e-4: `1e-05` reads), so `1_000`, a whole count with an exponent (`1e4`), `10000.0`
 and padded text are refused, as is a `variant_level` Analysis's value that is fractional or
 beyond `N_MAX` (4,294,967,294; 4,294,967,295 is `N_MISSING`), since its reference N is its
-largest stored N. A fractional `analysis_level` reference N, its `sample_size`, reads. That spelling
+largest stored N. A fractional `analysis_level` reference N, its `sample_size`, reads, as
+does one beside a blank `sample_size_scope`, which a Ragged build may leave; one beside a
+scope that is neither `variant_level` nor `analysis_level` is refused, since it says nothing
+of how the value was spelt. That spelling
 binds `completion_reference_n` alone: `sample_size` is read as before and as opengwasdb's
 engine reads it, any positive finite number (`+10000` and `10000.` are 10,000). An imputed row whose
 `effective_n` at its own score is past a float64 is refused by name, never infinity; a
