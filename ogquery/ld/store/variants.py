@@ -346,10 +346,11 @@ class VariantTable:
         """Refuse a key a store of this form could never hold under that spelling, rather than
         call it Absent. A sorted store refuses a reference-first indel ALID and an SNV ALID spelt
         with its alleles reversed; a CPRA store refuses a CPRA that is not normal by shape,
-        naming the trimmed one (ADR 0108 §9, item 5), and a substitution whose REF and ALT swapped
-        the store holds (`ReversedSnv`), since Absent would read as "not in the panel". An indel
-        whose swap the store holds is Absent: the swap is the other of an insertion and a
-        deletion, a different variant."""
+        naming the trimmed one (ADR 0108 §9, item 5), and a CPRA whose REF and ALT swapped the
+        store holds (`ReversedSnv`), since Absent would read as "not in the panel", unless it is a
+        pure left-anchored insertion or deletion: its swap is the other of the two, a different
+        variant, so it is Absent. A complex or right-anchored unequal replacement is refused like
+        a substitution."""
         if self._form == SORTED_FORM:
             where = f"the Store at {self.location}"
             refuse_reference_first_indel(key, where)
@@ -364,8 +365,13 @@ class VariantTable:
             raise NotNormalCpra(
                 key, f"{locus[0]}:{position}:{trimmed_ref}:{trimmed_alt}"
             )
-        if len(ref) != len(alt):
-            return  # an insertion and a deletion of the same bases are two CPRAs (opengwasdb#462)
+        if ref[0] == alt[0]:
+            # Normal by shape, the alleles share their first base only where one is that base
+            # alone: a pure left-anchored insertion or deletion (G:GA, GA:G). Its swap is the
+            # other of the two, a different variant at the same reference base, so the miss
+            # is Absent (opengwasdb#462, opengwas/ogquery#71). Any other swap names a
+            # different reference base at the position, and is a reversed spelling.
+            return
         swapped = parse_cpra(key).swapped()
         if self._found_rows([swapped])[0] >= 0:
             raise ReversedSnv(

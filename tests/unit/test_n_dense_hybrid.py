@@ -1,6 +1,6 @@
 """`n` from a Dense or a Hybrid Store Release (opengwas/ogquery#66, ADR 0006).
 
-The fixtures are opengwasdb's 0.4.0 contract bundle (`tests/contract/0.4.0`, version 5),
+The fixtures are opengwasdb's 0.4.0 contract bundle (`tests/contract/0.4.0`, version 9),
 read only. Its `dense_observed` keeps Analysis `b`'s per-variant N in the `n` grid
 (`b` is `sample_size_scope=variant_level`, `a` and `c` are not); its `hybrid_observed`
 keeps `b`'s N in its Dense Component's grid beside an all-missing Overflow plane, and `d`
@@ -25,6 +25,10 @@ import numpy as np
 import pytest
 import zarr
 from contract_reader import BUNDLES, open_query
+from release_edits import copy_release as _copy
+from release_edits import drop_n
+from release_edits import manifest_encoding as _manifest_encoding
+from release_edits import set_analysis as _set_analysis
 
 from ogquery.encoding.plan import N_MISSING
 from ogquery.hybrid import dense_to_shared_path
@@ -337,20 +341,60 @@ def test_a_ragged_release_reads_its_plane_as_before(
         assert any("/by_variant/n/" in path for path in n_reads), n_reads
 
 
+# ── completed: observed n beside effective_n ──────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["dense_completed", "hybrid_completed"])
+def test_a_completed_release_s_fallback_n_is_sample_size_not_the_reference_n(name: str) -> None:
+    """Bundle 9's completed releases keep `b`'s N and record its `completion_reference_n`,
+    9,800, beside its `sample_size`, 10,000. `n` is the observed sample size: a row of `b`
+    with no stored N (an observed row missing it, or an imputed row, whose grid cell holds
+    the missing code) falls back to `sample_size` (ADR 0006 §2), and the reference N is
+    `effective_n`'s alone, returned under its own name (§7; spec §8). Every read path."""
+    release = RELEASES / name
+    stored = _dense_stored(release) if name == "dense_completed" else _hybrid_stored(release)
+    with open_query(release) as q:
+        found = q.analysis("b")
+        _expect(found, stored)
+        imputed = found["association_status"] == "imputed"
+        assert imputed.any() and set(found["n_basis"][imputed].tolist()) == {"fallback"}
+        codes = np.rint(found["r2_pred"][imputed] * 254)
+        assert (found["effective_n"][imputed] == 9_800 * codes / 254).all()
+        ids = _ids(q, found.variant_index[imputed][:3])
+        _expect(q.lookup(ids, ["a", "b", "c"]), stored)
+        _expect(q.phewas(ids[0]), stored)
+        _expect(q.top_hits(threshold=5e-4), stored)
+
+
 # ── no N declared ─────────────────────────────────────────────────────────
+
+
+def _without_n(name: str, tmp_path: Path) -> Path:
+    """A copy of the 0.4.0 bundle's `name` that declares no per-variant N, as one built
+    before #585 does: no grid, no plane, and `b` `analysis_level`. Bundle 9's completed
+    releases keep `b`'s N, so the bundle itself holds no 0.4.0 Dense or Hybrid release
+    without N."""
+    release = _copy(RELEASES / name, tmp_path)
+    _set_analysis(release, "b", sample_size_scope="analysis_level")
+    drop_n(release)
+    return release
 
 
 @pytest.mark.parametrize(
     "release",
     [
-        RELEASES / "dense_completed",
-        RELEASES / "hybrid_completed",
+        "dense_completed",
+        "hybrid_completed",
         BUNDLES["0.3.0"] / "releases" / "dense_observed",
         BUNDLES["0.3.0"] / "releases" / "hybrid_observed",
     ],
-    ids=lambda p: f"{p.parents[1].name}/{p.name}",
+    ids=lambda p: f"0.4.0/{p}" if isinstance(p, str) else f"{p.parents[1].name}/{p.name}",
 )
-def test_a_release_declaring_no_n_answers_without_the_keys(release: Path) -> None:
+def test_a_release_declaring_no_n_answers_without_the_keys(
+    release: Path | str, tmp_path: Path
+) -> None:
+    if isinstance(release, str):
+        release = _without_n(release, tmp_path)
     with open_query(release) as q:
         ids = list(q.analyses_table())
         first = q.analyses_table()[ids[0]]["analysis_id"]
@@ -468,10 +512,6 @@ def _replace_array(group: Any, name: str, values: np.ndarray, **options: Any) ->
     made[...] = values
 
 
-def _manifest_encoding(path: Path, edit: Callable[[dict[str, Any]], None]) -> None:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    edit(data["encoding"])
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 def _hybrid_plane_float32(release: Path) -> None:
@@ -515,14 +555,6 @@ def _hybrid_dense_declares_plane(release: Path) -> None:
     )
 
 
-def _hybrid_declares_no_n(release: Path) -> None:
-    _manifest_encoding(release / "manifest.json", lambda e: e.pop("n"))
-    _manifest_encoding(release / "dense" / "manifest.json", lambda e: e.pop("n_grid"))
-    shutil.rmtree(release / "data.zarr" / "ragged" / "n")
-    shutil.rmtree(release / "data.zarr" / "ragged" / "by_variant" / "n")
-    shutil.rmtree(release / "dense" / "data.zarr" / "n")
-
-
 @pytest.mark.parametrize(
     ("damage", "fault"),
     [
@@ -532,7 +564,7 @@ def _hybrid_declares_no_n(release: Path) -> None:
         (_hybrid_copy_int64, r"by_variant/n .*int64"),
         (_hybrid_root_declares_grid, r"root .*n_grid"),
         (_hybrid_dense_declares_plane, r"Dense Component .*declares an n plane"),
-        (_hybrid_declares_no_n, r"\bb\b.*variant_level.*declares no per-variant N"),
+        (drop_n, r"\bb\b.*variant_level.*declares no per-variant N"),
         (_hybrid_plane_absent, r"declares an n plane but .* no n array"),
         (_hybrid_copy_absent, r"by_variant/n is present on one side only"),
     ],
@@ -552,8 +584,7 @@ def test_a_dense_release_with_a_flagged_analysis_and_no_n_is_refused_on_opening(
     tmp_path: Path,
 ) -> None:
     release = _copy(DENSE, tmp_path)
-    _manifest_encoding(release / "manifest.json", lambda e: e.pop("n_grid"))
-    shutil.rmtree(release / "data.zarr" / "n")
+    drop_n(release)
     with pytest.raises(ValueError, match=r"\bb\b.*variant_level.*declares no per-variant N"):
         open_query(release).close()
 
@@ -700,9 +731,9 @@ def test_the_top_hits_tsv_carries_n_and_its_basis(
 
 
 def test_the_top_hits_tsv_of_a_release_without_n_is_unchanged(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    release = RELEASES / "dense_completed"
+    release = _without_n("dense_completed", tmp_path)
     header, _ = _top_hits_tsv(capsys, str(release), "--analysis", "a", "--threshold", "5e-4")
     assert "n" not in header and "n_basis" not in header
 
@@ -710,21 +741,8 @@ def test_the_top_hits_tsv_of_a_release_without_n_is_unchanged(
 # ── helpers ───────────────────────────────────────────────────────────────
 
 
-def _copy(release: Path, tmp_path: Path) -> Path:
-    return Path(shutil.copytree(release, tmp_path / release.name))
 
 
-def _set_analysis(release: Path, analysis_id: str, **values: str) -> None:
-    path = release / "analyses.tsv"
-    lines = path.read_text(encoding="utf-8").split("\n")
-    columns = lines[0].lstrip("#").split("\t")
-    for i, line in enumerate(lines[1:], start=1):
-        cells = line.split("\t")
-        if line and not line.startswith("#") and cells[columns.index("analysis_id")] == analysis_id:
-            for column, value in values.items():
-                cells[columns.index(column)] = value
-            lines[i] = "\t".join(cells)
-    path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def _flag_with_column(

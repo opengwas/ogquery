@@ -95,12 +95,12 @@ def cpra_store(to: Path, *, form: object = None, insertion_at: int | None = None
     _rewrite(variants, "a2", "alt", np.array([r[2] for r in rows]))
     frequency = np.where(flipped, 1 - held.a1_frequency, held.a1_frequency).astype(np.float32)
     _rewrite(variants, "a1_frequency", "alt_frequency", frequency)
-    keys, first = layout.alid_keys(cpra)
-    order = np.argsort(keys.view(layout.ALID_KEY_DTYPE).ravel(), kind="stable")
+    keys, rows_of = cpra_index_of(cpra)
     index = variants.create_group("cpra_index")
     old = root["variants/alid_index"]
     assert isinstance(old, zarr.Group)
-    _rewrite_index(old, index, keys[order].reshape(-1), first[order].astype(np.int32))
+    write_like(index, "cpra", keys, like=old["alid"])
+    write_like(index, "row", rows_of, like=old["row"])
     del variants["alid_index"]
     shutil.rmtree(to / "variants" / "alid_mmap", ignore_errors=True)
     document = json.loads((to / "zarr.json").read_text(encoding="utf-8"))
@@ -115,23 +115,31 @@ def cpra_store(to: Path, *, form: object = None, insertion_at: int | None = None
     return to
 
 
-def _rewrite_index(
-    old: zarr.Group, new: zarr.Group, keys: np.ndarray[Any, Any], rows: np.ndarray[Any, Any]
-) -> None:
-    for name, made_name, values in (("alid", "cpra", keys), ("row", "row", rows)):
-        array = old[name]
-        assert isinstance(array, zarr.Array)
-        made = new.create_array(
-            made_name,
-            shape=values.shape,
-            dtype=array.dtype,
-            chunks=array.chunks,
-            shards=array.shards,
-            fill_value=array.fill_value,
-            compressors=array.compressors,
-            serializer=array.serializer,
-        )
-        made[...] = values
+def cpra_index_of(cpra: np.ndarray[Any, Any]) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """The CPRA index of an axis whose rows hold `cpra`: each key (`layout.alid_keys`) in
+    search order, and the row it names. The one writer of a test Store's index."""
+    keys, first = layout.alid_keys(cpra)
+    order = np.argsort(keys.view(layout.ALID_KEY_DTYPE).ravel(), kind="stable")
+    return keys[order].reshape(-1), first[order].astype(np.int32)
+
+
+def write_like(group: zarr.Group, name: str, values: np.ndarray[Any, Any], *, like: Any) -> None:
+    """`values` as `group`'s array `name`, stored as the array `like` is (dtype, chunks,
+    shards, fill value and codecs), in place of any array of that name."""
+    assert isinstance(like, zarr.Array)
+    options: dict[str, Any] = dict(
+        shape=values.shape,
+        dtype=like.dtype,
+        chunks=like.chunks,
+        shards=like.shards,
+        fill_value=like.fill_value,
+        compressors=like.compressors,
+        serializer=like.serializer,
+    )
+    if name in group:
+        del group[name]
+    made = group.create_array(name, **options)
+    made[...] = values
 
 
 @pytest.fixture(autouse=True)

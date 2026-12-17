@@ -246,9 +246,15 @@ def test_a_clumped_limit_judges_sample_sizes_only_of_the_rows_it_returns(
     _assign_ancestry(path, "a")
     table = path / "analyses.tsv"
     lines = table.read_text(encoding="utf-8").split("\n")
-    column = lines[0].lstrip("#").split("\t").index("sample_size")
+    header = lines[0].lstrip("#").split("\t")
+    # The column its reference N is read from: the Ragged fixture keeps per-variant N and
+    # records `completion_reference_n` (`format_0_4`); the others were completed at
+    # `sample_size`.
+    reference = (
+        "completion_reference_n" if "completion_reference_n" in header else "sample_size"
+    )
     cells = lines[1 + analysis].split("\t")
-    cells[column] = ""
+    cells[header.index(reference)] = ""
     lines[1 + analysis] = "\t".join(cells)
     table.write_text("\n".join(lines), encoding="utf-8")
     tier = zarr.open_group(path / "data.zarr", mode="r")["top_hits/p_5e_08"]
@@ -265,5 +271,5 @@ def test_a_clumped_limit_judges_sample_sizes_only_of_the_rows_it_returns(
         assert set(found.associations.analysis_index.tolist()) == {0}
         assert found.associations["effective_n"] is not None
         # Asked for in full, it is among the rows returned, and refused by name.
-        with pytest.raises(record.MissingSampleSize, match=f"{analysis} \\(b\\)"):
+        with pytest.raises(record.MissingSampleSize, match=f"{analysis} \\(b, {reference} ''\\)"):
             query.top_hits(clump=True)

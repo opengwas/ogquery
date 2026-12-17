@@ -378,9 +378,13 @@ class Tally:
 
 
 class MissingSampleSize(ValueError):
-    """An imputed row's Analysis records no positive `sample_size`, so its `effective_n`
-    cannot be stated. Completion refuses such an Analysis, so a Store holding one is damaged;
-    the read stops rather than return NaN where a number was owed (opengwasdb#556)."""
+    """An imputed row's Analysis records no positive reference N (its
+    `completion_reference_n`, or, in a release without that column, its `sample_size` where
+    both reference-N rules give it: `AnalysesIndex.reference_ns`), or one whose `effective_n`
+    at the row's score is past a float64, so its `effective_n` cannot be stated. Completion
+    refuses such an Analysis, so a Store holding one is damaged; the read stops rather than
+    return NaN or infinity where a number was owed, or a reference N the completion did not
+    apply (opengwasdb#556, #579)."""
 
 
 class InvalidAssociations(ValueError):
@@ -476,8 +480,12 @@ class Associations(Mapping[str, np.ndarray]):
     #: observed or missing row); None on a component that carries no score plane (0.3.x, or
     #: observed by construction). The `r2_pred` column decodes it. Not a key of the mapping view.
     r2_code: np.ndarray | None = None
-    #: Each Analysis's recorded `sample_size`, indexed by `analysis_index` (NaN where it records
-    #: none positive); set by `with_sample_sizes`. Not a key of the mapping view.
+    #: Each Analysis's **reference N**, indexed by `analysis_index`: the N its imputed rows'
+    #: `effective_n` is scaled from (`AnalysesIndex.reference_ns`: its recorded
+    #: `completion_reference_n`, or its `sample_size` only where that is the reference N; NaN
+    #: where there is no evidence of one). The name is older than the distinction and is kept,
+    #: as opengwasdb reads it; it is never the observed `n`'s fallback, which `with_n` is given
+    #: apart. Set by `with_sample_sizes`. Not a key of the mapping view.
     sample_sizes: np.ndarray | None = None
     #: Whether a `limit` left out rows the answer would otherwise hold: `top_hits` sets it (#59),
     #: and a read with no limit is never truncated. Not a key of the mapping view.
@@ -558,13 +566,13 @@ class Associations(Mapping[str, np.ndarray]):
     # ── the mapping view ────────────────────────────────────────────────────
 
     def _column_names(self) -> tuple[str, ...]:
-        n = ("n",) if self.n is not None else ()
+        n: tuple[str, ...] = ("n",) if self.n is not None else ()
         n = (*n, "n_basis") if self.n_basis is not None else n
         r2 = ("r2_code",) if self.r2_code is not None else ()
         return ("variant_index", "analysis_index", "z", "se", "eaf", *n, *r2, "status")
 
     def _keys(self) -> tuple[str, ...]:
-        n = ("n",) if self.n is not None else ()
+        n: tuple[str, ...] = ("n",) if self.n is not None else ()
         n = (*n, "n_basis") if self.n_basis is not None else n
         score = ("r2_pred",) if self.r2_code is not None else ()
         effective = (
@@ -610,8 +618,9 @@ class Associations(Mapping[str, np.ndarray]):
 
     @cached_property
     def effective_n(self) -> np.ndarray:
-        """`sample_size x r2_pred` on imputed rows, NaN elsewhere (float64). Needs the
-        Analyses' `sample_size` (`with_sample_sizes`); observed rows keep `n` as it is."""
+        """`reference N x r2_pred` on imputed rows, NaN elsewhere (float64). Needs each
+        Analysis's reference N (`sample_sizes`, set by `with_sample_sizes`); observed rows keep
+        `n` as it is."""
         if self.r2_code is None or self.sample_sizes is None:
             raise KeyError("effective_n")
         out = effective_n_of(self.sample_sizes[self.analysis_index.astype(np.int64)], self.r2_code)
@@ -632,18 +641,23 @@ class Associations(Mapping[str, np.ndarray]):
     def with_sample_sizes(
         self, sample_sizes: np.ndarray, analysis_id: Callable[[int], str] | None = None
     ) -> Associations:
-        """The same rows with each Analysis's recorded `sample_size` (indexed by
-        `analysis_index`, NaN where it records none positive), so `effective_n` can be read.
+        """The same rows with each Analysis's reference N (indexed by `analysis_index`, NaN
+        where it records none positive; `AnalysesIndex.reference_ns`), so `effective_n` can be
+        read. `analysis_id` names an Analysis in a refusal.
 
-        Refuses, by name, an imputed row whose Analysis has no positive `sample_size`.
-        A record without a score plane is returned as it is.
+        Refuses, by name, an imputed row whose Analysis has no positive reference N, or whose
+        `effective_n` at the row's own score (`effective_n_of`) is past a float64: never
+        infinity. Judged on the rows returned, so a row of an Analysis the answer does not
+        return refuses nothing. A record without a score plane is returned as it is.
         """
         if self.r2_code is None:
             return self
         sizes = np.asarray(sample_sizes, dtype=np.float64)
         imputed = self.status == Status.IMPUTED
         usable = sizes[self.analysis_index[imputed].astype(np.int64)]
-        bad = ~(usable > 0)
+        with np.errstate(over="ignore"):
+            stated = effective_n_of(usable, self.r2_code[imputed])
+        bad = ~(usable > 0) | np.isinf(stated)
         if np.any(bad):
             which = sorted({int(a) for a in self.analysis_index[imputed][bad]})
             named = ", ".join(
@@ -652,7 +666,9 @@ class Associations(Mapping[str, np.ndarray]):
             )
             raise MissingSampleSize(
                 f"{len(which)} Analysis(es) with imputed associations record no positive "
-                f"sample_size, so their effective_n cannot be stated (analysis_index "
+                "reference N (completion_reference_n where the release records that column, "
+                "else sample_size), or one whose effective_n at a returned row's score is past "
+                f"a float64, so their effective_n cannot be stated (analysis_index "
                 f"(analysis_id): {named}); a Reference-Completed Store never completes such "
                 "an Analysis"
             )
@@ -664,8 +680,10 @@ class Associations(Mapping[str, np.ndarray]):
         """The same rows with `n` and `n_basis`, by one rule (ADR 0006): a row of a
         `variant_level` Analysis (`variant_level`, by `analysis_index`) has its `stored` N, or,
         where that is NaN, its Analysis's `sample_size` (`FALLBACK`); a row of any other
-        Analysis has its Analysis's `sample_size` (`ANALYSIS_LEVEL`). `sample_sizes` is NaN
-        where an Analysis records none, and so is the `n` it gives: never a value invented.
+        Analysis has its Analysis's `sample_size` (`ANALYSIS_LEVEL`). The `sample_sizes`
+        argument is each Analysis's recorded `sample_size` (`AnalysesIndex.sample_sizes`), not
+        the reference N the record's own `sample_sizes` holds; NaN where an Analysis records
+        none, and so is the `n` it gives: never a value invented.
 
         `stored` is per row, NaN on a row of an Analysis that is not `variant_level` (no N
         array is read for one). `effective_n` is untouched (spec §12.2). A record that already

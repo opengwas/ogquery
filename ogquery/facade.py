@@ -85,6 +85,7 @@ Ragged/molecular-QTL releases populate.
 
 from __future__ import annotations
 
+import copy
 import logging
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -460,22 +461,57 @@ class _StoreQueryBase:
         raise NotImplementedError
 
     def _with_scores(self, found: Associations) -> Associations:
-        """An answer with `effective_n` made from each Analysis's recorded `sample_size`,
-        derived once, after the rows are chosen. An empty answer of a scored release still
-        carries the columns; an imputed row of an Analysis with no positive `sample_size`
-        is refused by name."""
+        """An answer with `effective_n` made from each Analysis's reference N
+        (`AnalysesIndex.reference_ns`), derived once, after the rows are chosen. An empty
+        answer of a scored release still carries the columns; an imputed row of an Analysis
+        with no usable reference N is refused by name."""
         if not self._scored:
             return found
         if found.r2_code is None:
             found = found.unscored_as_observed()
+        stores_n = self._stores_n
         return found.with_sample_sizes(
-            self._analyses.sample_sizes(), lambda i: dict(self._analyses.items())[i]["analysis_id"]
+            self._analyses.reference_ns(stores_n=stores_n),
+            lambda i: self._analyses.describe_reference_n(i, stores_n=stores_n),
         )
+
+    @property
+    def _stores_n(self) -> bool:
+        """Whether the release declares per-variant N: a Dense grid (`encoding.n_grid`), or a
+        Ragged or Hybrid root's plane (`encoding.n`). Without it no Analysis keeps any."""
+        encoding = self.store.manifest.encoding
+        return encoding.n is not None or encoding.n_grid is not None
 
     def _finished(self, found: Associations) -> Associations:
         """An answer whose rows are chosen, given what is derived from them: `effective_n`
-        (`_with_scores`) and `n` (`_with_n`)."""
+        (`_with_scores`) and `n` (`_with_n`). A facade `_answering_only` some Analyses drops
+        every other Analysis's rows first, so nothing is derived from a row it drops."""
+        if self._kept_analyses is not None:
+            kept = self._kept_analyses[found.analysis_index.astype(np.int64)]
+            found = found.take(np.flatnonzero(kept))
         return self._with_n(self._with_scores(found))
+
+    #: Whether each Analysis's rows, by `analysis_index`, are kept by every answer
+    #: (`_answering_only`); None on an ordinary facade, which answers every Analysis it is
+    #: asked about.
+    _kept_analyses: np.ndarray | None = None
+
+    def _answering_only(self, kept: np.ndarray) -> Self:
+        """This facade, its every association answer cut to the rows of the Analyses `kept`
+        marks (bool, by `analysis_index`) before anything is derived from them: the source
+        side of a splice's answer proof (`ogquery.digests.projected_arrays`, opengwasdb ADR
+        0112 §8b), which compares only the rows of the Analyses the splice keeps, as the
+        projection maps them (`digests._Projector.analyses`). A row of another Analysis --
+        one the splice drops -- is never scored, so its Analysis's missing or malformed
+        reference N cannot stop the proof; a kept Analysis's imputed row with none is
+        refused by name as an ordinary read refuses it.
+
+        The same readers, the same questions; this facade is not changed, and the one
+        returned takes no `limit`: a limit before the cut could hide a kept Analysis's row
+        that a dropped one displaced."""
+        scoped = copy.copy(self)
+        scoped._kept_analyses = np.asarray(kept, dtype=bool)
+        return scoped
 
     def _with_n(self, found: Associations) -> Associations:
         """An answer with `n` and `n_basis` (`Associations.with_n`), on a release declaring
@@ -683,6 +719,11 @@ class _StoreQueryBase:
         any hit out. A clumped result is in genomic order and applies the limit to complete
         clumps and individual rows outside any clump.
         """
+        if limit is not None and self._kept_analyses is not None:
+            raise ValueError(
+                "a facade answering only some Analyses takes no limit: the limit would apply "
+                "before their rows are cut from the others (`_answering_only`)"
+            )
         if not clump:
             if clump_options is not None:
                 raise ValueError("clump_options requires clump=True")

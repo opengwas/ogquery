@@ -48,6 +48,7 @@ from typing import Any
 import numpy as np
 import zarr
 from format_0_2 import _alids, _restamp
+from release_edits import record_reference_n
 
 from ogquery.alid_sidecar import AlidSidecar, write_alid_sidecar
 from ogquery.cpra import trim_alleles
@@ -218,6 +219,8 @@ def as_0_4(
         _restamp_manifest(release / "dense" / "manifest.json")
     if scores:
         _record_sample_sizes(release)
+    if scores and manifest.get("primary_layout") == "ragged":
+        _record_largest_n(release)
     for zarr_root in (release / "data.zarr", release / "dense" / "data.zarr"):
         for subset in sorted((zarr_root / "indexed_subsets").glob("*/zarr.json")):
             _restamp(subset, "source_format_version", "0.4.0")
@@ -430,6 +433,24 @@ def _record_sample_sizes(release: Path) -> None:
                 cells[size] = str(SAMPLE_SIZES[int(cells[0])])
             lines[i] = "\t".join(cells)
     path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _record_largest_n(release: Path) -> None:
+    """Record `completion_reference_n` for the completed Ragged fixture at `release`, as a
+    0.4.0 completion since opengwasdb#587 does: each Analysis keeps per-variant N in its
+    plane (`_add_n_plane`), so its reference N is the largest N it stores. Without it the
+    fixture would be a completion whose reference N no evidence states, which the reader
+    refuses (opengwasdb#579)."""
+    from ogquery.encoding.plan import N_MISSING
+
+    ragged = zarr.open_group(str(release / "data.zarr"), mode="r")["ragged"]
+    offsets = np.asarray(ragged["offsets"][:])
+    n = np.asarray(ragged["n"][:])
+    largest = []
+    for a in range(len(offsets) - 1):
+        held = n[int(offsets[a]) : int(offsets[a + 1])]
+        largest.append(int(held[held != N_MISSING].max()))
+    record_reference_n(release, [str(n) for n in largest])
 
 
 def _rsid_numbers_of_table(release: Path) -> list[int | None]:

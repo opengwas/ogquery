@@ -112,6 +112,11 @@ EXEMPT: dict[str, str] = {
     "ogquery.associations.record.Inspection.of": _SELECTOR,
     "ogquery.associations.record.Associations.take": _OWN,
     "ogquery.associations.dense_n.DenseNGrid.read": _STORED_N,
+    "ogquery.analyses.AnalysesIndex.describe_reference_n": (
+        "names an Analysis in a refusal's message only, asked by `_with_scores` with the "
+        "`analysis_index` of an imputed row of an answer already verified in this release's "
+        "spaces (`_stamped`); it reads nothing"
+    ),
     "ogquery.associations.record.Inspection.take": _OWN,
     "ogquery.cpra.CpraSnvs.result": _OWN,
     "ogquery.csr.RaggedCSRReader.analysis_index_at": _POSITIONS,
