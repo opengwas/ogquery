@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pytest
 import zarr
+from release_edits import set_analysis
 from test_r2_pred_read import _plant
 
 import ogquery.associations.record as record
@@ -244,19 +245,14 @@ def test_a_clumped_limit_judges_sample_sizes_only_of_the_rows_it_returns(
     path = copy_built_0_4(layout)
     _, analysis = _plant(path, layout)
     _assign_ancestry(path, "a")
-    table = path / "analyses.tsv"
-    lines = table.read_text(encoding="utf-8").split("\n")
-    header = lines[0].lstrip("#").split("\t")
+    header = (path / "analyses.tsv").read_text(encoding="utf-8").split("\n")[0].split("\t")
     # The column its reference N is read from: the Ragged fixture keeps per-variant N and
     # records `completion_reference_n` (`format_0_4`); the others were completed at
     # `sample_size`.
     reference = (
         "completion_reference_n" if "completion_reference_n" in header else "sample_size"
     )
-    cells = lines[1 + analysis].split("\t")
-    cells[header.index(reference)] = ""
-    lines[1 + analysis] = "\t".join(cells)
-    table.write_text("\n".join(lines), encoding="utf-8")
+    set_analysis(path, "b", **{reference: ""})
     tier = zarr.open_group(path / "data.zarr", mode="r")["top_hits/p_5e_08"]
     imputed = np.asarray(tier["r2_pred"][:]) != 255
     assert imputed.sum() == 1

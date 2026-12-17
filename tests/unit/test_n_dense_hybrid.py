@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ from release_edits import copy_release as _copy
 from release_edits import drop_n
 from release_edits import manifest_encoding as _manifest_encoding
 from release_edits import set_analysis as _set_analysis
+from store_reads import store_reads
 
 from ogquery.encoding.plan import N_MISSING
 from ogquery.hybrid import dense_to_shared_path
@@ -166,36 +167,10 @@ _N_CHUNK = re.compile(r"(^|/)n/(?!(zarr\.json|\.zarray|\.zattrs|\.zgroup)$)")
 
 @pytest.fixture
 def n_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
-    """Every N chunk read, as its path (the store's root and the key, `/`-separated): a spy
-    on the store itself, under every array read path zarr has (selections, `blocks`, masks,
-    asynchronous reads), so no path can read N unseen."""
-    reads: list[str] = []
-    store = zarr.storage.LocalStore
-
-    def record(self: Any, keys: Iterable[str]) -> None:
-        root = str(self.root).replace("\\", "/")
-        reads.extend(f"{root}/{key}" for key in keys if _N_CHUNK.search(key))
-
-    # Each of the store's reads, synchronous and asynchronous, single and ranged: a plain
-    # wrapper hands back what the read returns (a coroutine or an iterator alike).
-    def spying(read: Any) -> Any:
-        def spy(self: Any, key: str, *args: Any, **kw: Any) -> Any:
-            record(self, [key])
-            return read(self, key, *args, **kw)
-
-        return spy
-
-    for name in ("get", "get_sync", "get_ranges", "get_ranges_sync"):
-        monkeypatch.setattr(store, name, spying(getattr(store, name)))
-    partial = store.get_partial_values
-
-    def spy_partial(self: Any, prototype: Any, key_ranges: Any) -> Any:
-        key_ranges = list(key_ranges)
-        record(self, [key for key, _ in key_ranges])
-        return partial(self, prototype, key_ranges)
-
-    monkeypatch.setattr(store, "get_partial_values", spy_partial)
-    yield reads
+    """Every N chunk read, as its path (`store_reads`, the spy on the store itself, under
+    every array read path zarr has: selections, `blocks`, masks, asynchronous reads), so no
+    path can read N unseen."""
+    yield store_reads(monkeypatch, _N_CHUNK.search)
 
 
 @pytest.mark.parametrize(

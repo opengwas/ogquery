@@ -72,6 +72,9 @@ def test_one_indel_does_not_turn_the_distinct_absent_indel_into_reversed_snv(
     tmp_path: Path,
     held_deletion: bool,
 ) -> None:
+    """An insertion and a deletion of the same bases are two CPRAs, not two spellings of one:
+    a store holding only one reports the other Absent rather than refusing it as reversed
+    (opengwasdb-stores' OGS-00033 clump: `8:19976821:TCA:T` against a panel's `T:TCA`)."""
     path, held, absent = _plant(tmp_path / "one-indel", held_deletion=held_deletion)
     with ogquery.ld.open(path) as store:
         assert store.has([held]).tolist() == [True]

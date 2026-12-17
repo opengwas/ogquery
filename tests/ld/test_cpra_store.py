@@ -51,27 +51,14 @@ def _cpras() -> dict[tuple[str, int, frozenset[str]], tuple[str, str, str]]:
 
 
 def _rewrite(group: zarr.Group, old: str, new: str, values: np.ndarray[Any, Any]) -> None:
-    """The array `old` of `group` rewritten as `new` holding `values`, its codecs and shape kept."""
-    array = group[old]
-    assert isinstance(array, zarr.Array)
-    made = group.create_array(
-        new,
-        shape=array.shape,
-        dtype=array.dtype,
-        chunks=array.chunks,
-        shards=array.shards,
-        fill_value=array.fill_value,
-        compressors=array.compressors,
-        serializer=array.serializer,
-    )
-    made[...] = values
+    """The array `old` of `group` rewritten as `new` holding `values`, stored as `old` was
+    (`write_like`)."""
+    write_like(group, new, values, like=group[old])
     del group[old]
 
 
-def cpra_store(to: Path, *, form: object = None, insertion_at: int | None = None) -> Path:
-    """The Test Store relabelled as a 0.3.0 CPRA store at `to` (module docstring). With
-    `insertion_at`, that row is relabelled an insertion of `CA` after its REF, so the store holds
-    an indel whose swap is the deletion at the same locus."""
+def cpra_store(to: Path, *, form: object = None) -> Path:
+    """The Test Store relabelled as a 0.3.0 CPRA store at `to` (module docstring)."""
     shutil.copytree(TEST_STORE, to)
     root = zarr.open_group(to, mode="a")
     variants = root["variants"]
@@ -85,9 +72,6 @@ def cpra_store(to: Path, *, form: object = None, insertion_at: int | None = None
         known[(str(c), int(p), frozenset((str(a), str(b))))]
         for c, p, a, b in zip(held.chrom, held.position, held.a1, held.a2, strict=True)
     ]
-    if insertion_at is not None:
-        chrom, pos, ref, _ = rows[insertion_at][0].split(":")
-        rows[insertion_at] = (f"{chrom}:{pos}:{ref}:{ref}CA", ref, f"{ref}CA")
     cpra = np.array([r[0] for r in rows])
     flipped = np.array([r[2] != str(a1) for r, a1 in zip(rows, held.a1, strict=True)])
     _rewrite(variants, "alid", "cpra", cpra)
@@ -224,21 +208,6 @@ def test_a_cpra_store_refuses_the_swapped_cpra_it_holds_and_reports_another_abse
     assert not any(k.startswith("22:1:") for k in held)
     absent = "22:1:C:A"
     assert store.has([absent]).tolist() == [False]
-
-
-def test_a_cpra_store_reports_the_deletion_absent_where_it_holds_the_insertion(
-    tmp_path: Path,
-) -> None:
-    """An insertion and a deletion of the same bases are two CPRAs, not two spellings of one: a
-    store holding only `T:TCA` reports `TCA:T` Absent rather than refusing it as reversed
-    (opengwasdb-stores' OGS-00033 clump: `8:19976821:TCA:T` against a panel's `T:TCA`)."""
-    path = cpra_store(tmp_path / "store", insertion_at=0)
-    store = ogquery.ld.open(path)
-    insertion = str(zarr.open_group(path, mode="r")["variants/cpra"][0])
-    chrom, pos, ref, alt = insertion.split(":")
-    assert len(ref) == 1 and alt == f"{ref}CA"
-    assert store.has([insertion]).tolist() == [True]
-    assert store.has([f"{chrom}:{pos}:{alt}:{ref}"]).tolist() == [False]
 
 
 def test_an_old_store_still_reads_as_sorted() -> None:
