@@ -1,0 +1,198 @@
+"""A splice's answer proof reads its source only at the Analyses the splice keeps
+(ogquery#66; opengwasdb ADR 0112 §8b: "SOURCE's rows for kept Analyses must equal the
+spliced release's").
+
+`projected_arrays` and `release_answers` with a `reference` ask a release the reference's
+questions and project each answer onto the reference's index space. A row of an Analysis
+the reference does not map is dropped by that projection; it is dropped **before**
+anything is derived from it (`effective_n`, `n`, `n_basis`), so an Analysis the splice drops
+cannot stop the proof with a refusal that belongs to it alone. A row the reference keeps is
+derived exactly as an ordinary read derives it: an imputed row of a kept Analysis with no
+usable reference N is still refused by name, and an ordinary read of the release refuses
+every such row as before.
+
+The fixtures are opengwasdb's 0.4.0 contract bundle, copied, with Analysis `b`'s reference
+N made unusable: its recorded `completion_reference_n` blanked (every layout), or the
+column removed from a Dense or Hybrid release that keeps `b`'s per-variant N, the older
+source of opengwasdb's two splice cases. The oracle is the unaltered release's projection
+onto the same reference.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from contract_reader import BUNDLES, open_query
+from release_edits import copy_release, drop_column, set_analysis
+from test_digest_projection import swapped
+
+import ogquery.associations.record as record
+from ogquery import digests
+
+RELEASES = BUNDLES["0.4.0"] / "releases"
+LAYOUTS = ["dense_completed", "ragged_completed", "hybrid_completed"]
+#: How `b`'s reference N is made unusable: its recorded value blanked, or (a release keeping
+#: `b`'s per-variant N) the column removed, which no rule can read past.
+BREAKS = [(layout, "blank") for layout in LAYOUTS] + [
+    ("dense_completed", "strip"),
+    ("hybrid_completed", "strip"),
+]
+#: The dropped cases, one per layout: the column removed where the release keeps `b`'s N
+#: (opengwasdb's older source), the value blanked in the Ragged fixture.
+DROPPED = [
+    ("dense_completed", "strip"),
+    ("ragged_completed", "blank"),
+    ("hybrid_completed", "strip"),
+]
+
+
+#: What the projected tables lose besides: a release stripped of the column lacks it in
+#: `analyses.tsv`, which the comparison reports, and nothing else.
+_TABLE = {"blank": [], "strip": ["tables/analyses_table/completion_reference_n"]}
+
+
+def _broken(layout: str, how: str, tmp_path: Path) -> Path:
+    release = copy_release(RELEASES / layout, tmp_path)
+    if how == "blank":
+        set_analysis(release, "b", completion_reference_n="")
+    else:
+        drop_column(release, "completion_reference_n")
+    return release
+
+
+def _reference(layout: str, *, without: str | None = None) -> digests.Reference:
+    with open_query(RELEASES / layout) as q:
+        reference = digests.reference_of(q)
+    if without is None:
+        return reference
+    return replace(
+        reference,
+        analyses={a: i for a, i in reference.analyses.items() if a != without},
+        ids=[a for a in reference.ids if a != without],
+    )
+
+
+def _imputed_b_variant(release: Path) -> str:
+    """A variant at which `b` has an imputed row, by its CPRA: what an ordinary read of the
+    broken release must still refuse."""
+    with open_query(RELEASES / release.name) as q:
+        found = q.analysis("b")
+        at = int(found.variant_index[found["association_status"] == "imputed"][0])
+        return str(q.variants_table()[at]["cpra"])
+
+
+def _derived(found: dict[str, dict[str, Any]]) -> int:
+    """How many projected association answers carry an imputed row with its derived
+    `effective_n`: the comparison must have something to compare."""
+    count = 0
+    for answers in found.values():
+        for answer in answers.values():
+            if isinstance(answer, dict) and "effective_n" in answer:
+                imputed = np.asarray(answer["association_status"]) == "imputed"
+                count += int(np.isfinite(np.asarray(answer["effective_n"])[imputed]).any())
+    return count
+
+
+@cache
+def _want(layout: str) -> dict[str, dict[str, Any]]:
+    """The unaltered release's projection onto its own reference without `b`: the oracle."""
+    return digests.projected_arrays(RELEASES / layout, _reference(layout, without="b"))
+
+
+@pytest.mark.parametrize(("layout", "how"), DROPPED)
+def test_a_dropped_analysis_with_no_usable_reference_n_does_not_stop_the_proof(
+    layout: str, how: str, tmp_path: Path
+) -> None:
+    """The reproduction: a projected PheWAS, range and top-hit question of the whole release
+    read `b`'s imputed rows and refused them, though the reference does not map `b`. Now
+    every answer equals the unaltered release's, its derived columns included."""
+    broken = _broken(layout, how, tmp_path)
+    got = digests.projected_arrays(broken, _reference(layout, without="b"))
+    assert digests.array_differences(_want(layout), got) == _TABLE[how]
+    assert _derived(got)
+
+
+def test_the_projected_digests_drop_the_analysis_before_deriving_too(tmp_path: Path) -> None:
+    """`release_digests` with a reference walks the same questions through the same scope."""
+    reference = _reference("dense_completed", without="b")
+    digested = digests.differences(
+        digests.release_digests(RELEASES / "dense_completed", reference=reference),
+        digests.release_digests(_broken("dense_completed", "blank", tmp_path), reference=reference),
+    )
+    assert digested == []
+
+
+@pytest.mark.parametrize(("layout", "how"), BREAKS)
+def test_a_kept_analysis_with_no_usable_reference_n_still_stops_the_proof(
+    layout: str, how: str, tmp_path: Path
+) -> None:
+    """A row the reference keeps is derived as an ordinary read derives it: `b`'s imputed
+    rows are refused by name, by the projected proof and by every ordinary read that returns
+    one (the bundle's Top-Hit tiers hold no imputed cell, so a top-hit read returns none)."""
+    broken = _broken(layout, how, tmp_path)
+    with pytest.raises(record.MissingSampleSize, match=r"\(b\)|1 \(b, "):
+        digests.projected_arrays(broken, _reference(layout))
+    with pytest.raises(record.MissingSampleSize, match=r"\(b\)|1 \(b, "):
+        digests.release_answers(broken, reference=_reference(layout))
+    cpra = _imputed_b_variant(broken)
+    with open_query(broken) as q:
+        for read in (lambda: q.phewas(cpra), lambda: q.lookup([cpra], ["a", "b"]),
+                     lambda: q.analysis("b"), lambda: q.range_phewas(*_span(q, cpra))):
+            with pytest.raises(record.MissingSampleSize):
+                read()
+
+
+def _span(q: Any, cpra: str) -> tuple[str, int, int]:
+    row = next(iter(q.variants([cpra]).values()))
+    return str(row["chromosome"]), int(row["position"]), int(row["position"])
+
+
+def test_a_dropped_analysis_is_dropped_under_swapped_numbering_too(tmp_path: Path) -> None:
+    """The release reads `a` and `b` the other way round (`swapped`): the scope follows the
+    `analysis_id`, never an index, so `b` is still the one dropped, and the answers equal
+    the unaltered release's."""
+    layout = "dense_completed"
+    broken = _broken(layout, "strip", tmp_path)
+    reference = _reference(layout, without="b")
+    got = digests.projected_arrays(broken, reference, query=lambda p: swapped(p))
+    assert digests.array_differences(_want(layout), got) == _TABLE["strip"]
+
+
+
+
+def test_the_scoped_proof_still_sees_a_kept_analysis_s_n_change(tmp_path: Path) -> None:
+    """The mutation the proof exists to catch, under the scope and swapped numbering: `b`
+    dropped and unreadable, and the kept `a` (observed and imputed rows mixed) recording
+    another reference N and `c` another `sample_size`. Every answer holding their rows
+    reports `effective_n` (`a`'s imputed rows) and `n` (`c`'s rows), and nothing else does."""
+    broken = _broken("dense_completed", "blank", tmp_path)
+    set_analysis(broken, "a", completion_reference_n="12000")
+    set_analysis(broken, "c", sample_size="20000")
+    reference = _reference("dense_completed", without="b")
+    got = digests.projected_arrays(broken, reference, query=lambda p: swapped(p))
+    found = digests.array_differences(_want("dense_completed"), got)
+    fields = {d.rsplit("/", 1)[1] for d in found if not d.startswith("tables/")}
+    assert fields == {"effective_n", "n"}
+    assert "tables/analyses_table/completion_reference_n" in found
+    assert "tables/analyses_table/sample_size" in found
+    assert {"shapes/analysis/a/all/effective_n", "shapes/lookup/all/n"} <= set(found)
+
+
+def test_the_scope_leaves_the_facade_it_came_from_as_it_was(tmp_path: Path) -> None:
+    """`_answering_only` returns another facade: the one it was asked of still refuses `b`'s
+    imputed rows, and the scoped one takes no limit, which would apply before the cut."""
+    broken = _broken("dense_completed", "blank", tmp_path)
+    cpra = _imputed_b_variant(broken)
+    with open_query(broken) as q:
+        scoped = q._answering_only(["a", "c"])
+        assert set(scoped.phewas(cpra).analysis_index.tolist()) <= {0, 2}
+        with pytest.raises(record.MissingSampleSize):
+            q.phewas(cpra)
+        with pytest.raises(ValueError, match="takes no limit"):
+            scoped.top_hits(threshold=5e-4, limit=3)
+        assert q.top_hits(threshold=5e-4, limit=3).count == 3

@@ -49,7 +49,11 @@ def swapped(path: Path, a: int = 0, b: int = 1) -> Any:
     def associations(name: str) -> Any:
         def ask(self: Any, *args: Any, **kwargs: Any) -> Associations:
             found = getattr(base, name)(self, *args, **kwargs)
-            return replace(found, analysis_index=flip(found.analysis_index))
+            sizes = found.sample_sizes
+            if sizes is not None:
+                # Per Analysis, as a release built with the two exchanged would hold them.
+                sizes = sizes[flip(np.arange(len(sizes)))]
+            return replace(found, analysis_index=flip(found.analysis_index), sample_sizes=sizes)
 
         return ask
 
