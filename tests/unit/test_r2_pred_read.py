@@ -18,7 +18,14 @@ import pytest
 import zarr
 from contract_reader import BUNDLES, RELEASES, open_query
 from format_0_4 import cpras, source_n
-from release_edits import copy_release, cut_row, drop_column, drop_n, set_analysis
+from release_edits import (
+    copy_release,
+    cut_row,
+    drop_column,
+    drop_n,
+    record_reference_n,
+    set_analysis,
+)
 
 import ogquery.associations.record as record
 import ogquery.encoding.plan as plan
@@ -198,19 +205,6 @@ def test_an_analysis_reads_its_imputed_rows_with_score_and_effective_n(
             assert np.isnan(v["r2_pred"]) and np.isnan(v["effective_n"]), cell
 
 
-def _record_reference_n(release: Path, reference_n: list[str]) -> None:
-    """The release's `analyses.tsv` with `completion_reference_n` set, one per row: the
-    column is appended, or replaced where the fixture records one."""
-    table = release / "analyses.tsv"
-    lines = [line.split("\t") for line in table.read_text(encoding="utf-8").split("\n") if line]
-    if "completion_reference_n" not in lines[0]:
-        lines = [[*lines[0], "completion_reference_n"], *[[*cells, ""] for cells in lines[1:]]]
-    at = lines[0].index("completion_reference_n")
-    for cells, n in zip(lines[1:], reference_n, strict=True):
-        cells[at] = n
-    table.write_text("\n".join("\t".join(c) for c in lines) + "\n", encoding="utf-8")
-
-
 def test_effective_n_is_stated_from_the_recorded_reference_n(
     completed: tuple[str, Path],
 ) -> None:
@@ -229,7 +223,7 @@ def test_effective_n_is_stated_from_the_recorded_reference_n(
     # its sample_size, as a completion writes it for an Analysis that keeps no N.
     scaled = imputed[0]
     reference = [n * 3 // 10 if i == scaled else n for i, n in enumerate(sizes)]
-    _record_reference_n(release, [_spell(n) for n in reference])
+    record_reference_n(release, [_spell(n) for n in reference])
     with open_query(release) as q:
         got: dict[tuple[int, int], dict[str, Any]] = {}
         for row in q.analyses_table().values():
@@ -249,7 +243,8 @@ def _spell(n: float) -> str:
 #: numbers the writer never spells -- Python's underscores, an exponent on a whole count, a
 #: trailing `.0`, padding -- or whose `effective_n` (reference N x code) no float64 holds.
 UNUSABLE = [
-    "", "0", "-5000", "nan", "inf", "10k", "1_000", "1e4", "10000.0", " 10000",
+    "", "0", "-5000", "nan", "inf", "10k", "1_000", "1e4", "10000.0", " 10000", "+10000",
+    "10000.",
     "1e308", "1" + "0" * 306, "1" + "0" * 400,
     # As the writer spells 1e306: canonical and finite, but 1e306 x 254 is no float64.
     str(int(1e306)),
@@ -269,7 +264,7 @@ def test_an_imputed_row_whose_recorded_reference_n_is_unusable_is_refused_not_gi
     sizes = _sizes(release)
     want = _expected(release, layout)
     target = sorted({analysis for _, analysis in want})[0]
-    _record_reference_n(
+    record_reference_n(
         release, [recorded if i == target else _spell(n) for i, n in enumerate(sizes)]
     )
     variant = next(v for v, a in want if a == target)
@@ -903,17 +898,78 @@ def test_a_huge_finite_sample_size_is_still_the_observed_n(
 
 
 @pytest.mark.parametrize(
-    "value", ["1_000", "inf", "nan", "10k", "", "1e400", "1" + "0" * 400], ids=lambda v: v[:8]
+    "value", ["inf", "nan", "10k", "", "0", "-5", "1e400", "1" + "0" * 400],
+    ids=lambda v: v[:8],
 )
 def test_a_malformed_observed_sample_size_is_no_n(value: str, tmp_path: Path) -> None:
-    """Strict as before: a `sample_size` that is not a positive, finite number spelt in
-    digits is no `n` (NaN), never read by Python's looser `float`, and one past a float64's
-    range is NaN too, never an infinite `n`."""
+    """A `sample_size` that is not a positive, finite number is no `n` (NaN), and one past a
+    float64's range is NaN too, never an infinite `n` (ADR 0006 §2)."""
     release = copy_release(BUNDLES["0.4.0"] / "releases" / "dense_completed", tmp_path)
     set_analysis(release, "c", sample_size=value)
     with open_query(release) as q:
         c = q.analysis("c")
     assert c.count and np.isnan(c["n"]).all()
+
+
+#: `sample_size` spellings opengwasdb's engine reads as 10,000 (`completion/r2_score.py`,
+#: `float`; its manifest writer keeps the text as given, `model/analyses.py`), as did this
+#: reader before #66: never the writer's spelling of `completion_reference_n`.
+LOOSE_10000 = ["+10000", "10000.", " 10000 ", "1e4"]
+
+
+@pytest.mark.parametrize("value", LOOSE_10000, ids=repr)
+@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_a_sample_size_the_engine_reads_is_the_observed_n(
+    layout: str, value: str, tmp_path: Path
+) -> None:
+    """`c` (`analysis_level`) answers 10,000 as its `n`, and `b`'s rows with no stored N
+    answer it by `fallback`, while `b`'s `effective_n` is still made from its recorded
+    `completion_reference_n`, 9,800."""
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
+    set_analysis(release, "c", sample_size=value)
+    set_analysis(release, "b", sample_size=value)
+    with open_query(release) as q:
+        c, b = q.analysis("c"), q.analysis("b")
+    assert c.count and (c["n"] == 10_000.0).all()
+    assert set(c["n_basis"].tolist()) == {"analysis_level"}
+    fallback = b["n_basis"] == "fallback"
+    assert fallback.any() and (b["n"][fallback] == 10_000.0).all()
+    imputed = b["association_status"] == "imputed"
+    codes = np.rint(b["r2_pred"][imputed] * 254)
+    assert imputed.any() and (b["effective_n"][imputed] == 9_800 * codes / 254).all()
+
+
+@pytest.mark.parametrize("value", LOOSE_10000, ids=repr)
+def test_a_legacy_reference_n_is_the_sample_size_the_engine_reads(
+    value: str, tmp_path: Path
+) -> None:
+    """A release written before `completion_reference_n` that keeps no per-variant N: `a`'s
+    reference N is its `sample_size`, as the engine's completion read it, so `a`'s imputed
+    rows give 10,000 x code / 254, never a refusal."""
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / "dense_completed", tmp_path)
+    drop_column(release, "completion_reference_n", scopes="analysis_level")
+    drop_n(release)
+    set_analysis(release, "a", sample_size=value)
+    with open_query(release) as q:
+        a = q.analysis("a")
+    imputed = a["association_status"] == "imputed"
+    codes = np.rint(a["r2_pred"][imputed] * 254)
+    assert imputed.any() and (a["effective_n"][imputed] == 10_000 * codes / 254).all()
+
+
+def test_the_top_hits_tsv_writes_the_sample_size_the_engine_reads(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """`ogquery top-hits` of `c`, recording `sample_size` `+10000`, writes `n` 10,000."""
+    from ogquery.cli import main
+
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / "dense_completed", tmp_path)
+    set_analysis(release, "c", sample_size="+10000")
+    assert main(["top-hits", str(release), "--analysis", "c", "--threshold", "5e-4"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    header = lines[0].split("\t")
+    rows = [dict(zip(header, line.split("\t"), strict=True)) for line in lines[1:]]
+    assert rows and {(r["n"], r["n_basis"]) for r in rows} == {("10000", "analysis_level")}
 
 
 @pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])

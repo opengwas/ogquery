@@ -42,10 +42,10 @@ BREAKS = [(layout, "blank") for layout in LAYOUTS] + [
     ("dense_completed", "strip"),
     ("hybrid_completed", "strip"),
 ]
-#: The dropped cases, one per layout: the column removed where the release keeps `b`'s N
-#: (opengwasdb's older source), the value blanked in the Ragged fixture.
+#: The dropped cases: the column removed where the release keeps `b`'s N (opengwasdb's
+#: older source), the value blanked in the Ragged fixture. The Dense release stripped is
+#: `test_a_dropped_analysis_is_dropped_under_swapped_numbering_too`'s, under swapped numbering.
 DROPPED = [
-    ("dense_completed", "strip"),
     ("ragged_completed", "blank"),
     ("hybrid_completed", "strip"),
 ]
@@ -65,6 +65,7 @@ def _broken(layout: str, how: str, tmp_path: Path) -> Path:
     return release
 
 
+@cache
 def _reference(layout: str, *, without: str | None = None) -> digests.Reference:
     with open_query(RELEASES / layout) as q:
         reference = digests.reference_of(q)
@@ -118,13 +119,13 @@ def test_a_dropped_analysis_with_no_usable_reference_n_does_not_stop_the_proof(
 
 
 def test_the_projected_digests_drop_the_analysis_before_deriving_too(tmp_path: Path) -> None:
-    """`release_digests` with a reference walks the same questions through the same scope."""
-    reference = _reference("dense_completed", without="b")
-    digested = digests.differences(
-        digests.release_digests(RELEASES / "dense_completed", reference=reference),
-        digests.release_digests(_broken("dense_completed", "blank", tmp_path), reference=reference),
-    )
-    assert digested == []
+    """`release_digests` with a reference walks the same questions through the same scope:
+    the release with `b` blanked and dropped digests every answer, where an ordinary read of
+    it refuses `b`'s imputed rows (`test_a_kept_analysis_with_no_usable_reference_n_still_
+    stops_the_proof`). The values are compared by `projected_arrays` above."""
+    broken = _broken("dense_completed", "blank", tmp_path)
+    digested = digests.release_digests(broken, reference=_reference("dense_completed", without="b"))
+    assert "effective_n" in digested["shapes"]["analysis/a/all"]
 
 
 @pytest.mark.parametrize(("layout", "how"), BREAKS)
@@ -155,12 +156,16 @@ def _span(q: Any, cpra: str) -> tuple[str, int, int]:
 def test_a_dropped_analysis_is_dropped_under_swapped_numbering_too(tmp_path: Path) -> None:
     """The release reads `a` and `b` the other way round (`swapped`): the scope follows the
     `analysis_id`, never an index, so `b` is still the one dropped, and the answers equal
-    the unaltered release's."""
+    the unaltered release's. The kept `c` records its `sample_size` 10,000 as `+10000`,
+    which the engine reads as 10,000: only the table's text differs, never its `n`."""
     layout = "dense_completed"
     broken = _broken(layout, "strip", tmp_path)
+    set_analysis(broken, "c", sample_size="+10000")
     reference = _reference(layout, without="b")
     got = digests.projected_arrays(broken, reference, query=lambda p: swapped(p))
-    assert digests.array_differences(_want(layout), got) == _TABLE["strip"]
+    assert sorted(digests.array_differences(_want(layout), got)) == sorted(
+        [*_TABLE["strip"], "tables/analyses_table/sample_size"]
+    )
 
 
 
@@ -189,7 +194,7 @@ def test_the_scope_leaves_the_facade_it_came_from_as_it_was(tmp_path: Path) -> N
     broken = _broken("dense_completed", "blank", tmp_path)
     cpra = _imputed_b_variant(broken)
     with open_query(broken) as q:
-        scoped = q._answering_only(["a", "c"])
+        scoped = q._answering_only(np.array([True, False, True]))
         assert set(scoped.phewas(cpra).analysis_index.tolist()) <= {0, 2}
         with pytest.raises(record.MissingSampleSize):
             q.phewas(cpra)

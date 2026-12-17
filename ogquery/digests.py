@@ -955,12 +955,13 @@ def _walk(
     raise, and, projected (`_Projector`), the answer's rows in the release's own indices.
     Any other error is a failure, raised.
 
-    Projected, the release is asked through `q._answering_only` the reference's Analyses: a
-    row of an Analysis the reference does not map is dropped by the projection, and is
-    dropped before anything is derived from it, so its Analysis cannot refuse the question
-    (opengwasdb ADR 0112 §8b compares the kept Analyses' rows alone)."""
+    Projected, the release is asked through `q._answering_only` the Analyses the projection
+    maps (`_Projector.analyses`): a row of an Analysis the reference does not map is dropped
+    by the projection, and is dropped before anything is derived from it, so its Analysis
+    cannot refuse the question (opengwasdb ADR 0112 §8b compares the kept Analyses' rows
+    alone)."""
     if projector is not None:
-        q = q._answering_only(projector.reference.analyses)
+        q = q._answering_only(projector.analyses >= 0)
     for question in questions(q, variants, path, reference):
         try:
             answer = question.ask()

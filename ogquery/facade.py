@@ -88,7 +88,7 @@ from __future__ import annotations
 import copy
 import logging
 import warnings
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from functools import wraps
 from pathlib import Path
@@ -486,33 +486,31 @@ class _StoreQueryBase:
         """An answer whose rows are chosen, given what is derived from them: `effective_n`
         (`_with_scores`) and `n` (`_with_n`). A facade `_answering_only` some Analyses drops
         every other Analysis's rows first, so nothing is derived from a row it drops."""
-        if self._answered is not None:
-            kept = self._answered[found.analysis_index.astype(np.int64)]
+        if self._kept_analyses is not None:
+            kept = self._kept_analyses[found.analysis_index.astype(np.int64)]
             found = found.take(np.flatnonzero(kept))
         return self._with_n(self._with_scores(found))
 
-    #: The Analyses, by `analysis_index`, whose rows every answer keeps (`_answering_only`);
-    #: None on an ordinary facade, which answers every Analysis it is asked about.
-    _answered: np.ndarray | None = None
+    #: Whether each Analysis's rows, by `analysis_index`, are kept by every answer
+    #: (`_answering_only`); None on an ordinary facade, which answers every Analysis it is
+    #: asked about.
+    _kept_analyses: np.ndarray | None = None
 
-    def _answering_only(self, analysis_ids: Collection[str]) -> Self:
-        """This facade, its every association answer cut to `analysis_ids`' rows before
-        anything is derived from them: the source side of a splice's answer proof
-        (`ogquery.digests.projected_arrays`, opengwasdb ADR 0112 §8b), which compares only the
-        rows of the Analyses the splice keeps. A row of another Analysis -- one the splice
-        drops -- is never scored, so its Analysis's missing or malformed reference N cannot
-        stop the proof; a kept Analysis's imputed row with none is refused by name as an
-        ordinary read refuses it. An id the release does not hold names no rows.
+    def _answering_only(self, kept: np.ndarray) -> Self:
+        """This facade, its every association answer cut to the rows of the Analyses `kept`
+        marks (bool, by `analysis_index`) before anything is derived from them: the source
+        side of a splice's answer proof (`ogquery.digests.projected_arrays`, opengwasdb ADR
+        0112 §8b), which compares only the rows of the Analyses the splice keeps, as the
+        projection maps them (`digests._Projector.analyses`). A row of another Analysis --
+        one the splice drops -- is never scored, so its Analysis's missing or malformed
+        reference N cannot stop the proof; a kept Analysis's imputed row with none is
+        refused by name as an ordinary read refuses it.
 
         The same readers, the same questions; this facade is not changed, and the one
         returned takes no `limit`: a limit before the cut could hide a kept Analysis's row
         that a dropped one displaced."""
-        wanted = set(analysis_ids)
-        answered = np.zeros(len(self._analyses.items()), dtype=bool)
-        for index, row in self._analyses.items():
-            answered[index] = row["analysis_id"] in wanted
         scoped = copy.copy(self)
-        scoped._answered = answered
+        scoped._kept_analyses = np.asarray(kept, dtype=bool)
         return scoped
 
     def _with_n(self, found: Associations) -> Associations:
@@ -721,7 +719,7 @@ class _StoreQueryBase:
         any hit out. A clumped result is in genomic order and applies the limit to complete
         clumps and individual rows outside any clump.
         """
-        if limit is not None and self._answered is not None:
+        if limit is not None and self._kept_analyses is not None:
             raise ValueError(
                 "a facade answering only some Analyses takes no limit: the limit would apply "
                 "before their rows are cut from the others (`_answering_only`)"

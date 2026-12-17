@@ -48,6 +48,7 @@ from typing import Any
 import numpy as np
 import zarr
 from format_0_2 import _alids, _restamp
+from release_edits import record_reference_n
 
 from ogquery.alid_sidecar import AlidSidecar, write_alid_sidecar
 from ogquery.cpra import trim_alleles
@@ -449,11 +450,7 @@ def _record_largest_n(release: Path) -> None:
     for a in range(len(offsets) - 1):
         held = n[int(offsets[a]) : int(offsets[a + 1])]
         largest.append(int(held[held != N_MISSING].max()))
-    path = release / "analyses.tsv"
-    lines = [line for line in path.read_text(encoding="utf-8").split("\n") if line]
-    rows = [f"{lines[0]}\tcompletion_reference_n"]
-    rows += [f"{line}\t{largest[int(line.split(chr(9))[0])]}" for line in lines[1:]]
-    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    record_reference_n(release, [str(n) for n in largest])
 
 
 def _rsid_numbers_of_table(release: Path) -> list[int | None]:

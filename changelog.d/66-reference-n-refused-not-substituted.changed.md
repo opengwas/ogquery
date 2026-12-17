@@ -8,7 +8,9 @@ round-tripping decimal (Python's `repr`, which writes an exponent only for a fra
 below 1e-4: `1e-05` reads), so `1_000`, a whole count with an exponent (`1e4`), `10000.0`,
 padded text and a value whose `effective_n` overflows a float64 are refused, as is a
 fractional value for a `variant_level` Analysis, whose reference N is its largest stored
-N. A fractional `analysis_level` reference N, its `sample_size`, reads. The overflow limit
+N. A fractional `analysis_level` reference N, its `sample_size`, reads. That spelling
+binds `completion_reference_n` alone: `sample_size` is read as before and as opengwasdb's
+engine reads it, any positive finite number (`+10000` and `10000.` are 10,000). The overflow limit
 is the reference N's alone: a finite `sample_size` however large is still a row's observed
 `n`, and one past a float64's range is no `n` (NaN), never infinity. A completion since the 14 December
 2026 ruling writes the column for every Analysis, blank only where it did not complete

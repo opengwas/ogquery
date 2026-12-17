@@ -100,7 +100,15 @@ def swapped(path: Path, a: int = 0, b: int = 1) -> Any:
         )
         if hasattr(base, name)
     }
-    namespace.update(analyses_table=analyses_table, resolve=resolve)
+    def answering_only(self: Any, kept: np.ndarray) -> Any:
+        """The projection's mask is by the exchanged indices (`analyses_table`'s); the facade
+        cuts rows by its own."""
+        kept = np.asarray(kept, dtype=bool)
+        return base._answering_only(self, kept[flip(np.arange(len(kept)))])
+
+    namespace.update(
+        analyses_table=analyses_table, resolve=resolve, _answering_only=answering_only
+    )
     if hasattr(base, "rho_matrix"):
         namespace.update(rho_row=rho_row, rho_matrix=rho_matrix)
     flipped = type("_Swapped", (base,), namespace)

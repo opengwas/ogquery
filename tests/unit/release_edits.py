@@ -3,7 +3,8 @@
 Every edit writes a copy (`copy_release`), never the contract bundle or a session-built
 release (`conftest.built_0_4`), and writes what a damaged or older release would hold:
 an `analyses.tsv` cell changed (`set_analysis`), cut short (`cut_row`) or a column removed
-(`drop_column`), and a Dense or Hybrid release's per-variant N removed (`drop_n`).
+(`drop_column`), `completion_reference_n` recorded for every row (`record_reference_n`), and
+a Dense or Hybrid release's per-variant N removed (`drop_n`).
 """
 
 from __future__ import annotations
@@ -38,6 +39,18 @@ def set_analysis(release: Path, analysis_id: str, **values: str) -> None:
         if cells[columns.index("analysis_id")] == analysis_id:
             for column, value in values.items():
                 cells[columns.index(column)] = value
+    _write(release, rows)
+
+
+def record_reference_n(release: Path, reference_n: list[str]) -> None:
+    """`analyses.tsv` with `completion_reference_n` set, one value per row in row order: the
+    column is appended where the table has none, or its values replaced."""
+    rows = _rows(release)
+    if "completion_reference_n" not in rows[0]:
+        rows = [[*rows[0], "completion_reference_n"], *[[*cells, ""] for cells in rows[1:]]]
+    at = rows[0].index("completion_reference_n")
+    for cells, n in zip(rows[1:], reference_n, strict=True):
+        cells[at] = n
     _write(release, rows)
 
 

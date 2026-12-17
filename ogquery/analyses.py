@@ -12,7 +12,6 @@ standard library's csv (#464); its contract, writing and validation are
 from __future__ import annotations
 
 import csv
-import re
 from collections.abc import ItemsView, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -132,7 +131,11 @@ class AnalysesIndex:
         path = Path(table) if table is not None else Path(store_path) / "analyses.tsv"
         if table is not None:
             _require_own_table(self._store_path, path, _scope)
-        rows = read_analyses(path).rows
+        table_read = read_analyses(path)
+        rows = table_read.rows
+        # Whether the table has the `completion_reference_n` column, by its header (spec
+        # §7a: every row records it or none does): a row cut short before it records it blank.
+        self._records_column = "completion_reference_n" in table_read.fieldnames
         self._by_id: dict[str, dict[str, str]] = {}
         self._by_index: dict[int, dict[str, str]] = {}
         self._sample_sizes: np.ndarray | None = None
@@ -204,7 +207,7 @@ class AnalysesIndex:
         if stores_n not in self._reference_ns:
             top = max(self._by_index, default=-1)
             sizes = np.full(top + 1, np.nan, dtype=np.float64)
-            recorded = self._records_reference_n()
+            recorded = self._records_column
             for index, row in self._by_index.items():
                 if recorded:
                     sizes[index] = _recorded_reference_n(row) or np.nan
@@ -216,7 +219,7 @@ class AnalysesIndex:
     def describe_reference_n(self, index: int, *, stores_n: bool) -> str:
         """Analysis `index`'s id and what its reference N is read from, for a refusal."""
         row = self._by_index[index]
-        if self._records_reference_n():
+        if self._records_column:
             recorded = _shown(row, "completion_reference_n")
             return f"{row['analysis_id']}, completion_reference_n {recorded}"
         if self._sample_size_is_reference(row, stores_n=stores_n):
@@ -234,11 +237,6 @@ class AnalysesIndex:
         """Whether, in a release recording no `completion_reference_n`, the Analysis's
         `sample_size` is its reference N under either rule (`reference_ns`)."""
         return not stores_n or _scope(row) == "analysis_level"
-
-    def _records_reference_n(self) -> bool:
-        """Whether `analyses.tsv` has the `completion_reference_n` column (on every row or
-        none, spec §7a)."""
-        return any("completion_reference_n" in row for row in self._by_index.values())
 
     def variant_level(self) -> np.ndarray:
         """Whether each Analysis is `sample_size_scope=variant_level`, indexed by
@@ -290,19 +288,17 @@ def _scope(row: Mapping[str, str | None]) -> str:
     return _cell(row, "sample_size_scope").strip()
 
 
-#: A number as `analyses.tsv` spells one: digits, an optional fraction and an optional
-#: exponent. Never Python's other spellings (`1_000`, `inf`, `nan`), which no writer writes.
-_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
-
-
 def _positive(text: str) -> float | None:
-    """``text`` (padding stripped) as a positive, finite number spelt as `_NUMBER`; None
-    where it is blank or anything else (one too large for a float64 included), never a
-    value invented. What an observed sample size may be, however large."""
-    text = text.strip()
-    if not _NUMBER.fullmatch(text):
+    """``text`` as a positive, finite number, read as opengwasdb's engine reads a
+    `sample_size` (`completion/r2_score.py`, Python's `float` of the stripped text, so
+    `+10000` and `10000.` are 10,000); None where it is blank or anything else, one too large
+    for a float64 included, never a value invented. What an observed sample size may be,
+    however large; a recorded reference N must also be spelt as its writer spells it
+    (`_recorded_reference_n`)."""
+    try:
+        value = float(text.strip())
+    except ValueError:
         return None
-    value = float(text)
     return value if value > 0 and np.isfinite(value) else None
 
 
