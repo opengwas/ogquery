@@ -48,6 +48,7 @@ from typing import Any
 import numpy as np
 import zarr
 from format_0_2 import _alids, _restamp
+from release_edits import record_reference_n
 
 from ogquery.alid_sidecar import AlidSidecar, write_alid_sidecar
 from ogquery.cpra import trim_alleles
@@ -209,6 +210,8 @@ def as_0_4(
     scores = _completed_with_scores(release)
     if scores and manifest.get("primary_layout") == "ragged":
         _add_n_plane(release)
+    if manifest.get("primary_layout") in ("dense", "hybrid"):
+        _state_blank_scopes(release)
     named = int(len(np.load(release / RSID_INDEX_FILENAMES[0])))
     aliases = int(len(np.load(release / RSID_ALIAS_FILENAMES[0])))
     _restamp_manifest(release / "manifest.json", dbsnp_entry(named, aliases, len(cpras)))
@@ -216,6 +219,8 @@ def as_0_4(
         _restamp_manifest(release / "dense" / "manifest.json")
     if scores:
         _record_sample_sizes(release)
+    if scores and manifest.get("primary_layout") == "ragged":
+        _record_largest_n(release)
     for zarr_root in (release / "data.zarr", release / "dense" / "data.zarr"):
         for subset in sorted((zarr_root / "indexed_subsets").glob("*/zarr.json")):
             _restamp(subset, "source_format_version", "0.4.0")
@@ -300,8 +305,9 @@ def _convert_group(group: Any) -> bool:
 def _se_as_float16(release: Path) -> None:
     """Re-encode the 0.3.0 completed Ragged release at `release` with `float16` SE.
 
-    An N plane beside `int8_residual` SE is refused by the encoding plan (ADR 0067 §4), so a
-    completed Ragged fixture that carries N must hold its SE as `float16`. Every SE is
+    An N plane beside `int8_residual` SE was refused by the encoding plan until
+    opengwas/opengwasdb#586 lifted ADR 0067 §4's rule; the fixture keeps the `float16` SE that
+    rule asked of a completed Ragged release carrying N. Every SE is
     decoded by the 0.3.0 reader first, then stored as `float16` in the sequence and its
     by-variant copy; the residual model's side arrays go, and the manifest declares it."""
     from ogquery.release import open_release
@@ -398,6 +404,21 @@ def _set_analysis_column(release: Path, column: str, value: str) -> None:
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def _state_blank_scopes(release: Path) -> None:
+    """Write `analysis_level` where the 0.3 fixture at `release` leaves an Analysis's
+    `sample_size_scope` blank: a 0.4.0 Dense or Hybrid builder states every Analysis's scope
+    (spec §8), and the reader refuses a blank one (ADR 0006 §6). A stated scope stays."""
+    path = release / "analyses.tsv"
+    lines = path.read_text(encoding="utf-8").split("\n")
+    at = lines[0].lstrip("#").split("\t").index("sample_size_scope")
+    for i, line in enumerate(lines[1:], start=1):
+        if line and not line.startswith("#"):
+            cells = line.split("\t")
+            cells[at] = cells[at].strip() or "analysis_level"
+            lines[i] = "\t".join(cells)
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def _record_sample_sizes(release: Path) -> None:
     """Give each Analysis of the completed fixture at `release` its `SAMPLE_SIZES` where the
     bundle records none; a fixture's own `sample_size` (Ragged 50,000, Hybrid 1,000) stays."""
@@ -412,6 +433,24 @@ def _record_sample_sizes(release: Path) -> None:
                 cells[size] = str(SAMPLE_SIZES[int(cells[0])])
             lines[i] = "\t".join(cells)
     path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _record_largest_n(release: Path) -> None:
+    """Record `completion_reference_n` for the completed Ragged fixture at `release`, as a
+    0.4.0 completion since opengwasdb#587 does: each Analysis keeps per-variant N in its
+    plane (`_add_n_plane`), so its reference N is the largest N it stores. Without it the
+    fixture would be a completion whose reference N no evidence states, which the reader
+    refuses (opengwasdb#579)."""
+    from ogquery.encoding.plan import N_MISSING
+
+    ragged = zarr.open_group(str(release / "data.zarr"), mode="r")["ragged"]
+    offsets = np.asarray(ragged["offsets"][:])
+    n = np.asarray(ragged["n"][:])
+    largest = []
+    for a in range(len(offsets) - 1):
+        held = n[int(offsets[a]) : int(offsets[a + 1])]
+        largest.append(int(held[held != N_MISSING].max()))
+    record_reference_n(release, [str(n) for n in largest])
 
 
 def _rsid_numbers_of_table(release: Path) -> list[int | None]:

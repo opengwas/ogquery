@@ -17,6 +17,7 @@ run by CI). Issue numbers below are opengwasdb's.
 | `expected/<release>.json` | what that release answers |
 | `contract_reader.py` | reads a release through the Store Reader alone and compares it with its expected answers |
 | `test_store_reader_contract.py` | the contract test: the committed bundle, no build |
+| `0.4.0/` | the 0.4.0 bundle: six releases at format `0.4.0`, their `expected/` and `VERSION`, and the Byte Genome and local LD they were built with (`0.4.0/README.md`) |
 | `SOURCE` | the opengwasdb commit the bundle's data was copied from |
 | `.gitattributes` | every file is bytes: no line-ending conversion on checkout |
 
@@ -175,8 +176,8 @@ raises its `BUNDLE_VERSION` (`VERSION`) when the committed bundle changes; its o
     python scripts/contract_bundle.py refresh --commit <opengwasdb commit>
     pytest tests/contract
 
-`refresh` replaces `releases/`, `expected/`, `VERSION` and `.gitattributes` with that
-commit's and rewrites `SOURCE`. A refresh that fails here is a change in what the Store
+`refresh` replaces `releases/`, `expected/`, `VERSION`, `.gitattributes` and `0.4.0/` with
+that commit's and rewrites `SOURCE`. A refresh that fails here is a change in what the Store
 Reader must answer, so the reader changes with it, in opengwasdb first while it still
 carries the reader, then here. Never edit the data by hand: `check` refuses it.
 

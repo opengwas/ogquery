@@ -55,15 +55,22 @@ def test_a_changed_missing_or_extra_file_is_named(tmp_path: Path):
 def _git(repo: Path, *args: str) -> str:
     import subprocess
 
+    # core.longpaths: Git for Windows otherwise refuses a path over MAX_PATH (260), and the
+    # 0.4.0 bundle's Genotype Store mmap files sit 149 characters below the repository root.
     return subprocess.run(
-        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        [
+            "git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+            "-c", "core.longpaths=true", *args,
+        ],
         capture_output=True, text=True, check=True,
     ).stdout.strip()
 
 
 def _upstream(tmp_path: Path, *, drop: str | None = None) -> tuple[Path, str]:
-    """A local git repository holding the bundle's data at SOURCE's path, less `drop`."""
-    repo = tmp_path / "opengwasdb"
+    """A local git repository holding the bundle's data at SOURCE's path, less `drop`. Named
+    short, so the deepest file stays under Windows' MAX_PATH below pytest's `tmp_path` (a
+    263-character path as `opengwasdb` on CI's Windows runner)."""
+    repo = tmp_path / "og"
     place = repo / bundle.read_source()["path"]
     place.parent.mkdir(parents=True)
     shutil.move(_copy(tmp_path, "data"), place)

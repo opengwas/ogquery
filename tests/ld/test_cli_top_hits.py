@@ -15,10 +15,13 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 
+import numpy as np
 import pytest
-from contract_reader import RELEASES, release_names
+import zarr
+from contract_reader import BUNDLES, RELEASES, release_names
 from format_0_2 import copy_as_0_2
 from format_0_4 import copy_as_0_4, cpras
+from release_edits import copy_release, manifest_encoding, set_analysis
 from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by name
     ANALYSIS,
     LD_STORE,
@@ -205,6 +208,100 @@ def test_refusals_exit_2_with_the_message(run: Run) -> None:
         status, rows, err = run(*argv)
         assert (status, rows) == (2, []), argv
         assert err.startswith("ogquery: ") and text in err, (argv, err)
+
+
+COMPLETED = BUNDLES["0.4.0"] / "releases"
+
+
+def _imputed_top_hit(tmp_path: Path, *, reference_n: str) -> Path:
+    """A copy of the 0.4.0 `dense_completed` with a 5e-8 Top Hit of `a` that leads no clump
+    made imputed: code 200 in the grid's score plane and in every tier holding it, and the
+    stored Clumps' `imputed` marker; `a` recording `reference_n`."""
+    release = copy_release(COMPLETED / "dense_completed", tmp_path)
+    root = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    tightest = root["top_hits/p_5e_08"]
+    lead = tightest["clumps/default/lead"]
+    leads = np.asarray(lead[:])
+    row = int(np.flatnonzero((np.asarray(tightest["analysis_index"][:]) == 0) & (leads == -1))[0])
+    lead[row] = -2
+    variant = int(tightest["variant_index"][row])
+    for tier in ("p_5e_04", "p_5e_06", "p_5e_08"):
+        group = root[f"top_hits/{tier}"]
+        at = (np.asarray(group["variant_index"][:]) == variant) & (
+            np.asarray(group["analysis_index"][:]) == 0
+        )
+        group["r2_pred"][int(np.flatnonzero(at)[0])] = 200
+    root["r2_pred"][variant, 0] = 200
+    set_analysis(release, "a", completion_reference_n=reference_n)
+    return release
+
+
+def _refused_alone(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
+    """`top-hits` exits 2 with one stderr line and nothing on stdout, not even a header."""
+    status = main(["top-hits", *argv])
+    captured = capsys.readouterr()
+    assert (status, captured.out) == (2, "")
+    assert captured.err.startswith("ogquery: ") and captured.err.count("\n") == 1, captured.err
+    return captured.err
+
+
+@pytest.mark.parametrize("clump", [False, True], ids=["plain", "clumped"])
+def test_an_imputed_top_hit_with_no_reference_n_exits_2(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, clump: bool
+) -> None:
+    """`MissingSampleSize` on a returned Top Hit is a refusal like any other: exit 2, the
+    library's message on one stderr line, no partial TSV (final review of PR #72). With the
+    reference N recorded the same hit is written, under the columns `top-hits` writes."""
+    flags = ["--clump"] if clump else []
+    valid = _imputed_top_hit(tmp_path / "valid", reference_n="10000")
+    assert main(["top-hits", str(valid), "--analysis", "a", *flags]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    header = lines[0].split("\t")
+    plain = ["cpra", "z", "se", "p", "n", "n_basis", "association_status"]
+    assert header == plain + (["lead_cpra", "r", "clump_status", "source", "ld_store"] * clump)
+    assert any(line.split("\t")[6] == "imputed" for line in lines[1:])
+    blank = _imputed_top_hit(tmp_path / "blank", reference_n="")
+    err = _refused_alone(capsys, str(blank), "--analysis", "a", *flags)
+    assert "(a, completion_reference_n '')" in err
+
+
+def _bogus_scope(release: Path) -> None:
+    set_analysis(release, "a", sample_size_scope="bogus")
+
+
+def _ragged_n_grid(release: Path) -> None:
+    manifest_encoding(
+        release / "manifest.json",
+        lambda e: e.update(n_grid={"kind": "uint32", "analysis_index": [1]}),
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "declare", "named"),
+    [
+        ("dense_completed", _bogus_scope, "sample_size_scope 'bogus'"),
+        ("hybrid_observed", _bogus_scope, "sample_size_scope 'bogus'"),
+        ("ragged_observed", _ragged_n_grid, "encoding.n_grid"),
+    ],
+    ids=["dense-scope", "hybrid-scope", "ragged-grid"],
+)
+@pytest.mark.parametrize("clump", [False, True], ids=["plain", "clumped"])
+def test_a_release_whose_declarations_its_query_refuses_exits_2(
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    name: str,
+    declare: Callable[[Path], None],
+    named: str,
+    clump: bool,
+) -> None:
+    """A release `open_release` reads but whose query refuses its declarations when it opens
+    (spec §6a, §8) exits 2 naming it, as a release `open_release` refuses does."""
+    release = copy_release(COMPLETED / name, tmp_path)
+    declare(release)
+    err = _refused_alone(
+        capsys, str(release), "--analysis", "b", *(["--clump"] if clump else [])
+    )
+    assert err.startswith(f"ogquery: cannot open {release}: ") and named in err, err
 
 
 def test_a_format_this_build_cannot_read_exits_2(run: Run, tmp_path: Path) -> None:

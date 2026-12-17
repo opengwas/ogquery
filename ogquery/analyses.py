@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ogquery.encoding.plan import N_MAX
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, ReleaseIdUnknown
 from ogquery.manifest import ReleaseScope, release_identity, release_scope_of
 
@@ -104,6 +105,10 @@ def _require_own_table(store_path: Path, table: Path, scope: ReleaseScope | None
         )
 
 
+#: The `sample_size_scope` values a release keeping per-variant N writes (spec §8).
+SAMPLE_SIZE_SCOPES = frozenset({"variant_level", "analysis_level"})
+
+
 class AnalysesIndex:
     """`analyses.tsv` read once, keyed by `analysis_id` and by `analysis_index`.
 
@@ -126,10 +131,15 @@ class AnalysesIndex:
         path = Path(table) if table is not None else Path(store_path) / "analyses.tsv"
         if table is not None:
             _require_own_table(self._store_path, path, _scope)
-        rows = read_analyses(path).rows
+        table_read = read_analyses(path)
+        rows = table_read.rows
+        # Whether the table has the `completion_reference_n` column, by its header (spec
+        # §7a: every row records it or none does): a row cut short before it records it blank.
+        self._records_column = "completion_reference_n" in table_read.fieldnames
         self._by_id: dict[str, dict[str, str]] = {}
         self._by_index: dict[int, dict[str, str]] = {}
         self._sample_sizes: np.ndarray | None = None
+        self._reference_ns: dict[bool, np.ndarray] = {}
         for row in rows:
             self._by_id[row["analysis_id"]] = row
             self._by_index[int(row["analysis_index"])] = row
@@ -157,28 +167,175 @@ class AnalysesIndex:
         return dict(self._by_index)
 
     def sample_sizes(self) -> np.ndarray:
-        """Each Analysis's recorded `sample_size`, indexed by `analysis_index` (float64).
+        """Each Analysis's recorded `sample_size`, indexed by `analysis_index` (float64): the
+        observed sample size a row returns as `n` where no per-variant N is stored for it
+        (ADR 0006 §2). NaN where it is not a positive, finite number: no value is invented.
 
-        NaN where the Analysis records none, a number that is not positive and finite, or
-        text that is not a number: it is the reference N an imputed row's `effective_n`
-        is made from, and a row is refused rather than given one it does not have
-        (`Associations.with_sample_sizes`).
+        Never `completion_reference_n`: that is the reference N an imputed row's
+        `effective_n` is made from (`reference_ns`), returned under its own name and never
+        as `n` (ADR 0006 §7; opengwasdb spec §8).
         """
         if self._sample_sizes is None:
             top = max(self._by_index, default=-1)
             sizes = np.full(top + 1, np.nan, dtype=np.float64)
             for index, row in self._by_index.items():
-                try:
-                    value = float(row.get("sample_size", "").strip())
-                except ValueError:
-                    continue
-                if np.isfinite(value) and value > 0:
-                    sizes[index] = value
+                sizes[index] = _positive(_cell(row, "sample_size")) or np.nan
             self._sample_sizes = sizes
         return self._sample_sizes
+
+    def reference_ns(self, *, stores_n: bool) -> np.ndarray:
+        """Each Analysis's reference N, the one an imputed row's `effective_n` is made from,
+        indexed by `analysis_index` (float64), where the release gives positive evidence of
+        it (spec §7a, §8, §12.2; opengwasdb#587, #579):
+
+        - where `analyses.tsv` has a `completion_reference_n` column, the value the
+          completion recorded, spelt as its writer spells it (`_recorded_reference_n`). A
+          blank, or a row that stops before the column, says the Analysis was not
+          completed, and anything else is no reference N;
+        - where it has none, an Analysis's `sample_size` only where both reference-N rules
+          give it: where the release stores no per-variant N at all (`stores_n` False: no
+          `encoding.n_grid` or `encoding.n`), or where the Analysis is stated
+          `sample_size_scope=analysis_level`, which stores none (spec §8). The rule the
+          14 December 2026 ruling changed is only that of an Analysis that keeps per-variant
+          N, and for one of those the absent column is no evidence of which rule its
+          completion applied (#579: a missing column alone cannot establish it).
+
+        Everywhere else NaN, never `sample_size` given in its place: a NaN is refused by
+        name on an imputed row (`Associations.with_sample_sizes`, `describe_reference_n`),
+        so an Analysis with no imputed row reads without one.
+        """
+        if stores_n not in self._reference_ns:
+            top = max(self._by_index, default=-1)
+            sizes = np.full(top + 1, np.nan, dtype=np.float64)
+            recorded = self._records_column
+            sample_sizes = self.sample_sizes()
+            for index, row in self._by_index.items():
+                if recorded:
+                    sizes[index] = _recorded_reference_n(row) or np.nan
+                elif self._sample_size_is_reference(row, stores_n=stores_n):
+                    sizes[index] = sample_sizes[index]
+            self._reference_ns[stores_n] = sizes
+        return self._reference_ns[stores_n]
+
+    def describe_reference_n(self, index: int, *, stores_n: bool) -> str:
+        """Analysis `index`'s id and what its reference N is read from, for a refusal."""
+        row = self._by_index[index]
+        if self._records_column:
+            recorded = _shown(row, "completion_reference_n")
+            if not _states_a_scope(row):
+                return (
+                    f"{row['analysis_id']}, completion_reference_n {recorded} with "
+                    f"sample_size_scope {_scope(row)!r}, which is neither of "
+                    f"{sorted(SAMPLE_SIZE_SCOPES)}"
+                )
+            return f"{row['analysis_id']}, completion_reference_n {recorded}"
+        if self._sample_size_is_reference(row, stores_n=stores_n):
+            return f"{row['analysis_id']}, sample_size {_shown(row, 'sample_size')}"
+        scope = _scope(row)
+        return (
+            f"{row['analysis_id']}, sample_size_scope {scope!r} in a release that keeps "
+            "per-variant N and records no completion_reference_n: the reference N its "
+            "completion applied (its sample_size before the 14 December 2026 ruling, its "
+            "largest stored N since) is not recorded"
+        )
+
+    @staticmethod
+    def _sample_size_is_reference(row: dict[str, str], *, stores_n: bool) -> bool:
+        """Whether, in a release recording no `completion_reference_n`, the Analysis's
+        `sample_size` is its reference N under either rule (`reference_ns`)."""
+        return not stores_n or _scope(row) == "analysis_level"
+
+    def variant_level(self) -> np.ndarray:
+        """Whether each Analysis is `sample_size_scope=variant_level`, indexed by
+        `analysis_index` (bool; False where no Analysis has the index).
+
+        Asked of a 0.4.0 Dense or Hybrid release, and of any release that declares
+        per-variant N (ADR 0006), whose builder states every Analysis's scope: a scope that
+        is neither `variant_level` nor `analysis_level`, blank included, is refused by name
+        rather than read as either. The scope is read by `_scope`, its one parser.
+        """
+        top = max(self._by_index, default=-1)
+        flagged = np.zeros(top + 1, dtype=bool)
+        for index, row in self._by_index.items():
+            scope = _scope(row)
+            if scope not in SAMPLE_SIZE_SCOPES:
+                raise ValueError(
+                    f"Analysis {index} ({row['analysis_id']}) declares sample_size_scope "
+                    f"{scope!r}, which is neither of {sorted(SAMPLE_SIZE_SCOPES)}: a 0.4.0 Dense "
+                    "or Hybrid release states every Analysis's scope (spec §8)"
+                )
+            flagged[index] = scope == "variant_level"
+        return flagged
 
     def items(self) -> ItemsView[int, dict[str, str]]:
         """A live view over (analysis_index, row) pairs for internal iteration
         -- unlike `all()`, this doesn't copy, so it's for callers that only
         read (a caller wanting an owned dict to mutate should use `all()`)."""
         return self._by_index.items()
+
+
+def _cell(row: Mapping[str, str | None], column: str) -> str:
+    """`row`'s `column` as text: blank where the table has no such column (a release
+    written before it) or the row stops before it (a TSV row with fewer cells than its
+    header, which `csv.DictReader` reads as None). Never an error for another row's read."""
+    value = row.get(column)
+    return "" if value is None else value
+
+
+def _shown(row: Mapping[str, str | None], column: str) -> str:
+    """`row`'s `column` as a refusal names it."""
+    value = row.get(column)
+    return "missing (the row stops before the column)" if value is None else repr(value)
+
+
+def _scope(row: Mapping[str, str | None]) -> str:
+    """`sample_size_scope`, the one parser of it: stripped, and blank where absent or cut
+    short. Blank is legacy omission where the release declares no per-variant N, and is
+    refused by `AnalysesIndex.variant_level` where it does."""
+    return _cell(row, "sample_size_scope").strip()
+
+
+def _positive(text: str) -> float | None:
+    """``text`` as a positive, finite number, read as opengwasdb's engine reads a
+    `sample_size` (`completion/r2_score.py`, Python's `float` of the stripped text, so
+    `+10000` and `10000.` are 10,000); None where it is blank or anything else, one too large
+    for a float64 included, never a value invented. What an observed sample size may be,
+    however large; a recorded reference N must also be spelt as its writer spells it
+    (`_recorded_reference_n`)."""
+    try:
+        value = float(text.strip())
+    except ValueError:
+        return None
+    return value if value > 0 and np.isfinite(value) else None
+
+
+def _recorded_reference_n(row: Mapping[str, str | None]) -> float | None:
+    """`completion_reference_n` where opengwasdb's writer spells it so (`model/analyses.py`,
+    `spell_reference_n`; spec §7a): a whole count without a decimal point, any other
+    number as its shortest round-tripping decimal (`repr`), and nothing else -- no
+    padding, `.0` or underscore. That decimal has an exponent only where `repr` writes one
+    for a fraction, below 1e-4 (`1e-05`); a whole count never has one (`1e4` is refused).
+    An Analysis that keeps per-variant N (`variant_level`) records its largest stored N, a
+    whole count its `n` plane can hold (at most `N_MAX`: `N_MISSING` is no N); an
+    `analysis_level` one its `sample_size`, which may be fractional and no plane bounds.
+    None where it is not so spelt, not `_positive`, or beside a `sample_size_scope` the
+    writer never states (`_states_a_scope`). Whether its `effective_n` is a
+    float64 depends on each row's score, and is judged on the rows a read returns
+    (`Associations.with_sample_sizes`)."""
+    text = _cell(row, "completion_reference_n")
+    value = _positive(text)
+    if value is None or text != (str(int(value)) if value.is_integer() else repr(value)):
+        return None
+    if not _states_a_scope(row):
+        return None
+    if _scope(row) == "variant_level" and not (value.is_integer() and value <= N_MAX):
+        return None
+    return value
+
+
+def _states_a_scope(row: Mapping[str, str | None]) -> bool:
+    """Whether `sample_size_scope` is one the writer states, or blank, as a Ragged build may
+    leave it (opengwasdb's `build_besd` keeps the manifest's): any other text says nothing
+    of which rule spelt the Analysis's recorded reference N, so it records none."""
+    scope = _scope(row)
+    return scope in SAMPLE_SIZE_SCOPES or not scope

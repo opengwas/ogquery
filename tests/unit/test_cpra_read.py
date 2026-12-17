@@ -199,8 +199,9 @@ def test_values_are_the_stored_ones_unchanged(pair):
             assert want.count > 0, "the fixture's variant has associations"
             # A 0.4.0 completed release adds the two score columns (ogquery#35); the rest
             # is the 0.3.0 release's.
-            # The completed Ragged fixture also carries an N plane, and so float16 SE
-            # (ADR 0067 §4): its SE-derived columns agree to float16's precision.
+            # The completed Ragged fixture also carries an N plane, and float16 SE
+            # (`format_0_4._se_as_float16`): its SE-derived columns agree to float16's
+            # precision.
             scores = {"r2_pred", "effective_n", "n"}
             assert sorted(set(got.keys()) - scores) == sorted(set(want.keys()) - {"n"})
             from_se = {"se", "beta", "pval"} if "n" in got and "n" not in want else set()

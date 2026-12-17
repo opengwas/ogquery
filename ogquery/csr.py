@@ -83,6 +83,7 @@ class RaggedCSRReader:
     def _open(self, store_path: str | Path, encoding: StoreEncoding, spaces: CellSpaces) -> None:
         self.spaces = spaces
         path = Path(store_path) / RAGGED_ZARR_PATH
+        self._path = path
         self._root = store_arrays.open_group(path)
         self._offsets: zarr.Array = self._root["offsets"]
         self._offsets_cache: np.ndarray | None = None
@@ -112,6 +113,19 @@ class RaggedCSRReader:
                 "n array (ADR 0067)"
             )
         self._n: zarr.Array | None = self._root["n"] if encoding.n is not None else None
+        if self._n is not None and encoding.n is not None:
+            # Checked from the arrays' metadata, on opening: a plane the sequence does not
+            # line up with would hand one row's N to another (ADR 0006 §6).
+            if self._n.dtype != np.dtype(encoding.n.dtype):
+                raise ValueError(
+                    f"{path}: the n plane is {self._n.dtype}, not the declared {encoding.n.dtype}"
+                )
+            length = tuple(self._variant_index.shape)
+            if tuple(self._n.shape) != length:
+                raise ValueError(
+                    f"{path}: the n plane has shape {tuple(self._n.shape)}, not {length} "
+                    "(one code per row of the sequence)"
+                )
 
     @property
     def n_analyses(self) -> int:
@@ -438,13 +452,20 @@ class RaggedCSRReader:
         return self._codec.decode_n(np.asarray(plane.oindex[positions]))
 
     def n_pairs(
-        self, variant_index: np.ndarray, analysis_index: np.ndarray, *, expect_spaces: CellSpaces
+        self,
+        variant_index: np.ndarray,
+        analysis_index: np.ndarray,
+        *,
+        expect_spaces: CellSpaces,
+        strict: bool = False,
     ) -> np.ndarray:
         """`n` for elementwise (variant, analysis) pairs, gathered as `eaf_pairs` is.
 
         The top-hit tiers carry no `n` (ADR 0067), so an indexed top-hit query
         resolves each hit back to its CSR cell. A pair the component does not
-        hold is NaN.
+        hold is NaN, or, `strict`, refused: a Hybrid's Overflow asks only for the
+        rows an answer holds, so a pair the sequence lacks is a by-variant entry
+        it does not hold, a damaged release (ADR 0006 §6).
         """
         require_cells(self.spaces, expect_spaces, "cached indices")
         self._require_n()
@@ -452,6 +473,16 @@ class RaggedCSRReader:
         slots, positions = self.pair_positions(
             variant_index, analysis_index, expect_spaces=self.spaces
         )
+        if strict and len(slots) != len(variant_index):
+            lost = np.setdiff1d(np.arange(len(variant_index)), slots)[:5]
+            pairs = ", ".join(
+                f"(variant {int(variant_index[i])}, Analysis {int(analysis_index[i])})"
+                for i in lost
+            )
+            raise ValueError(
+                f"{self._path}: the sequence does not hold {pairs}, which its by-variant "
+                "index names, so their N cannot be read (spec §11)"
+            )
         if len(slots):
             out[slots] = self.n_at(positions)
         return out
