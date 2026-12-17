@@ -255,19 +255,23 @@ READ_AS = [
 ]
 
 
-@pytest.mark.parametrize("scope", ["variant_level", "analysis_level"])
+@pytest.mark.parametrize("scope", ["variant_level", "analysis_level", "", "bogus"])
 def test_what_a_recorded_reference_n_may_spell(scope: str) -> None:
     """The one parser of `completion_reference_n` (`analyses._recorded_reference_n`), in
     memory: every spelling case once, for each scope. Each kind of refusal is also asked
-    of the public reads below."""
+    of the public reads below. A blank scope, which a Ragged build may leave (opengwasdb
+    `build_besd` keeps the manifest's), is not `variant_level` and is spelt as its
+    `sample_size` is; a scope the writer never states says nothing of how the value was
+    spelt, so it records no reference N (final review of PR #72)."""
     from ogquery.analyses import _recorded_reference_n
 
     for text in NO_REFERENCE_N:
         row = {"completion_reference_n": text, "sample_size_scope": scope}
         assert _recorded_reference_n(row) is None, text
+    read_as = {"variant_level": "variant_level", "": "analysis_level"}.get(scope, scope)
     for text, value, scopes in READ_AS:
         row = {"completion_reference_n": text, "sample_size_scope": scope}
-        assert _recorded_reference_n(row) == (value if scope in scopes else None), text
+        assert _recorded_reference_n(row) == (value if read_as in scopes else None), text
 
 
 #: The public reads ask one text of each refusal kind: blank (every layout), not a number,
@@ -877,6 +881,39 @@ def test_a_variant_level_reference_n_is_a_count_the_n_plane_can_store(
         refused = f"1 \\(b, completion_reference_n '{recorded}'"
         with pytest.raises(record.MissingSampleSize, match=refused):
             q.analysis("b")
+
+
+@pytest.mark.parametrize("recorded", ["9800.5", "9800"])
+def test_a_reference_n_under_a_scope_the_writer_never_states_is_refused(
+    recorded: str, tmp_path: Path
+) -> None:
+    """A Ragged release keeps no `n` grid, so nothing at opening asks its scopes: `b` stating
+    `sample_size_scope` `bogus` beside a recorded 9,800.5 (or 9,800) is refused by name on
+    its imputed rows, never read as an `analysis_level` value (final review of PR #72: 59
+    rows of `effective_n`)."""
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / "ragged_completed", tmp_path)
+    set_analysis(release, "b", sample_size_scope="bogus", completion_reference_n=recorded)
+    with open_query(release) as q:
+        refused = f"1 \\(b, completion_reference_n '{recorded}' with sample_size_scope 'bogus'"
+        with pytest.raises(record.MissingSampleSize, match=refused):
+            q.analysis("b")
+        assert q.analysis("b", observed_only=True).count
+
+
+def test_a_blank_scope_beside_a_recorded_reference_n_still_reads(tmp_path: Path) -> None:
+    """The omission a Ragged build may leave: `b` with a blank scope and a fractional recorded
+    reference N reads `effective_n` 9,800.5 x code / 254, the code read straight from Zarr."""
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / "ragged_completed", tmp_path)
+    set_analysis(release, "b", sample_size_scope="", completion_reference_n="9800.5")
+    data = zarr.open_group(str(release / "data.zarr" / "ragged"), mode="r")
+    offsets = np.asarray(data["offsets"][:])
+    codes = np.asarray(data["r2_pred"][offsets[1] : offsets[2]])
+    codes = codes[codes != plan.R2_NONE]
+    with open_query(release) as q:
+        b = q.analysis("b")
+    imputed = b["association_status"] == "imputed"
+    assert imputed.sum() == len(codes) > 0
+    assert sorted(b["effective_n"][imputed]) == sorted(9_800.5 * codes.astype(float) / 254)
 
 
 def test_the_largest_count_the_n_plane_stores_is_a_reference_n(tmp_path: Path) -> None:
