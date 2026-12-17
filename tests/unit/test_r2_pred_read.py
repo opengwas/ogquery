@@ -9,6 +9,7 @@ arithmetic, with the sample sizes the fixture writes into `analyses.tsv` (10,000
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -34,12 +35,23 @@ PLANTED_CODE = 200
 TIERS = ("p_5e_04", "p_5e_06", "p_5e_08")
 
 
+def _reference_column(release: Path) -> str:
+    """The `analyses.tsv` column the release's reference N is recorded in: the completed
+    Ragged fixture keeps per-variant N and records `completion_reference_n` (`format_0_4`),
+    the Dense and Hybrid ones keep none and were completed at `sample_size`."""
+    header = (release / "analyses.tsv").read_text(encoding="utf-8").split("\n")[0]
+    return "completion_reference_n" if "completion_reference_n" in header.split("\t") else (
+        "sample_size"
+    )
+
+
 def _sizes(release: Path) -> list[float]:
-    """Each Analysis's `sample_size` as the release's own `analyses.tsv` records it, read
-    straight from the file: the bundle's Ragged and Hybrid fixtures record 50,000 and 1,000,
-    and the Dense one's blanks are filled by the 0.4.0 builder."""
+    """Each Analysis's reference N as the release's own `analyses.tsv` records it, read
+    straight from the file (`_reference_column`): the Hybrid fixture records `sample_size`
+    1,000, the Dense one's blanks are filled by the 0.4.0 builder, and the Ragged one
+    records its largest stored N."""
     lines = (release / "analyses.tsv").read_text(encoding="utf-8").split("\n")
-    column = lines[0].lstrip("#").split("\t").index("sample_size")
+    column = lines[0].lstrip("#").split("\t").index(_reference_column(release))
     return [float(line.split("\t")[column]) for line in lines[1:] if line]
 
 
@@ -187,13 +199,16 @@ def test_an_analysis_reads_its_imputed_rows_with_score_and_effective_n(
 
 
 def _record_reference_n(release: Path, reference_n: list[str]) -> None:
-    """The release's `analyses.tsv` with `completion_reference_n` appended, one per row."""
+    """The release's `analyses.tsv` with `completion_reference_n` set, one per row: the
+    column is appended, or replaced where the fixture records one."""
     table = release / "analyses.tsv"
-    lines = [line for line in table.read_text(encoding="utf-8").split("\n") if line]
-    assert "completion_reference_n" not in lines[0], "fixture: the bundle records none"
-    rows = [f"{lines[0]}\tcompletion_reference_n"]
-    rows += [f"{line}\t{n}" for line, n in zip(lines[1:], reference_n, strict=True)]
-    table.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    lines = [line.split("\t") for line in table.read_text(encoding="utf-8").split("\n") if line]
+    if "completion_reference_n" not in lines[0]:
+        lines = [[*lines[0], "completion_reference_n"], *[[*cells, ""] for cells in lines[1:]]]
+    at = lines[0].index("completion_reference_n")
+    for cells, n in zip(lines[1:], reference_n, strict=True):
+        cells[at] = n
+    table.write_text("\n".join("\t".join(c) for c in lines) + "\n", encoding="utf-8")
 
 
 def test_effective_n_is_stated_from_the_recorded_reference_n(
@@ -289,6 +304,110 @@ def test_the_bundle_states_effective_n_from_its_recorded_reference_n(layout: str
     c_rows = [v for (_, a), v in got.items() if a == 2]
     assert c_rows and all(v["status"] != "imputed" for v in c_rows)
     assert all(np.isnan(v["effective_n"]) for v in c_rows)
+
+
+def _strip_reference_n(release: Path, *, scopes: str | None = None) -> None:
+    """The release's `analyses.tsv` without its `completion_reference_n` column (and, with
+    `scopes`, every `sample_size_scope` set to it)."""
+    table = release / "analyses.tsv"
+    lines = [line.split("\t") for line in table.read_text(encoding="utf-8").split("\n") if line]
+    drop = lines[0].index("completion_reference_n")
+    scope = lines[0].index("sample_size_scope")
+    for i, cells in enumerate(lines):
+        if i and scopes is not None:
+            cells[scope] = scopes
+        del cells[drop]
+    table.write_text("\n".join("\t".join(c) for c in lines) + "\n", encoding="utf-8")
+
+
+def _bundle_copy(layout: str, tmp_path: Path) -> Path:
+    return Path(shutil.copytree(BUNDLES["0.4.0"] / "releases" / layout, tmp_path / layout))
+
+
+@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_a_stripped_reference_n_on_n_aware_data_refuses_the_analysis_that_keeps_n(
+    layout: str, tmp_path: Path
+) -> None:
+    """#579 (17 December): a missing column alone cannot establish which rule a completion
+    used. Bundle 8's completed releases keep `b`'s per-variant N; stripped of
+    `completion_reference_n` they look like an intermediate completed without it. `b`
+    (`variant_level`) has no evidence of its reference N -- 9,800 under the ruling, 10,000
+    before -- so its imputed rows are refused on every read, never stated from 10,000. `a`
+    (`analysis_level`) stores no N, so both rules give its `sample_size`: it reads."""
+    release = _bundle_copy(layout, tmp_path)
+    _strip_reference_n(release)
+    want = _expected(release, layout)
+    b_variant = next(v for v, a in want if a == 1)
+    with open_query(release) as q:
+        cpra = _ids_of(q, [b_variant])[0]
+        for read in (lambda: q.analysis("b"), lambda: q.lookup([cpra], ["b"]),
+                     lambda: q.phewas(cpra)):
+            with pytest.raises(record.MissingSampleSize, match="variant_level") as refused:
+                read()
+            assert "records no completion_reference_n" in str(refused.value)
+            assert "1 (b, " in str(refused.value)
+        got = _by_cell(q.analysis("a"))
+        assert all(v["status"] != "imputed" for v in _by_cell(q.analysis("c")).values())
+    a_cells = {cell: code for cell, code in want.items() if cell[1] == 0}
+    assert a_cells
+    for cell, code in a_cells.items():
+        assert got[cell]["effective_n"] == 10_000 * code / 254
+
+
+def test_a_stripped_reference_n_on_a_ragged_plane_refuses_every_analysis_that_keeps_n(
+    copy_built_0_4: Callable[[str], Path],
+) -> None:
+    """The Ragged counterpart: the completed Ragged fixture keeps every Analysis's N in its
+    plane (`variant_level`); without `completion_reference_n` no Analysis has evidence of
+    its reference N, so each imputed row is refused, never stated from `sample_size`."""
+    release = copy_built_0_4("ragged_completed")
+    _strip_reference_n(release)
+    with open_query(release) as q:
+        for row in q.analyses_table().values():
+            with pytest.raises(record.MissingSampleSize, match="records no completion_ref"):
+                q.analysis(row["analysis_id"])
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_legacy_release_without_per_variant_n_reads_its_sample_size(
+    layout: str, tmp_path: Path
+) -> None:
+    """Positive evidence of the legacy reference N without the column: a release that keeps
+    no per-variant N (no `encoding.n_grid` or `encoding.n`) has no Analysis the ruling
+    changed, whatever its scopes say, blank included. Bundle 8's releases with their N, the
+    column and (for Ragged, which declares none) every scope removed: each imputed row's
+    `effective_n` is its `sample_size`, 10,000, times the score."""
+    release = _bundle_copy(layout, tmp_path)
+    if layout == "ragged_completed":
+        _strip_reference_n(release, scopes="")
+    else:
+        _strip_reference_n(release, scopes="analysis_level")
+        _drop_n(release)
+    want = _expected(release, layout)
+    with open_query(release) as q:
+        got: dict[tuple[int, int], dict[str, Any]] = {}
+        for analysis_id in ("a", "b", "c"):
+            got.update(_by_cell(q.analysis(analysis_id)))
+    assert want
+    for cell, code in want.items():
+        assert got[cell]["effective_n"] == 10_000 * code / 254
+
+
+def _drop_n(release: Path) -> None:
+    """A Dense or Hybrid release with its per-variant N removed, declared and stored."""
+    def edit(path: Path, key: str) -> None:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["encoding"].pop(key)
+        path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    if (release / "dense").is_dir():
+        edit(release / "manifest.json", "n")
+        edit(release / "dense" / "manifest.json", "n_grid")
+        for array in ("dense/data.zarr/n", "data.zarr/ragged/n", "data.zarr/ragged/by_variant/n"):
+            shutil.rmtree(release / array)
+    else:
+        edit(release / "manifest.json", "n_grid")
+        shutil.rmtree(release / "data.zarr" / "n")
 
 
 def _ids_of(query: Any, rows: list[int]) -> list[str]:
@@ -460,7 +579,8 @@ def test_a_completed_analysis_with_no_positive_sample_size_is_refused_by_name(
     layout, release = completed
     table = release / "analyses.tsv"
     lines = table.read_text(encoding="utf-8").split("\n")
-    size = lines[0].lstrip("#").split("\t").index("sample_size")
+    reference = _reference_column(release)
+    size = lines[0].lstrip("#").split("\t").index(reference)
     for i in (1, 2):
         cells = lines[i].split("\t")
         cells[size] = ""
@@ -468,9 +588,9 @@ def test_a_completed_analysis_with_no_positive_sample_size_is_refused_by_name(
     table.write_text("\n".join(lines), encoding="utf-8")
     with open_query(release) as q:
         analysis_id = q.analyses_table()[1]["analysis_id"]
-        with pytest.raises(record.MissingSampleSize, match="sample_size") as refused:
+        with pytest.raises(record.MissingSampleSize, match=reference) as refused:
             q.analysis(analysis_id)
-    assert f"1 ({analysis_id}, sample_size '')" in str(refused.value)
+    assert f"1 ({analysis_id}, {reference} '')" in str(refused.value)
 
 
 def test_the_format_version_stays_0_4_0(completed: tuple[str, Path]) -> None:

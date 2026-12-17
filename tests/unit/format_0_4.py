@@ -218,6 +218,8 @@ def as_0_4(
         _restamp_manifest(release / "dense" / "manifest.json")
     if scores:
         _record_sample_sizes(release)
+    if scores and manifest.get("primary_layout") == "ragged":
+        _record_largest_n(release)
     for zarr_root in (release / "data.zarr", release / "dense" / "data.zarr"):
         for subset in sorted((zarr_root / "indexed_subsets").glob("*/zarr.json")):
             _restamp(subset, "source_format_version", "0.4.0")
@@ -430,6 +432,28 @@ def _record_sample_sizes(release: Path) -> None:
                 cells[size] = str(SAMPLE_SIZES[int(cells[0])])
             lines[i] = "\t".join(cells)
     path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _record_largest_n(release: Path) -> None:
+    """Record `completion_reference_n` for the completed Ragged fixture at `release`, as a
+    0.4.0 completion since opengwasdb#587 does: each Analysis keeps per-variant N in its
+    plane (`_add_n_plane`), so its reference N is the largest N it stores. Without it the
+    fixture would be a completion whose reference N no evidence states, which the reader
+    refuses (opengwasdb#579)."""
+    from ogquery.encoding.plan import N_MISSING
+
+    ragged = zarr.open_group(str(release / "data.zarr"), mode="r")["ragged"]
+    offsets = np.asarray(ragged["offsets"][:])
+    n = np.asarray(ragged["n"][:])
+    largest = []
+    for a in range(len(offsets) - 1):
+        held = n[int(offsets[a]) : int(offsets[a + 1])]
+        largest.append(int(held[held != N_MISSING].max()))
+    path = release / "analyses.tsv"
+    lines = [line for line in path.read_text(encoding="utf-8").split("\n") if line]
+    rows = [f"{lines[0]}\tcompletion_reference_n"]
+    rows += [f"{line}\t{largest[int(line.split(chr(9))[0])]}" for line in lines[1:]]
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
 
 
 def _rsid_numbers_of_table(release: Path) -> list[int | None]:

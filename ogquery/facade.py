@@ -468,9 +468,18 @@ class _StoreQueryBase:
             return found
         if found.r2_code is None:
             found = found.unscored_as_observed()
+        stores_n = self._stores_n
         return found.with_sample_sizes(
-            self._analyses.reference_ns(), self._analyses.describe_reference_n
+            self._analyses.reference_ns(stores_n=stores_n),
+            lambda i: self._analyses.describe_reference_n(i, stores_n=stores_n),
         )
+
+    @property
+    def _stores_n(self) -> bool:
+        """Whether the release declares per-variant N: a Dense grid (`encoding.n_grid`), or a
+        Ragged or Hybrid root's plane (`encoding.n`). Without it no Analysis keeps any."""
+        encoding = self.store.manifest.encoding
+        return encoding.n is not None or encoding.n_grid is not None
 
     def _finished(self, found: Associations) -> Associations:
         """An answer whose rows are chosen, given what is derived from them: `effective_n`
