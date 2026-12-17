@@ -277,7 +277,7 @@ def test_an_imputed_row_whose_recorded_reference_n_is_unusable_is_refused_not_gi
 
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_the_bundle_states_effective_n_from_its_recorded_reference_n(layout: str) -> None:
-    """opengwasdb's bundle 8, as built: `b` keeps per-variant N in Dense and Hybrid and
+    """opengwasdb's bundle 9, as built: `b` keeps per-variant N in Dense and Hybrid and
     records `completion_reference_n` 9,800 (its largest stored N) against a `sample_size` of
     10,000; `a` records its `sample_size`; Unassigned `c` was not completed, records a blank,
     holds no imputed row and is read without refusal. The oracle is the score plane read
@@ -329,7 +329,7 @@ def test_a_stripped_reference_n_on_n_aware_data_refuses_the_analysis_that_keeps_
     layout: str, tmp_path: Path
 ) -> None:
     """#579 (17 December): a missing column alone cannot establish which rule a completion
-    used. Bundle 8's completed releases keep `b`'s per-variant N; stripped of
+    used. Bundle 9's completed releases keep `b`'s per-variant N; stripped of
     `completion_reference_n` they look like an intermediate completed without it. `b`
     (`variant_level`) has no evidence of its reference N -- 9,800 under the ruling, 10,000
     before -- so its imputed rows are refused on every read, never stated from 10,000. `a`
@@ -374,7 +374,7 @@ def test_a_legacy_release_without_per_variant_n_reads_its_sample_size(
 ) -> None:
     """Positive evidence of the legacy reference N without the column: a release that keeps
     no per-variant N (no `encoding.n_grid` or `encoding.n`) has no Analysis the ruling
-    changed, whatever its scopes say, blank included. Bundle 8's releases with their N, the
+    changed, whatever its scopes say, blank included. Bundle 9's releases with their N, the
     column and (for Ragged, which declares none) every scope removed: each imputed row's
     `effective_n` is its `sample_size`, 10,000, times the score."""
     release = _bundle_copy(layout, tmp_path)

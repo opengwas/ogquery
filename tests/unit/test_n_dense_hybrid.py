@@ -1,6 +1,6 @@
 """`n` from a Dense or a Hybrid Store Release (opengwas/ogquery#66, ADR 0006).
 
-The fixtures are opengwasdb's 0.4.0 contract bundle (`tests/contract/0.4.0`, version 8),
+The fixtures are opengwasdb's 0.4.0 contract bundle (`tests/contract/0.4.0`, version 9),
 read only. Its `dense_observed` keeps Analysis `b`'s per-variant N in the `n` grid
 (`b` is `sample_size_scope=variant_level`, `a` and `c` are not); its `hybrid_observed`
 keeps `b`'s N in its Dense Component's grid beside an all-missing Overflow plane, and `d`
@@ -337,12 +337,37 @@ def test_a_ragged_release_reads_its_plane_as_before(
         assert any("/by_variant/n/" in path for path in n_reads), n_reads
 
 
+# ── completed: observed n beside effective_n ──────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["dense_completed", "hybrid_completed"])
+def test_a_completed_release_s_fallback_n_is_sample_size_not_the_reference_n(name: str) -> None:
+    """Bundle 9's completed releases keep `b`'s N and record its `completion_reference_n`,
+    9,800, beside its `sample_size`, 10,000. `n` is the observed sample size: a row of `b`
+    with no stored N (an observed row missing it, or an imputed row, whose grid cell holds
+    the missing code) falls back to `sample_size` (ADR 0006 §2), and the reference N is
+    `effective_n`'s alone, returned under its own name (§7; spec §8). Every read path."""
+    release = RELEASES / name
+    stored = _dense_stored(release) if name == "dense_completed" else _hybrid_stored(release)
+    with open_query(release) as q:
+        found = q.analysis("b")
+        _expect(found, stored)
+        imputed = found["association_status"] == "imputed"
+        assert imputed.any() and set(found["n_basis"][imputed].tolist()) == {"fallback"}
+        codes = np.rint(found["r2_pred"][imputed] * 254)
+        assert (found["effective_n"][imputed] == 9_800 * codes / 254).all()
+        ids = _ids(q, found.variant_index[imputed][:3])
+        _expect(q.lookup(ids, ["a", "b", "c"]), stored)
+        _expect(q.phewas(ids[0]), stored)
+        _expect(q.top_hits(threshold=5e-4), stored)
+
+
 # ── no N declared ─────────────────────────────────────────────────────────
 
 
 def _without_n(name: str, tmp_path: Path) -> Path:
     """A copy of the 0.4.0 bundle's `name` that declares no per-variant N, as one built
-    before #585 does: no grid, no plane, and `b` `analysis_level`. Bundle 8's completed
+    before #585 does: no grid, no plane, and `b` `analysis_level`. Bundle 9's completed
     releases keep `b`'s N, so the bundle itself holds no 0.4.0 Dense or Hybrid release
     without N."""
     release = _copy(RELEASES / name, tmp_path)
