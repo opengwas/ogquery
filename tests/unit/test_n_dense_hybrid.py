@@ -580,6 +580,23 @@ def test_a_damaged_hybrid_is_refused_on_opening(
         open_query(release).close()
 
 
+@pytest.mark.parametrize("name", ["ragged_observed", "ragged_completed"])
+def test_a_ragged_release_declaring_an_n_grid_is_refused_on_opening(
+    tmp_path: Path, name: str
+) -> None:
+    """Only a Dense component declares `n_grid` (spec §6a): a Ragged release that declares it
+    is refused when it is opened, as a Hybrid root that declares it is (`root-grid` above),
+    never read as if the declaration were not there (final review of PR #72: `b` returned
+    331 rows without `n`)."""
+    release = _copy(RELEASES / name, tmp_path)
+    _manifest_encoding(
+        release / "manifest.json",
+        lambda e: e.update(n_grid={"kind": "uint32", "analysis_index": [1]}),
+    )
+    with pytest.raises(ValueError, match=r"Ragged .*declares an n grid \(encoding.n_grid\)"):
+        open_query(release).close()
+
+
 def test_a_dense_release_with_a_flagged_analysis_and_no_n_is_refused_on_opening(
     tmp_path: Path,
 ) -> None:

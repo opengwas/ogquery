@@ -319,3 +319,39 @@ def test_an_injected_unguarded_or_defaulted_read_is_caught() -> None:
 )
 def test_the_reads_the_reviews_found_are_found_and_guarded(name: str) -> None:
     assert name in guarded_methods()
+
+
+#: The readers `EXEMPT` excuses only because no caller outside the facade can reach them.
+FACADE_ONLY = {name.rsplit(".", 2)[-2] for name, reason in EXEMPT.items() if reason == _STORED_N}
+
+
+def _hands_out(owner: type) -> Iterator[tuple[str, str]]:
+    """Each public method's or property's return annotation, by `module.Class.name`."""
+    for name in dir(owner):
+        if name.startswith("_"):
+            continue
+        raw = inspect.getattr_static(owner, name)
+        function = raw.fget if isinstance(raw, property) else raw
+        if isinstance(function, classmethod | staticmethod):
+            function = function.__func__
+        if inspect.isfunction(function) and _ours(function.__module__):
+            returned = inspect.signature(function).return_annotation
+            yield f"{function.__module__}.{function.__qualname__}", str(returned)
+
+
+def test_no_public_method_hands_out_a_reader_exempt_as_the_facade_s_own() -> None:
+    """A stored-N reader takes rows and Analyses with no space (`_STORED_N`), safe only while
+    the facade alone asks it, with an answer's verified rows. A public accessor would let a
+    caller hand it another release's rows (final review of PR #72: `StoreQuery.n_grid()`
+    read dense_observed's N for dense_completed's row 1)."""
+    assert FACADE_ONLY == {"DenseNGrid"}
+    found = sorted(
+        name
+        for module in _modules()
+        for class_name, owner in vars(module).items()
+        if inspect.isclass(owner) and owner.__module__ == module.__name__
+        and not class_name.startswith("_")
+        for name, returned in _hands_out(owner)
+        if any(re.search(rf"\b{reader}\b", returned) for reader in FACADE_ONLY)
+    )
+    assert found == []

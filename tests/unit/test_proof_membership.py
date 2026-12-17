@@ -203,6 +203,20 @@ def test_the_scope_leaves_the_facade_it_came_from_as_it_was(tmp_path: Path) -> N
         assert q.top_hits(threshold=5e-4, limit=3).count == 3
 
 
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_scoped_gwas_of_a_dropped_analysis_derives_nothing(layout: str, tmp_path: Path) -> None:
+    """A GWAS of an Analysis the scope drops is empty on every layout: a Hybrid derives once,
+    from its merged rows, as `top_hits` does, never first in its Dense Component, which
+    would score `b`'s rows before the cut (final review of PR #72)."""
+    broken = _broken(layout, "blank", tmp_path)
+    with open_query(broken) as q:
+        kept = np.ones(len(q.analyses_table()), dtype=bool)
+        kept[1] = False  # `b`
+        assert q._answering_only(kept).analysis("b").count == 0
+        with pytest.raises(record.MissingSampleSize):
+            q.analysis("b")
+
+
 class _Adapter:
     """A `query=` opener's answer that wraps the native facade, as a caller's adapter does:
     it answers `analysis` itself (counting the calls) and forwards every other public name,
