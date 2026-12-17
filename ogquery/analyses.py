@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ogquery.encoding.plan import R2_SCALE
+from ogquery.encoding.plan import N_MAX
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, ReleaseIdUnknown
 from ogquery.manifest import ReleaseScope, release_identity, release_scope_of
 
@@ -212,7 +212,7 @@ class AnalysesIndex:
                 if recorded:
                     sizes[index] = _recorded_reference_n(row) or np.nan
                 elif self._sample_size_is_reference(row, stores_n=stores_n):
-                    sizes[index] = _as_reference(_positive(_cell(row, "sample_size"))) or np.nan
+                    sizes[index] = _positive(_cell(row, "sample_size")) or np.nan
             self._reference_ns[stores_n] = sizes
         return self._reference_ns[stores_n]
 
@@ -302,14 +302,6 @@ def _positive(text: str) -> float | None:
     return value if value > 0 and np.isfinite(value) else None
 
 
-def _as_reference(value: float | None) -> float | None:
-    """`value` where it can be a reference N: one whose `effective_n` a float64 holds
-    (times `R2_SCALE`, the largest code, finite). None otherwise, so an imputed row's
-    `effective_n` is refused by name rather than read as infinity; the same value is still
-    an observed `n` (`sample_sizes`)."""
-    return value if value is not None and np.isfinite(value * R2_SCALE) else None
-
-
 def _recorded_reference_n(row: Mapping[str, str | None]) -> float | None:
     """`completion_reference_n` where opengwasdb's writer spells it so (`model/analyses.py`,
     `spell_reference_n`; spec §7a): a whole count without a decimal point, any other
@@ -317,12 +309,15 @@ def _recorded_reference_n(row: Mapping[str, str | None]) -> float | None:
     padding, `.0` or underscore. That decimal has an exponent only where `repr` writes one
     for a fraction, below 1e-4 (`1e-05`); a whole count never has one (`1e4` is refused).
     An Analysis that keeps per-variant N (`variant_level`) records its largest stored N, a
-    whole count; an `analysis_level` one its `sample_size`, which may be fractional. None
-    where it is not so spelt, or not `_positive` and `_as_reference`."""
+    whole count its `n` plane can hold (at most `N_MAX`: `N_MISSING` is no N); an
+    `analysis_level` one its `sample_size`, which may be fractional and no plane bounds.
+    None where it is not so spelt, or not `_positive`. Whether its `effective_n` is a
+    float64 depends on each row's score, and is judged on the rows a read returns
+    (`Associations.with_sample_sizes`)."""
     text = _cell(row, "completion_reference_n")
-    value = _as_reference(_positive(text))
+    value = _positive(text)
     if value is None or text != (str(int(value)) if value.is_integer() else repr(value)):
         return None
-    if _scope(row) == "variant_level" and not value.is_integer():
+    if _scope(row) == "variant_level" and not (value.is_integer() and value <= N_MAX):
         return None
     return value

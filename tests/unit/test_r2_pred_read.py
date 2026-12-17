@@ -223,7 +223,7 @@ def test_effective_n_is_stated_from_the_recorded_reference_n(
     # its sample_size, as a completion writes it for an Analysis that keeps no N.
     scaled = imputed[0]
     reference = [n * 3 // 10 if i == scaled else n for i, n in enumerate(sizes)]
-    record_reference_n(release, [_spell(n) for n in reference])
+    record_reference_n(release, [str(int(n)) for n in reference])
     with open_query(release) as q:
         got: dict[tuple[int, int], dict[str, Any]] = {}
         for row in q.analyses_table().values():
@@ -232,34 +232,54 @@ def test_effective_n_is_stated_from_the_recorded_reference_n(
         assert got[(variant, analysis)]["effective_n"] == reference[analysis] * code / 254
 
 
-def _spell(n: float) -> str:
-    """A reference N as opengwasdb's writer spells it (`model/analyses.py`,
-    `spell_reference_n`): a whole count without a decimal point, any other number as its
-    shortest round-tripping decimal."""
-    return str(int(n)) if float(n).is_integer() else repr(float(n))
-
-
-#: Unusable `completion_reference_n` values: blank, not positive, not a number, and
-#: numbers the writer never spells -- Python's underscores, an exponent on a whole count, a
-#: trailing `.0`, padding -- or whose `effective_n` (reference N x code) no float64 holds.
-UNUSABLE = [
-    "", "0", "-5000", "nan", "inf", "10k", "1_000", "1e4", "10000.0", " 10000", "+10000",
-    "10000.",
-    "1e308", "1" + "0" * 306, "1" + "0" * 400,
-    # As the writer spells 1e306: canonical and finite, but 1e306 x 254 is no float64.
-    str(int(1e306)),
+#: `completion_reference_n` texts that are no reference N under any scope: blank, not
+#: positive, not a number, past a float64, and numbers opengwasdb's writer never spells
+#: (`model/analyses.py`, `spell_reference_n`: a whole count without a decimal point, any
+#: other number as its shortest round-tripping decimal) -- underscores, an exponent on a
+#: whole count, a trailing `.0` or `.`, padding, a sign.
+NO_REFERENCE_N = [
+    "", "0", "-5000", "nan", "inf", "10k", "1_000", "1e4", "1e+308", "10000.0", " 10000",
+    "+10000", "10000.", "1" + "0" * 400,
 ]
-#: One of each kind of `UNUSABLE` value -- blank, not a number, not the writer's spelling,
-#: an overflowing `effective_n` -- asked of every layout; the rest, one parser's cases
-#: (`analyses._recorded_reference_n`), of the Dense layout alone.
-EVERY_LAYOUT = ["", "10k", "1e4", "1e308"]
-UNUSABLE_CASES = [(layout, r) for layout in LAYOUTS for r in EVERY_LAYOUT] + [
-    ("dense_completed", r) for r in UNUSABLE if r not in EVERY_LAYOUT
+#: Texts that are a reference N, with the value read and the scopes that may record it. A
+#: `variant_level` Analysis records its largest stored N: a whole count the `n` plane can
+#: hold, at most `N_MAX` (4,294,967,294; 4,294,967,295 is `N_MISSING`). An `analysis_level`
+#: one records its `sample_size`, which may be fractional and is bounded by no plane.
+READ_AS = [
+    ("10000", 10_000.0, {"variant_level", "analysis_level"}),
+    ("4294967294", 4_294_967_294.0, {"variant_level", "analysis_level"}),
+    ("4294967295", 4_294_967_295.0, {"analysis_level"}),
+    ("10000.5", 10_000.5, {"analysis_level"}),
+    ("1e-05", 0.00001, {"analysis_level"}),
+    (str(int(1e306)), 1e306, {"analysis_level"}),
+]
+
+
+@pytest.mark.parametrize("scope", ["variant_level", "analysis_level"])
+def test_what_a_recorded_reference_n_may_spell(scope: str) -> None:
+    """The one parser of `completion_reference_n` (`analyses._recorded_reference_n`), in
+    memory: every spelling case once, for each scope. Each kind of refusal is also asked
+    of the public reads below."""
+    from ogquery.analyses import _recorded_reference_n
+
+    for text in NO_REFERENCE_N:
+        row = {"completion_reference_n": text, "sample_size_scope": scope}
+        assert _recorded_reference_n(row) is None, text
+    for text, value, scopes in READ_AS:
+        row = {"completion_reference_n": text, "sample_size_scope": scope}
+        assert _recorded_reference_n(row) == (value if scope in scopes else None), text
+
+
+#: The public reads ask one text of each refusal kind: blank (every layout), not a number,
+#: and not the writer's spelling. A count past `N_MAX`, and an `effective_n` past a float64,
+#: have their own tests below.
+UNUSABLE_CASES = [(layout, "") for layout in LAYOUTS] + [
+    ("dense_completed", "10k"), ("dense_completed", "1e4"),
 ]
 
 
 @pytest.mark.parametrize(
-    ("layout", "recorded"), UNUSABLE_CASES, ids=lambda r: r if r in LAYOUTS else repr(r[:12])
+    ("layout", "recorded"), UNUSABLE_CASES, ids=lambda r: r if r in LAYOUTS else repr(r)
 )
 def test_an_imputed_row_whose_recorded_reference_n_is_unusable_is_refused_not_given_sample_size(
     copy_built_0_4: Callable[[str], Path], layout: str, recorded: str
@@ -274,7 +294,7 @@ def test_an_imputed_row_whose_recorded_reference_n_is_unusable_is_refused_not_gi
     want = _expected(release, layout)
     target = sorted({analysis for _, analysis in want})[0]
     record_reference_n(
-        release, [recorded if i == target else _spell(n) for i, n in enumerate(sizes)]
+        release, [recorded if i == target else str(int(n)) for i, n in enumerate(sizes)]
     )
     variant = next(v for v, a in want if a == target)
     with open_query(release) as q:
@@ -842,19 +862,72 @@ def _b_imputed(q: Any) -> tuple[int, str]:
     return variant, _ids_of(q, [variant])[0]
 
 
+@pytest.mark.parametrize("recorded", ["9800.5", "4294967295"])
 @pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
-def test_a_variant_level_reference_n_is_a_whole_count(layout: str, tmp_path: Path) -> None:
+def test_a_variant_level_reference_n_is_a_count_the_n_plane_can_store(
+    layout: str, recorded: str, tmp_path: Path
+) -> None:
     """An Analysis that keeps per-variant N is completed at its largest stored N, a whole
-    count: `b` recording 9,800.5 is malformed and refused by name, never rounded."""
+    count of at most `N_MAX`: `b` recording 9,800.5 is malformed, and 4,294,967,295 is
+    `N_MISSING`, the plane's "no N", which no stored N can be. Each is refused by name,
+    never rounded or read as a count."""
     release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
-    set_analysis(release, "b", completion_reference_n="9800.5")
+    set_analysis(release, "b", completion_reference_n=recorded)
     with open_query(release) as q:
-        with pytest.raises(record.MissingSampleSize, match="'9800.5'"):
+        refused = f"1 \\(b, completion_reference_n '{recorded}'"
+        with pytest.raises(record.MissingSampleSize, match=refused):
             q.analysis("b")
 
 
-@pytest.mark.parametrize("spelt", ["10000.5", "1e-05"])
-@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_the_largest_count_the_n_plane_stores_is_a_reference_n(tmp_path: Path) -> None:
+    """`N_MAX`, 4,294,967,294, is the bound's inclusive end: `b`'s imputed rows read
+    `effective_n` 4,294,967,294 x code / 254."""
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / "dense_completed", tmp_path)
+    set_analysis(release, "b", completion_reference_n="4294967294")
+    with open_query(release) as q:
+        b = q.analysis("b")
+    imputed = b["association_status"] == "imputed"
+    codes = np.rint(b["r2_pred"][imputed] * 254)
+    assert imputed.any() and (b["effective_n"][imputed] == 4_294_967_294 * codes / 254).all()
+
+
+def test_an_effective_n_past_a_float64_is_refused_at_the_scores_returned(
+    tmp_path: Path,
+) -> None:
+    """An `analysis_level` reference N is bounded by no plane, so whether its `effective_n`
+    (reference N x code, then / 254) is a number depends on the rows' own codes: `a` recording
+    1e306, its codes 167 to 186 read straight from Zarr. Where the code is at most 179 the
+    product is finite (1e306 x 167 = 1.67e308) and is returned; where it is 180 or more
+    (1.8e308) no float64 holds it, and a read returning that row is refused by name, never
+    given infinity. `a`'s observed rows still answer `n` 1e306."""
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / "dense_completed", tmp_path)
+    huge = str(int(1e306))
+    set_analysis(release, "a", sample_size=huge, completion_reference_n=huge)
+    codes = np.asarray(zarr.open_group(str(release / "data.zarr"), mode="r")["r2_pred"][:, 0])
+    finite = int(np.flatnonzero((codes != plan.R2_NONE) & (codes <= 179))[0])
+    overflowing = int(np.flatnonzero((codes != plan.R2_NONE) & (codes >= 180))[0])
+    with open_query(release) as q:
+        at_finite, at_overflow = _ids_of(q, [finite, overflowing])
+        found = q.lookup([at_finite], ["a"])
+        assert found["association_status"].tolist() == ["imputed"]
+        assert found["effective_n"][0] == 1e306 * float(codes[finite]) / 254
+        assert np.isfinite(found["effective_n"][0])
+        mixed: list[Callable[[], Any]] = [
+            lambda: q.lookup([at_finite, at_overflow], ["a"]),
+            lambda: q.phewas(at_overflow),
+            lambda: q.analysis("a"),
+        ]
+        for read in mixed:
+            with pytest.raises(record.MissingSampleSize, match="0 \\(a, completion_reference_n"):
+                read()
+        observed = q.analysis("a", observed_only=True)
+        assert observed.count and (observed["n"] == 1e306).all()
+        q.lookup([at_overflow], ["b", "c"])
+
+
+@pytest.mark.parametrize(
+    ("layout", "spelt"), [("dense_completed", "10000.5"), ("hybrid_completed", "1e-05")]
+)
 def test_an_analysis_level_reference_n_may_be_a_non_whole_sample_size(
     layout: str, spelt: str, tmp_path: Path
 ) -> None:
@@ -863,10 +936,9 @@ def test_an_analysis_level_reference_n_may_be_a_non_whole_sample_size(
     recording it for both reads, `effective_n` it x code / 254 and `n` it. That decimal has
     an exponent where Python's `repr` gives one, a fraction under 1e-4 (`spell_reference_n
     (0.00001)` is `1e-05`), and is read; a whole count with one (`1e4`) is not the writer's
-    spelling and is refused (`UNUSABLE`)."""
+    spelling and is refused (`NO_REFERENCE_N`)."""
     release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
     set_analysis(release, "a", sample_size=spelt, completion_reference_n=spelt)
-    assert _spell(float(spelt)) == spelt
     with open_query(release) as q:
         found = q.analysis("a")
     imputed = found["association_status"] == "imputed"
@@ -877,7 +949,7 @@ def test_an_analysis_level_reference_n_may_be_a_non_whole_sample_size(
     assert set(found["n_basis"].tolist()) == {"analysis_level"}
 
 
-#: Finite sample sizes too large to be a reference N: x 254 overflows a float64.
+#: Finite sample sizes whose `effective_n` at code 254 would overflow a float64.
 HUGE = ["1e306", "1e307", str(int(1e306))]
 
 

@@ -379,10 +379,12 @@ class Tally:
 
 class MissingSampleSize(ValueError):
     """An imputed row's Analysis records no positive reference N (its
-    `completion_reference_n`, or its `sample_size` in a release completed before that
-    column), so its `effective_n` cannot be stated. Completion refuses such an Analysis, so a
-    Store holding one is damaged; the read stops rather than return NaN where a number was
-    owed, or a reference N the completion did not apply (opengwasdb#556, #579)."""
+    `completion_reference_n`, or, in a release without that column, its `sample_size` where
+    both reference-N rules give it: `AnalysesIndex.reference_ns`), or one whose `effective_n`
+    at the row's score is past a float64, so its `effective_n` cannot be stated. Completion
+    refuses such an Analysis, so a Store holding one is damaged; the read stops rather than
+    return NaN or infinity where a number was owed, or a reference N the completion did not
+    apply (opengwasdb#556, #579)."""
 
 
 class InvalidAssociations(ValueError):
@@ -643,15 +645,19 @@ class Associations(Mapping[str, np.ndarray]):
         where it records none positive; `AnalysesIndex.reference_ns`), so `effective_n` can be
         read. `analysis_id` names an Analysis in a refusal.
 
-        Refuses, by name, an imputed row whose Analysis has no positive reference N.
-        A record without a score plane is returned as it is.
+        Refuses, by name, an imputed row whose Analysis has no positive reference N, or whose
+        `effective_n` at the row's own score (`effective_n_of`) is past a float64: never
+        infinity. Judged on the rows returned, so a row of an Analysis the answer does not
+        return refuses nothing. A record without a score plane is returned as it is.
         """
         if self.r2_code is None:
             return self
         sizes = np.asarray(sample_sizes, dtype=np.float64)
         imputed = self.status == Status.IMPUTED
         usable = sizes[self.analysis_index[imputed].astype(np.int64)]
-        bad = ~(usable > 0)
+        with np.errstate(over="ignore"):
+            stated = effective_n_of(usable, self.r2_code[imputed])
+        bad = ~(usable > 0) | np.isinf(stated)
         if np.any(bad):
             which = sorted({int(a) for a in self.analysis_index[imputed][bad]})
             named = ", ".join(
@@ -661,7 +667,8 @@ class Associations(Mapping[str, np.ndarray]):
             raise MissingSampleSize(
                 f"{len(which)} Analysis(es) with imputed associations record no positive "
                 "reference N (completion_reference_n where the release records that column, "
-                f"else sample_size), so their effective_n cannot be stated (analysis_index "
+                "else sample_size), or one whose effective_n at a returned row's score is past "
+                f"a float64, so their effective_n cannot be stated (analysis_index "
                 f"(analysis_id): {named}); a Reference-Completed Store never completes such "
                 "an Analysis"
             )
