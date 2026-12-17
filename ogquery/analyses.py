@@ -134,6 +134,7 @@ class AnalysesIndex:
         self._by_id: dict[str, dict[str, str]] = {}
         self._by_index: dict[int, dict[str, str]] = {}
         self._sample_sizes: np.ndarray | None = None
+        self._reference_ns: np.ndarray | None = None
         for row in rows:
             self._by_id[row["analysis_id"]] = row
             self._by_index[int(row["analysis_index"])] = row
@@ -180,6 +181,45 @@ class AnalysesIndex:
                 )
             self._sample_sizes = sizes
         return self._sample_sizes
+
+    def reference_ns(self) -> np.ndarray:
+        """Each Analysis's reference N, the one an imputed row's `effective_n` is made from,
+        indexed by `analysis_index` (float64), as the release's completion recorded it
+        (spec §7a, §12.2, opengwasdb#587):
+
+        - where `analyses.tsv` has a `completion_reference_n` column, a 0.4.0 completion
+          since the owner ruling of 14 December 2026 wrote it for every Analysis: the value,
+          where it is a positive, finite number. Blank means the Analysis was not completed,
+          and anything else is no reference N; both are NaN, never the `sample_size` that
+          completion did not scale it to;
+        - where it has none, the release was completed before that ruling, at each
+          Analysis's `sample_size` (the engine introduced the rule and the column in one
+          change, opengwasdb `a10f7eea`): that, where it is positive and finite.
+
+        A NaN is refused by name on an imputed row (`Associations.with_sample_sizes`,
+        `describe_reference_n`), so an Analysis with no imputed row reads without one.
+        """
+        if self._reference_ns is None:
+            top = max(self._by_index, default=-1)
+            sizes = np.full(top + 1, np.nan, dtype=np.float64)
+            recorded = self._records_reference_n()
+            for index, row in self._by_index.items():
+                text = row["completion_reference_n"] if recorded else row.get("sample_size", "")
+                sizes[index] = _positive(text) or np.nan
+            self._reference_ns = sizes
+        return self._reference_ns
+
+    def describe_reference_n(self, index: int) -> str:
+        """Analysis `index`'s id and the text its reference N is read from, for a refusal."""
+        row = self._by_index[index]
+        if self._records_reference_n():
+            return f"{row['analysis_id']}, completion_reference_n {row['completion_reference_n']!r}"
+        return f"{row['analysis_id']}, sample_size {row.get('sample_size', '')!r}"
+
+    def _records_reference_n(self) -> bool:
+        """Whether `analyses.tsv` has the `completion_reference_n` column (on every row or
+        none, spec §7a)."""
+        return any("completion_reference_n" in row for row in self._by_index.values())
 
     def variant_level(self) -> np.ndarray:
         """Whether each Analysis is `sample_size_scope=variant_level`, indexed by

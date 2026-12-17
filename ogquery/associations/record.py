@@ -378,9 +378,11 @@ class Tally:
 
 
 class MissingSampleSize(ValueError):
-    """An imputed row's Analysis records no positive `sample_size`, so its `effective_n`
-    cannot be stated. Completion refuses such an Analysis, so a Store holding one is damaged;
-    the read stops rather than return NaN where a number was owed (opengwasdb#556)."""
+    """An imputed row's Analysis records no positive reference N (its
+    `completion_reference_n`, or its `sample_size` in a release completed before that
+    column), so its `effective_n` cannot be stated. Completion refuses such an Analysis, so a
+    Store holding one is damaged; the read stops rather than return NaN where a number was
+    owed, or a reference N the completion did not apply (opengwasdb#556, #579)."""
 
 
 class InvalidAssociations(ValueError):
@@ -632,10 +634,11 @@ class Associations(Mapping[str, np.ndarray]):
     def with_sample_sizes(
         self, sample_sizes: np.ndarray, analysis_id: Callable[[int], str] | None = None
     ) -> Associations:
-        """The same rows with each Analysis's recorded `sample_size` (indexed by
-        `analysis_index`, NaN where it records none positive), so `effective_n` can be read.
+        """The same rows with each Analysis's reference N (indexed by `analysis_index`, NaN
+        where it records none positive; `AnalysesIndex.reference_ns`), so `effective_n` can be
+        read. `analysis_id` names an Analysis in a refusal.
 
-        Refuses, by name, an imputed row whose Analysis has no positive `sample_size`.
+        Refuses, by name, an imputed row whose Analysis has no positive reference N.
         A record without a score plane is returned as it is.
         """
         if self.r2_code is None:
@@ -652,7 +655,8 @@ class Associations(Mapping[str, np.ndarray]):
             )
             raise MissingSampleSize(
                 f"{len(which)} Analysis(es) with imputed associations record no positive "
-                f"sample_size, so their effective_n cannot be stated (analysis_index "
+                "reference N (completion_reference_n where the release records that column, "
+                f"else sample_size), so their effective_n cannot be stated (analysis_index "
                 f"(analysis_id): {named}); a Reference-Completed Store never completes such "
                 "an Analysis"
             )

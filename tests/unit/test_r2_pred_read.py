@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 import pytest
 import zarr
-from contract_reader import RELEASES, open_query
+from contract_reader import BUNDLES, RELEASES, open_query
 from format_0_4 import cpras, source_n
 
 import ogquery.associations.record as record
@@ -201,27 +201,100 @@ def test_effective_n_is_stated_from_the_recorded_reference_n(
 ) -> None:
     """opengwasdb#587 (owner ruling of 14 December 2026): a completion scales an Analysis
     that keeps per-variant N to its largest stored N, not its `sample_size`, and records
-    that reference N as `completion_reference_n`; an imputed row's `effective_n` is it times
-    the score. A blank or non-positive one falls back to `sample_size`, as a release without
-    the column does (`test_an_analysis_reads_its_imputed_rows_with_score_and_effective_n`)."""
+    that reference N as `completion_reference_n` for every completed Analysis; an imputed
+    row's `effective_n` is it times the score. A release without the column was completed
+    before the ruling, at `sample_size`
+    (`test_an_analysis_reads_its_imputed_rows_with_score_and_effective_n`)."""
     layout, release = completed
     sizes = _sizes(release)
     want = _expected(release, layout)
     imputed = sorted({analysis for _, analysis in want})
     assert imputed, "fixture: an imputed Analysis"
-    # The first imputed Analysis was scaled to 30% of its sample_size; every other records a
-    # blank, or 0, and so is stated from its sample_size.
+    # The first imputed Analysis was scaled to 30% of its sample_size; every other records
+    # its sample_size, as a completion writes it for an Analysis that keeps no N.
     scaled = imputed[0]
     reference = [n * 0.3 if i == scaled else n for i, n in enumerate(sizes)]
-    _record_reference_n(release, [
-        repr(reference[i]) if i == scaled else ("" if i % 2 else "0") for i in range(len(sizes))
-    ])
+    _record_reference_n(release, [repr(n) for n in reference])
     with open_query(release) as q:
         got: dict[tuple[int, int], dict[str, Any]] = {}
         for row in q.analyses_table().values():
             got.update(_by_cell(q.analysis(row["analysis_id"])))
     for (variant, analysis), code in want.items():
         assert got[(variant, analysis)]["effective_n"] == reference[analysis] * code / 254
+
+
+@pytest.mark.parametrize(
+    "recorded", ["", "0", "-5000", "nan", "inf", "10k"], ids=lambda r: repr(r)
+)
+def test_an_imputed_row_whose_recorded_reference_n_is_unusable_is_refused_not_given_sample_size(
+    completed: tuple[str, Path], recorded: str
+) -> None:
+    """A release that records `completion_reference_n` records it for every completed
+    Analysis, blank only where an Analysis was not completed (spec §7a). So an imputed row
+    whose Analysis records it blank, or as anything but a positive number, is refused by
+    name on every read that returns it: never stated from the `sample_size` the completion
+    did not scale it to (the reader's error that #579 found, 403,506 for 5,773)."""
+    layout, release = completed
+    sizes = _sizes(release)
+    want = _expected(release, layout)
+    target = sorted({analysis for _, analysis in want})[0]
+    _record_reference_n(
+        release, [recorded if i == target else repr(n) for i, n in enumerate(sizes)]
+    )
+    variant = next(v for v, a in want if a == target)
+    with open_query(release) as q:
+        analysis_id = q.analyses_table()[target]["analysis_id"]
+        cpra = _ids_of(q, [variant])[0]
+        reads: list[Callable[[], Any]] = [
+            lambda: q.analysis(analysis_id),
+            lambda: q.lookup([cpra], [analysis_id]),
+            lambda: q.phewas(cpra),
+        ]
+        for read in reads:
+            with pytest.raises(record.MissingSampleSize, match="completion_reference_n") as no:
+                read()
+            assert f"{target} ({analysis_id}" in str(no.value)
+            assert repr(recorded) in str(no.value)
+        # The other Analyses' rows at the variant are read as before.
+        others = [r["analysis_id"] for i, r in q.analyses_table().items() if i != target]
+        q.lookup([cpra], others)
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_the_bundle_states_effective_n_from_its_recorded_reference_n(layout: str) -> None:
+    """opengwasdb's bundle 8, as built: `b` keeps per-variant N in Dense and Hybrid and
+    records `completion_reference_n` 9,800 (its largest stored N) against a `sample_size` of
+    10,000; `a` records its `sample_size`; Unassigned `c` was not completed, records a blank,
+    holds no imputed row and is read without refusal. The oracle is the score plane read
+    from Zarr and the reference N read from `analyses.tsv`."""
+    release = BUNDLES["0.4.0"] / "releases" / layout
+    lines = (release / "analyses.tsv").read_text(encoding="utf-8").split("\n")
+    columns = lines[0].split("\t")
+    rows = [dict(zip(columns, line.split("\t"), strict=True)) for line in lines[1:] if line]
+    recorded = {r["analysis_id"]: r["completion_reference_n"] for r in rows}
+    # The Hybrid's `d` lives in its Overflow; its completion records its `sample_size`.
+    extra = {"d": "10000"} if layout == "hybrid_completed" else {}
+    if layout != "ragged_completed":
+        assert recorded == {"a": "10000", "b": "9800", "c": "", **extra}, recorded
+    assert recorded["c"] == ""
+    want = _expected(release, layout)
+    assert {a for _, a in want} == {0, 1}, "fixture: a and b are imputed, c is not"
+    with open_query(release) as q:
+        got: dict[tuple[int, int], dict[str, Any]] = {}
+        for row in rows:
+            got.update(_by_cell(q.analysis(row["analysis_id"])))
+    for (variant, analysis), code in want.items():
+        reference = float(recorded[rows[analysis]["analysis_id"]])
+        assert got[(variant, analysis)]["effective_n"] == reference * code / 254
+    c_rows = [v for (_, a), v in got.items() if a == 2]
+    assert c_rows and all(v["status"] != "imputed" for v in c_rows)
+    assert all(np.isnan(v["effective_n"]) for v in c_rows)
+
+
+def _ids_of(query: Any, rows: list[int]) -> list[str]:
+    table = query.variants_table()
+    key = "cpra" if "cpra" in next(iter(table.values())) else "alid"
+    return [table[int(v)][key] for v in rows]
 
 
 def test_a_variant_read_gives_the_same_score_as_the_analysis_read(
@@ -397,7 +470,7 @@ def test_a_completed_analysis_with_no_positive_sample_size_is_refused_by_name(
         analysis_id = q.analyses_table()[1]["analysis_id"]
         with pytest.raises(record.MissingSampleSize, match="sample_size") as refused:
             q.analysis(analysis_id)
-    assert f"1 ({analysis_id})" in str(refused.value)
+    assert f"1 ({analysis_id}, sample_size '')" in str(refused.value)
 
 
 def test_the_format_version_stays_0_4_0(completed: tuple[str, Path]) -> None:

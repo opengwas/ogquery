@@ -460,16 +460,16 @@ class _StoreQueryBase:
         raise NotImplementedError
 
     def _with_scores(self, found: Associations) -> Associations:
-        """An answer with `effective_n` made from each Analysis's recorded `sample_size`,
-        derived once, after the rows are chosen. An empty answer of a scored release still
-        carries the columns; an imputed row of an Analysis with no positive `sample_size`
-        is refused by name."""
+        """An answer with `effective_n` made from each Analysis's reference N
+        (`AnalysesIndex.reference_ns`), derived once, after the rows are chosen. An empty
+        answer of a scored release still carries the columns; an imputed row of an Analysis
+        with no usable reference N is refused by name."""
         if not self._scored:
             return found
         if found.r2_code is None:
             found = found.unscored_as_observed()
         return found.with_sample_sizes(
-            self._analyses.sample_sizes(), lambda i: dict(self._analyses.items())[i]["analysis_id"]
+            self._analyses.reference_ns(), self._analyses.describe_reference_n
         )
 
     def _finished(self, found: Associations) -> Associations:
