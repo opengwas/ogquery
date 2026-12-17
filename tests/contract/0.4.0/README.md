@@ -83,13 +83,19 @@ makes it:
   (`cpra_contract_world.n_of`). Its N vary, so `dense_observed` flags it `variant_level`
   and keeps them in `data.zarr/n`, declared by `encoding.n_grid`: 201 stored rows, 15 of
   them missing. `a` and `c` report none and are `analysis_level`. `dense_completed` is
-  completed from the same release built without `SS`, since `complete-dense` does not yet
-  carry the grid (#587). `hybrid_observed` keeps `b`'s N too (#586): every row of `b` is on
+  completed from `dense_observed` itself: `b`'s tags are fitted and scored at their N, and
+  its grid keeps each observed row's N, the missing code at each imputed one (#587).
+  `hybrid_observed` keeps `b`'s N too (#586): every row of `b` is on
   its Dense Component's panel, so `dense/data.zarr/n` holds them (186 of its 252 rows hold
   an N), declared by the Dense Component's `encoding.n_grid`, and the root declares
   `encoding.n` beside its `int8_residual` SE, its Overflow `n` plane holding the missing
-  code in every cell. `hybrid_completed` is completed from the Hybrid built without `SS`,
-  as `dense_completed` is, since `complete-hybrid` does not yet carry N (#587).
+  code in every cell. `hybrid_completed` is completed from `hybrid_observed`, as
+  `dense_completed` is from `dense_observed`, and keeps `b`'s N the same way (#587).
+  Both scale `b` to its largest stored N, not its `sample_size` (bundle 8, owner ruling of
+  14 December 2026), and record it as `completion_reference_n`, which a reader states an
+  imputed row's `effective_n` from (9,800 against a `sample_size` of 10,000); `a` records
+  its `sample_size` there, as `ragged_completed`'s `a` and `b` do, and Unassigned `c`, which
+  is not completed, a blank.
   `ragged_observed`'s GWAS-SSFs report no N, so every Analysis is `analysis_level`.
 - **Clumps** (spec §18.1). Each release's 5e-8 tier is clumped against the Genotype Store
   (`opengwasdb clump` with it as EUR's LD resource, at the default 8,000 kb), so its MT

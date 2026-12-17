@@ -1,6 +1,6 @@
 """`n` from a Dense or a Hybrid Store Release (opengwas/ogquery#66, ADR 0006).
 
-The fixtures are opengwasdb's 0.4.0 contract bundle (`tests/contract/0.4.0`, version 5),
+The fixtures are opengwasdb's 0.4.0 contract bundle (`tests/contract/0.4.0`, version 8),
 read only. Its `dense_observed` keeps Analysis `b`'s per-variant N in the `n` grid
 (`b` is `sample_size_scope=variant_level`, `a` and `c` are not); its `hybrid_observed`
 keeps `b`'s N in its Dense Component's grid beside an all-missing Overflow plane, and `d`
@@ -340,17 +340,39 @@ def test_a_ragged_release_reads_its_plane_as_before(
 # ── no N declared ─────────────────────────────────────────────────────────
 
 
+def _without_n(name: str, tmp_path: Path) -> Path:
+    """A copy of the 0.4.0 bundle's `name` that declares no per-variant N, as one built
+    before #585 does: no grid, no plane, and `b` `analysis_level`. Bundle 8's completed
+    releases keep `b`'s N, so the bundle itself holds no 0.4.0 Dense or Hybrid release
+    without N."""
+    release = _copy(RELEASES / name, tmp_path)
+    _set_analysis(release, "b", sample_size_scope="analysis_level")
+    if (release / "dense").is_dir():
+        _manifest_encoding(release / "manifest.json", lambda e: e.pop("n"))
+        _manifest_encoding(release / "dense" / "manifest.json", lambda e: e.pop("n_grid"))
+        for array in ("dense/data.zarr/n", "data.zarr/ragged/n", "data.zarr/ragged/by_variant/n"):
+            shutil.rmtree(release / array)
+    else:
+        _manifest_encoding(release / "manifest.json", lambda e: e.pop("n_grid"))
+        shutil.rmtree(release / "data.zarr" / "n")
+    return release
+
+
 @pytest.mark.parametrize(
     "release",
     [
-        RELEASES / "dense_completed",
-        RELEASES / "hybrid_completed",
+        "dense_completed",
+        "hybrid_completed",
         BUNDLES["0.3.0"] / "releases" / "dense_observed",
         BUNDLES["0.3.0"] / "releases" / "hybrid_observed",
     ],
-    ids=lambda p: f"{p.parents[1].name}/{p.name}",
+    ids=lambda p: f"0.4.0/{p}" if isinstance(p, str) else f"{p.parents[1].name}/{p.name}",
 )
-def test_a_release_declaring_no_n_answers_without_the_keys(release: Path) -> None:
+def test_a_release_declaring_no_n_answers_without_the_keys(
+    release: Path | str, tmp_path: Path
+) -> None:
+    if isinstance(release, str):
+        release = _without_n(release, tmp_path)
     with open_query(release) as q:
         ids = list(q.analyses_table())
         first = q.analyses_table()[ids[0]]["analysis_id"]
@@ -700,9 +722,9 @@ def test_the_top_hits_tsv_carries_n_and_its_basis(
 
 
 def test_the_top_hits_tsv_of_a_release_without_n_is_unchanged(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    release = RELEASES / "dense_completed"
+    release = _without_n("dense_completed", tmp_path)
     header, _ = _top_hits_tsv(capsys, str(release), "--analysis", "a", "--threshold", "5e-4")
     assert "n" not in header and "n_basis" not in header
 
