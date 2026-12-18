@@ -304,6 +304,79 @@ def test_a_release_whose_declarations_its_query_refuses_exits_2(
     assert err.startswith(f"ogquery: cannot open {release}: ") and named in err, err
 
 
+def _null_n_grid(release: Path) -> None:
+    """The Dense manifest's (a Hybrid's Dense Component's) `n_grid` declared `null`."""
+    dense = release / "dense" if (release / "dense").is_dir() else release
+    manifest_encoding(dense / "manifest.json", lambda e: e.update(n_grid=None))
+
+
+def _null_n_plane(release: Path) -> None:
+    """A Hybrid's root `n` plane declared `null`."""
+    manifest_encoding(release / "manifest.json", lambda e: e.update(n=None))
+
+
+@pytest.mark.parametrize(
+    ("name", "declare", "named"),
+    [
+        ("dense_completed", _null_n_grid, "n_grid"),
+        ("hybrid_completed", _null_n_grid, "n_grid"),
+        ("hybrid_completed", _null_n_plane, "encoding.n"),
+    ],
+    ids=["dense-grid", "hybrid-grid", "hybrid-plane"],
+)
+@pytest.mark.parametrize("clump", [False, True], ids=["plain", "clumped"])
+def test_n_metadata_declared_null_exits_2(
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    name: str,
+    declare: Callable[[Path], None],
+    named: str,
+    clump: bool,
+) -> None:
+    """An `n_grid` or `n` declared `null` is no N plan (spec §6a): `top-hits` refuses the
+    release when it opens, on one stderr line naming it, rather than a traceback (final review
+    of PR #72)."""
+    release = copy_release(COMPLETED / name, tmp_path)
+    declare(release)
+    err = _refused_alone(
+        capsys, str(release), "--analysis", "b", *(["--clump"] if clump else [])
+    )
+    assert err.startswith(f"ogquery: cannot open {release}: ") and named in err, err
+
+
+def _zero_n_codes(release: Path) -> None:
+    """Every stored N code of the release (its Dense grid, and a Hybrid's Overflow plane and
+    its by-variant copy) made 0, which no valid release holds (spec §6a)."""
+    for array in ("data.zarr/n", "dense/data.zarr/n", "data.zarr/ragged/n",
+                  "data.zarr/ragged/by_variant/n"):
+        if (release / array).is_dir():
+            codes = zarr.open_array(str(release / array), mode="r+")
+            stored = np.asarray(codes[...])
+            stored[stored != np.iinfo(np.uint32).max] = 0
+            codes[...] = stored
+
+
+@pytest.mark.parametrize("name", ["dense_completed", "hybrid_completed"])
+@pytest.mark.parametrize("clump", [False, True], ids=["plain", "clumped"])
+def test_a_stored_n_code_0_exits_2(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, name: str, clump: bool
+) -> None:
+    """A returned Top Hit whose stored N code is 0 is refused, naming the code, on one stderr
+    line with no partial TSV (final review of PR #72); the release's other Analyses, which
+    read no N array, still answer, and so does the intact copy, with the stored N."""
+    flags = ["--clump"] if clump else []
+    intact = copy_release(COMPLETED / name, tmp_path / "intact")
+    assert main(["top-hits", str(intact), "--analysis", "b", *flags]) == 0
+    rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out), delimiter="\t"))
+    assert [(r["n"], r["n_basis"]) for r in rows] == [("9200", "stored")] * 2
+    release = copy_release(COMPLETED / name, tmp_path / "zeroed")
+    _zero_n_codes(release)
+    err = _refused_alone(capsys, str(release), "--analysis", "b", *flags)
+    assert "n code 0" in err, err
+    assert main(["top-hits", str(release), "--analysis", "a", *flags]) == 0
+    assert capsys.readouterr().err == ""
+
+
 def test_a_format_this_build_cannot_read_exits_2(run: Run, tmp_path: Path) -> None:
     path = Path(shutil.copytree(RELEASES / "dense_observed", tmp_path / "future"))
     manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))

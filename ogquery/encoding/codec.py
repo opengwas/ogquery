@@ -880,13 +880,20 @@ class StoreDecoder:
         return decode_sample_sizes(raw, self.encoding.n.dtype)
 
 
+class InvalidSampleSizeCode(ValueError):
+    """A stored sample-size code of 0, which is no sample size and which no valid release
+    holds (spec §6a): the release is damaged, and the read stops rather than return it as a
+    count or as a missing N."""
+
+
 def decode_sample_sizes(raw: np.ndarray, dtype: str, *, source: str = "n") -> np.ndarray:
     """Decoded sample-size codes: the Ragged `n` plane's (ADR 0067) and a Dense component's
     `n` grid's (opengwasdb ADR 0117), which share one code table (spec §6a).
 
     `float64`, which holds every `uint32` count exactly, with NaN for `N_MISSING`. Codes
     whose dtype is not the declared `dtype` are refused, and so is a code of 0, which is no
-    sample size and which no valid release holds: it is never read as a count.
+    sample size and which no valid release holds (`InvalidSampleSizeCode`): it is never read
+    as a count.
     """
     codes = np.asarray(raw)
     if codes.dtype != np.dtype(dtype):
@@ -894,9 +901,9 @@ def decode_sample_sizes(raw: np.ndarray, dtype: str, *, source: str = "n") -> np
             f"{source}: n codes have dtype {codes.dtype} but the plan declares {dtype}"
         )
     if np.any(codes == 0):
-        raise ValueError(
+        raise InvalidSampleSizeCode(
             f"{source}: an n code 0, which is no sample size (spec §6a): a release holding one "
-            "is invalid, and its N is never read as a count"
+            "is invalid, and its N is never read as a count; rebuild the release"
         )
     out = codes.astype(np.float64)
     out[codes == N_MISSING] = np.nan
