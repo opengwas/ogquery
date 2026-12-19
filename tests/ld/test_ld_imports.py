@@ -104,14 +104,14 @@ def _ld_modules(*, genotypes: bool) -> list[str]:
     return [m for m in modules if m.startswith("ogquery.ld.genotypes") == genotypes]
 
 
-def test_the_command_line_s_ld_info_loads_none_of_them() -> None:
-    """`ogquery ld info` on the LD Test Store, run as the entry point runs it (opengwas/ogquery#42;
-    ADR 0004)."""
+def test_the_command_line_s_info_loads_none_of_them() -> None:
+    """`ogquery info` on the LD Test Store, run as the entry point runs it (opengwas/ogquery#42,
+    #48; ADR 0005)."""
     statements = (
         "import contextlib, io\n"
         "from ogquery.cli import main\n"
         "with contextlib.redirect_stdout(io.StringIO()):\n"
-        f"    assert main(['ld', 'info', {str(LD_TEST_STORE)!r}, '--json']) == 0\n"
+        f"    assert main(['info', '-s', {str(LD_TEST_STORE)!r}, '--format', 'json']) == 0\n"
     )
     assert _loaded_after(statements) == _loaded_after(BASELINE)
 

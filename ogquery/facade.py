@@ -82,7 +82,7 @@ from __future__ import annotations
 
 import logging
 import warnings
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from functools import wraps
 from pathlib import Path
@@ -121,7 +121,13 @@ from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
 from ogquery.release import StoreRelease
 from ogquery.resolve import resolve_rows
 from ogquery.rho import DenseRhoReader, OverflowOnlyAnalysisError
-from ogquery.top_hits import TierRows, TopHitTier, TopHitTiers, selects_clumps_tier
+from ogquery.top_hits import (
+    CLUMPS_THRESHOLD,
+    TierRows,
+    TopHitTier,
+    TopHitTiers,
+    selects_clumps_tier,
+)
 from ogquery.variant_axis import IdentifierResolution
 
 log = logging.getLogger(__name__)
@@ -502,6 +508,16 @@ class _StoreQueryBase:
         found = resolved.indices
         return (int(found.min()) if len(found) else None), resolved
 
+    def _joined(
+        self, read: Callable[..., Associations], items: Iterable[str], **options: Any
+    ) -> Associations:
+        """`read(item, **options)` for each of `items`, the answers joined in the order asked:
+        what `phewas` over several variants and `analysis` over several Analyses return."""
+        parts = [read(item, **options) for item in items]
+        return Associations.concat(
+            parts, with_n=bool(parts) and all(part.n is not None for part in parts)
+        )
+
     def variant_count(self) -> int:
         """The number of variants in the release (the Variant Axis's length)."""
         return int(self._variant_axis.n_variants)
@@ -555,21 +571,24 @@ class _StoreQueryBase:
 
     @_stamped
     def phewas(
-        self, identifier: str, *, threshold: float = 1.0, observed_only: bool = False
+        self, identifier: str | Sequence[str], *, threshold: float = 1.0,
+        observed_only: bool = False,
     ) -> Associations:
-        """One variant across every Analysis: its associations with two-sided p <=
+        """One or more variants across every Analysis, in request order, with two-sided p <=
         `threshold`, |z| >= `z_critical(threshold)`, the cut a Top-Hit tier is built with (#59).
 
         `threshold` is in (0, 1]; at 1, the default, nothing is cut and a missing association
-        stays, and below 1 a missing z is out. The variant is the one row `identifier` names,
-        and the answer carries the diagnostics of a miss or of a merged rsID's translation.
+        stays, and below 1 a missing z is out. The answer carries the diagnostics of each
+        miss or merged rsID's translation.
         """
         if not 0 < threshold <= 1:
             raise ValueError(f"a PheWAS threshold is a p-value in (0, 1], not {threshold!r}")
+        if isinstance(identifier, str):
+            found = self._phewas_read(identifier, observed_only=observed_only)
+        else:
+            found = self._joined(self._phewas_read, identifier, observed_only=observed_only)
         # Every association is a hit at 1: what a tier written for 1 would hold.
-        return _at_threshold(
-            self._phewas_read(identifier, observed_only=observed_only), threshold, 1.0
-        )
+        return _at_threshold(found, threshold, 1.0)
 
     def _phewas_read(self, identifier: str, *, observed_only: bool) -> Associations:
         raise NotImplementedError
@@ -583,6 +602,7 @@ class _StoreQueryBase:
         self,
         *,
         analysis_id: str | None = None,
+        analysis_ids: Sequence[str] | None = None,
         threshold: float = 5e-8,
         limit: int | None = None,
         rank: Rank = "genome",
@@ -596,6 +616,7 @@ class _StoreQueryBase:
         self,
         *,
         analysis_id: str | None = None,
+        analysis_ids: Sequence[str] | None = None,
         threshold: float = 5e-8,
         limit: int | None = None,
         rank: Rank = "genome",
@@ -609,6 +630,7 @@ class _StoreQueryBase:
         self,
         *,
         analysis_id: str | None = None,
+        analysis_ids: Sequence[str] | None = None,
         threshold: float = 5e-8,
         limit: int | None = None,
         rank: Rank = "genome",
@@ -621,6 +643,7 @@ class _StoreQueryBase:
         self,
         *,
         analysis_id: str | None = None,
+        analysis_ids: Sequence[str] | None = None,
         threshold: float = 5e-8,
         limit: int | None = None,
         rank: Rank = "genome",
@@ -628,8 +651,9 @@ class _StoreQueryBase:
         clump: bool = False,
         clump_options: TopHitClumpOptions | None = None,
     ) -> Associations | ClumpedTopHits:
-        """Every Analysis's Top Hits at two-sided p <= `threshold` (one Analysis's, with
-        `analysis_id`), optionally clumped using the Analysis's LD Store (#59).
+        """Top Hits at two-sided p <= `threshold`, optionally clumped using the Analysis's
+        LD Store. Give `analysis_id` for one Analysis or `analysis_ids` for several in
+        Analysis order. With neither, the query covers every Analysis.
 
         The hits are read from the tightest stored Top-Hit tier at or above `threshold`
         (`ogquery.top_hits.index_tier`) and cut at it, |z| >= `z_critical(threshold)`, so
@@ -642,25 +666,49 @@ class _StoreQueryBase:
         Analysis's strongest first and each Analysis's `limit` strongest. `observed_only`
         applies before the limit. The answer's `truncated` says whether the limit left
         any hit out. A clumped result is in genomic order and applies the limit to complete
-        clumps and individual rows outside any clump.
+        clumps and individual rows outside any clump. Without explicit LD options a tighter
+        threshold filters the stored Clumps and recounts their members (#50).
         """
+        if analysis_ids is not None and analysis_id is not None:
+            raise ValueError("give analysis_id or analysis_ids, not both")
+        ids = [analysis_id] if analysis_ids is None else self._in_analysis_order(analysis_ids)
         if not clump:
             if clump_options is not None:
                 raise ValueError("clump_options requires clump=True")
-            # Unscored: `effective_n` from the rows the answer returns, once they are chosen.
-            found = self._top_hits_associations.unscored(  # type: ignore[attr-defined]
-                self, analysis_id=analysis_id, threshold=threshold, observed_only=observed_only,
-            )
+            found = self._several_top_hits(ids, threshold, observed_only)
             return self._with_scores(rank_top_hits(found, limit=limit, rank=rank))
         if rank != "genome":
             raise ValueError(
                 'a clumped answer is in genomic order: rank="strength" needs clump=False'
             )
-        clumped = self._clumped_top_hits(analysis_id, threshold, clump_options)._finish(
-            observed_only=observed_only, limit=limit,
-        )
+        parts = [self._clumped_top_hits(one, threshold, clump_options) for one in ids]
+        clumped = concatenate(parts, parts[0].associations)
+        clumped = clumped._finish(observed_only=observed_only, limit=limit)
         # `effective_n` from the rows the answer returns, once they are chosen (`_stamped`).
         return replace(clumped, associations=self._with_scores(clumped.associations))
+
+    def _in_analysis_order(self, analysis_ids: Sequence[str]) -> list[str | None]:
+        """`analysis_ids` once each, in Analysis order; an unknown one raises
+        `UnknownAnalysisError`; an empty list is refused, not read as every Analysis."""
+        if not analysis_ids:
+            raise ValueError("analysis_ids is empty: leave it out for every Analysis")
+        found = {self._analysis_index(one): one for one in analysis_ids}
+        return [found[index] for index in sorted(found)]
+
+    def _several_top_hits(
+        self, ids: list[str | None], threshold: float, observed_only: bool,
+    ) -> Associations:
+        """Join the unscored rows before ranking and limiting. Only the final rows need
+        `effective_n`."""
+        parts = [
+            self._top_hits_associations.unscored(  # type: ignore[attr-defined]
+                self, analysis_id=one, threshold=threshold, observed_only=observed_only,
+            )
+            for one in ids
+        ]
+        return parts[0] if len(parts) == 1 else Associations.concat(
+            parts, with_n=parts[0].n is not None,
+        )
 
     def _top_hits_associations(
         self,
@@ -681,6 +729,12 @@ class _StoreQueryBase:
     def _clumped_top_hits(
         self, analysis_id: str | None, threshold: float, options: TopHitClumpOptions | None,
     ) -> ClumpedTopHits:
+        if threshold < CLUMPS_THRESHOLD and options in (None, TopHitClumpOptions()):
+            # The stored Clumps are the 5e-8 tier's; a stricter threshold keeps their hits at it.
+            # With LD options named the hits at the threshold are clumped as they are.
+            return self._clumped_top_hits(
+                analysis_id, CLUMPS_THRESHOLD, options
+            ).at_threshold(threshold)
         if analysis_id is None:
             analyses = sorted(self._analyses.items())
         else:
@@ -799,7 +853,7 @@ class StoreQuery(_StoreQueryBase):
     @_stamped
     def analysis(
         self,
-        analysis_id: str,
+        analysis_id: str | Sequence[str],
         *,
         observed_only: bool = False,
         # Dense may carry one; decode it instead of the primary planes (#265).
@@ -812,7 +866,14 @@ class StoreQuery(_StoreQueryBase):
         primary planes. The result is identical to filtering the ordinary
         result to the subset's Variant Indices; an unknown, incomplete, stale or
         invalid subset raises rather than falling back to the slow path.
+
+        Given several Analysis IDs, the answers joined in the order asked.
         """
+        if not isinstance(analysis_id, str):
+            return self._joined(
+                self.analysis, analysis_id,
+                observed_only=observed_only, indexed_subset=indexed_subset,
+            )
         if indexed_subset is not None:
             return self._indexed_analysis(analysis_id, indexed_subset, observed_only=observed_only)
         col = self._analysis_index(analysis_id)
@@ -1053,7 +1114,7 @@ class RaggedStoreQuery(_StoreQueryBase):
     @_stamped
     def analysis(
         self,
-        analysis_id: str,
+        analysis_id: str | Sequence[str],
         *,
         observed_only: bool = False,
         # Ragged carries no Indexed Variant Subsets; a selector is refused (#265).
@@ -1062,8 +1123,14 @@ class RaggedStoreQuery(_StoreQueryBase):
         """All associations for one analysis (analysis_id lookup).
 
         Indexed Variant Subsets are Dense-only (ADR 0061), so a
-        selector naming one is refused rather than ignored (#265).
+        selector naming one is refused rather than ignored (#265). Given several Analysis IDs,
+        the answers joined in the order asked.
         """
+        if not isinstance(analysis_id, str):
+            return self._joined(
+                self.analysis, analysis_id,
+                observed_only=observed_only, indexed_subset=indexed_subset,
+            )
         if indexed_subset is not None:
             _refuse_indexed_subset(self.store.path, "Ragged", indexed_subset)
         idx = self._analysis_index(analysis_id)
@@ -1262,6 +1329,11 @@ class HybridStoreQuery(_StoreQueryBase):
     # (`OverflowOnlyAnalysisError`), and a row or the whole matrix holds the other
     # Analyses only, so no answer carries its NaN. Without a Rho Matrix these return the
     # same empty result StoreQuery returns for a Dense store with none.
+    def rho_reader(self) -> DenseRhoReader | None:
+        """The Rho Matrix this Hybrid answers from, its Dense Component's as that component's query
+        opened it, or None without one (as `StoreQuery.rho_reader`)."""
+        return self._rho_reader
+
     def _rho_leave_out(self) -> frozenset[int]:
         if self._rho_reader is None:
             return frozenset()
@@ -1310,7 +1382,7 @@ class HybridStoreQuery(_StoreQueryBase):
     @_stamped
     def analysis(
         self,
-        analysis_id: str,
+        analysis_id: str | Sequence[str],
         *,
         observed_only: bool = False,
         # Delegated to the nested Dense Component's index; never the overflow (#271).
@@ -1326,8 +1398,14 @@ class HybridStoreQuery(_StoreQueryBase):
         stale, incomplete, corrupt or unsupported selector raises rather than
         falling back to either ordinary path, and the failure names the Hybrid
         root the caller passed -- not the internal `<root>/dense` -- while
-        preserving the exception subclass.
+        preserving the exception subclass. Given several Analysis IDs, the answers joined in
+        the order asked.
         """
+        if not isinstance(analysis_id, str):
+            return self._joined(
+                self.analysis, analysis_id,
+                observed_only=observed_only, indexed_subset=indexed_subset,
+            )
         if indexed_subset is not None:
             try:
                 return self._remap_dense(

@@ -1,0 +1,194 @@
+[
+ {
+  "type": "table",
+  "name": "stores",
+  "tbl_name": "stores",
+  "sql": "CREATE TABLE stores (\n    \"store_id\" TEXT PRIMARY KEY,\n    \"label\" TEXT,\n    \"description\" TEXT,\n    \"status\" TEXT,\n    \"superseded_by\" TEXT,\n    \"access_posture\" TEXT,\n    \"layout\" TEXT,\n    \"completion_state\" TEXT,\n    \"reference_assembly\" TEXT,\n    \"association_coverage\" TEXT,\n    \"n_analyses\" INTEGER,\n    \"n_variants\" INTEGER,\n    \"n_associations\" INTEGER,\n    \"store_bytes\" INTEGER,\n    \"has_hm3\" INTEGER CHECK (has_hm3 IN (0, 1)),\n    \"has_rho\" INTEGER CHECK (has_rho IN (0, 1)),\n    \"n_top_hits\" TEXT,\n    \"format_version\" TEXT,\n    \"opengwasdb_version\" TEXT,\n    \"source_snapshot_id\" TEXT,\n    \"accepted_at\" TEXT,\n    \"validated_at\" TEXT,\n    \"notes\" TEXT\n)"
+ },
+ {
+  "type": "index",
+  "name": "sqlite_autoindex_stores_1",
+  "tbl_name": "stores",
+  "sql": null
+ },
+ {
+  "type": "table",
+  "name": "analyses",
+  "tbl_name": "analyses",
+  "sql": "CREATE TABLE analyses (\n    \"id\" TEXT PRIMARY KEY,\n    \"store_id\" TEXT NOT NULL REFERENCES stores(store_id),\n    \"analysis_id\" TEXT NOT NULL,\n    \"status\" TEXT NOT NULL,\n    \"listed\" INTEGER NOT NULL CHECK (listed IN (0, 1)),\n    \"analysis_label\" TEXT,\n    \"source_label\" TEXT,\n    \"source_analysis_id\" TEXT,\n    \"trait_ontology_id\" TEXT,\n    \"trait_ontology_label\" TEXT,\n    \"trait_ontology_mapping_method\" TEXT,\n    \"tissue\" TEXT,\n    \"context\" TEXT,\n    \"trait_chr\" TEXT,\n    \"trait_bp\" INTEGER,\n    \"assigned_ancestry\" TEXT,\n    \"ancestry_assignment_method\" TEXT,\n    \"source_ancestry_label\" TEXT,\n    \"sample_size_kind\" TEXT,\n    \"sample_size_scope\" TEXT,\n    \"sample_size\" INTEGER,\n    \"n_cases\" INTEGER,\n    \"n_controls\" INTEGER,\n    \"stored_effect_scale\" TEXT,\n    \"original_effect_scale\" TEXT,\n    \"original_sd\" REAL,\n    \"original_sd_method\" TEXT,\n    \"maf_threshold\" REAL,\n    \"info_score_threshold\" REAL,\n    \"license\" TEXT,\n    \"publication_doi\" TEXT,\n    \"publication_pmid\" TEXT,\n    \"consortium\" TEXT,\n    \"first_author\" TEXT,\n    \"outcome_type\" TEXT CHECK (outcome_type IN ('binary', 'continuous')),\n    \"trait_class\" TEXT NOT NULL CHECK (trait_class IN ('phenotype', 'molecular')),\n    \"ancestry_category\" TEXT,\n    \"label_from_source\" INTEGER NOT NULL CHECK (label_from_source IN (0, 1))\n)"
+ },
+ {
+  "type": "index",
+  "name": "sqlite_autoindex_analyses_1",
+  "tbl_name": "analyses",
+  "sql": null
+ },
+ {
+  "type": "table",
+  "name": "ld_resources",
+  "tbl_name": "ld_resources",
+  "sql": "CREATE TABLE ld_resources (\n    \"ld_id\" TEXT PRIMARY KEY,\n    \"label\" TEXT,\n    \"kind\" TEXT,\n    \"provenance\" TEXT,\n    \"status\" TEXT,\n    \"used_for\" TEXT,\n    \"ancestry\" TEXT,\n    \"source_panel\" TEXT,\n    \"n\" INTEGER,\n    \"k\" INTEGER,\n    \"reference_assembly\" TEXT,\n    \"format_version\" TEXT,\n    \"representation\" TEXT,\n    \"n_variants\" INTEGER,\n    \"n_blocks\" INTEGER,\n    \"store_bytes\" INTEGER,\n    \"genotype_bytes\" INTEGER,\n    \"r_scale\" INTEGER,\n    \"near_bp\" INTEGER,\n    \"far_bp\" INTEGER,\n    \"t_far\" REAL,\n    \"t_partner\" REAL,\n    \"created_at\" TEXT,\n    \"build_wall_s\" INTEGER,\n    \"built_with\" TEXT,\n    \"source\" TEXT,\n    \"licence\" TEXT,\n    \"location\" TEXT,\n    \"record\" TEXT,\n    \"issue\" TEXT,\n    \"notes\" TEXT,\n    \"default\" INTEGER CHECK (\"default\" IN (1))\n) WITHOUT ROWID"
+ },
+ {
+  "type": "table",
+  "name": "selection",
+  "tbl_name": "selection",
+  "sql": "CREATE TABLE selection (\n    \"store_id\" TEXT PRIMARY KEY,\n    \"decision\" TEXT NOT NULL CHECK (decision IN ('listed', 'placeholder', 'excluded', 'refused')),\n    \"reason\" TEXT NOT NULL\n)"
+ },
+ {
+  "type": "index",
+  "name": "sqlite_autoindex_selection_1",
+  "tbl_name": "selection",
+  "sql": null
+ },
+ {
+  "type": "table",
+  "name": "catalog_meta",
+  "tbl_name": "catalog_meta",
+  "sql": "CREATE TABLE catalog_meta (\n    \"key\" TEXT PRIMARY KEY,\n    \"value\" TEXT\n)"
+ },
+ {
+  "type": "index",
+  "name": "sqlite_autoindex_catalog_meta_1",
+  "tbl_name": "catalog_meta",
+  "sql": null
+ },
+ {
+  "type": "table",
+  "name": "counts",
+  "tbl_name": "counts",
+  "sql": "CREATE TABLE counts (\n    \"dimension\" TEXT NOT NULL,\n    \"value\" TEXT,\n    \"n_analyses\" INTEGER NOT NULL\n)"
+ },
+ {
+  "type": "table",
+  "name": "analysis_search_data",
+  "tbl_name": "analysis_search_data",
+  "sql": "CREATE TABLE 'analysis_search_data'(id INTEGER PRIMARY KEY, block BLOB)"
+ },
+ {
+  "type": "table",
+  "name": "analysis_search_idx",
+  "tbl_name": "analysis_search_idx",
+  "sql": "CREATE TABLE 'analysis_search_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"
+ },
+ {
+  "type": "table",
+  "name": "analysis_search_docsize",
+  "tbl_name": "analysis_search_docsize",
+  "sql": "CREATE TABLE 'analysis_search_docsize'(id INTEGER PRIMARY KEY, sz BLOB)"
+ },
+ {
+  "type": "table",
+  "name": "analysis_search_config",
+  "tbl_name": "analysis_search_config",
+  "sql": "CREATE TABLE 'analysis_search_config'(k PRIMARY KEY, v) WITHOUT ROWID"
+ },
+ {
+  "type": "index",
+  "name": "analyses_by_store_id",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_by_store_id ON analyses (store_id, id) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "analyses_by_analysis_label",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_by_analysis_label ON analyses (analysis_label, id) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "analyses_by_trait_ontology_label",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_by_trait_ontology_label ON analyses (trait_ontology_label, id) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "analyses_by_assigned_ancestry",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_by_assigned_ancestry ON analyses (assigned_ancestry, id) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "analyses_by_tissue",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_by_tissue ON analyses (tissue, id) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "analyses_by_stored_effect_scale",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_by_stored_effect_scale ON analyses (stored_effect_scale, id) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "analyses_by_sample_size",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_by_sample_size ON analyses (sample_size, id) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "analyses_by_ancestry_category",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_by_ancestry_category ON analyses (ancestry_category, id) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "analyses_by_outcome_type",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_by_outcome_type ON analyses (outcome_type, id) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "analyses_by_trait_class",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_by_trait_class ON analyses (trait_class, id) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "analyses_by_id",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_by_id ON analyses (id) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "analyses_by_region",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_by_region ON analyses (trait_chr, trait_bp, id) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "counts_lookup",
+  "tbl_name": "counts",
+  "sql": "CREATE INDEX counts_lookup ON counts (dimension, value)"
+ },
+ {
+  "type": "index",
+  "name": "analyses_browse_by_label",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_browse_by_label ON analyses (analysis_label, id, store_id, ancestry_category, sample_size, trait_class, outcome_type, tissue) WHERE listed = 1"
+ },
+ {
+  "type": "index",
+  "name": "analyses_browse_by_sample_size",
+  "tbl_name": "analyses",
+  "sql": "CREATE INDEX analyses_browse_by_sample_size ON analyses (sample_size DESC, id DESC, store_id, analysis_label, ancestry_category, trait_class, outcome_type, tissue) WHERE listed = 1"
+ },
+ {
+  "type": "view",
+  "name": "listed_analyses",
+  "tbl_name": "listed_analyses",
+  "sql": "CREATE VIEW listed_analyses AS SELECT * FROM analyses WHERE listed = 1"
+ },
+ {
+  "type": "view",
+  "name": "listed_search_content",
+  "tbl_name": "listed_search_content",
+  "sql": "CREATE VIEW listed_search_content AS SELECT rowid AS analysis_rowid, analysis_label, trait_ontology_label, consortium, first_author, analysis_id, source_analysis_id FROM analyses WHERE listed = 1"
+ },
+ {
+  "type": "table",
+  "name": "analysis_search",
+  "tbl_name": "analysis_search",
+  "sql": "CREATE VIRTUAL TABLE analysis_search USING fts5(analysis_label, trait_ontology_label, consortium, first_author, analysis_id, source_analysis_id, content='listed_search_content', content_rowid='analysis_rowid')"
+ }
+]
