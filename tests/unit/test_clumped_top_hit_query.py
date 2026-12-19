@@ -491,6 +491,49 @@ def test_an_unassigned_analysis_is_clumped_as_the_recorded_unassigned_as(
     assert {item.kb for item in computed.ld_store if item is not None} == {kb}
 
 
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("kb", WINDOWS_KB)
+def test_a_tighter_threshold_filters_stored_clumps_or_recomputes_with_explicit_ld(
+    prepared: Prepared, layout: str, kb: int,
+) -> None:
+    """1e-20 keeps LEAD (z = -11) and drops MEMBER (z = 8). The stored answer (#50) and
+    recomputing with the recorded ancestry and window (#59) must agree."""
+    fixture = prepared(layout, kb, unassigned_as="EUR")
+    with open_release(fixture.path).query() as query, ld.open(LD_STORE) as panel:
+        stored = query.top_hits(analysis_id=NO_ANCESTRY, threshold=1e-20, clump=True)
+        with pytest.raises(ClumpUnavailable, match="unassigned_as ancestry 'EUR'"):
+            query.top_hits(
+                analysis_id=NO_ANCESTRY, threshold=1e-20, clump=True,
+                clump_options=TopHitClumpOptions(ld_stores={"AFR": panel}),
+            )
+        computed = query.top_hits(
+            analysis_id=NO_ANCESTRY, threshold=1e-20, clump=True,
+            clump_options=TopHitClumpOptions(ld_stores={"EUR": panel}),
+        )
+        [lead] = query.variants([LEAD])
+    for answer in (stored, computed):
+        assert answer.associations.variant_index.tolist() == [lead]
+        assert answer.clump_status.tolist() == ["lead"]
+        assert answer.n_in_clump.tolist() == [1]
+        assert {item.kb for item in answer.ld_store if item is not None} == {kb}
+    assert stored.source.tolist() == ["stored"]
+    assert computed.source.tolist() == ["computed"]
+
+
+def test_a_clumped_answer_says_whether_its_limit_left_a_clump_out(
+    layout_release: ClumpedFixture,
+) -> None:
+    # The Assigned Analysis's six hits are five clumps or lone rows: MEMBER joins LEAD's.
+    with open_release(layout_release.path).query() as query:
+        whole = query.top_hits(analysis_id=ANALYSIS, clump=True)
+        cut = query.top_hits(analysis_id=ANALYSIS, clump=True, limit=1)
+        every = query.top_hits(analysis_id=ANALYSIS, clump=True, limit=5)
+    assert not whole.associations.truncated
+    assert cut.associations.truncated
+    assert every.associations.count == whole.associations.count
+    assert not every.associations.truncated
+
+
 def test_refuses_a_declared_component_without_its_tier(clumped_release: ClumpedFixture) -> None:
     data = zarr.open_group(clumped_release.path / "data.zarr", mode="r+")
     del data["top_hits/p_5e_08"]

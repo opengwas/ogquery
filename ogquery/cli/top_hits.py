@@ -71,8 +71,9 @@ def add_parser(
     parser.add_argument("--column", metavar="NAME", help="the column of --analyses-from's table")
     parser.add_argument(
         "--threshold", type=float, default=CLUMPS_THRESHOLD,
-        help=f"the p-value (default {STORED}): any value up to the loosest stored tier; a "
-        "Dense or Hybrid Store refuses a looser one, and a Ragged Store scans for it",
+        help=f"the p-value (default {STORED}). Read the tightest stored tier at or above it "
+        "and keep hits at or below the threshold. Above every tier, a Dense or Hybrid Store "
+        "refuses and a Ragged Store scans",
     )  # fmt: skip
     parser.add_argument(
         "--unclumped",

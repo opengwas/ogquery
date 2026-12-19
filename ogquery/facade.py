@@ -23,11 +23,21 @@ layout, its rows grouped by Analysis in the order the request first names each.
 `top_hits()` returns genomic order -- sorted by `(analysis_index, variant_index)`
 -- on every adapter and every internal path (indexed and full-scan fallback
 alike), matching the `group.attrs["order"]` the top-hit index itself is built
-with.
+with; `rank="strength"` orders each Analysis's hits strongest first instead
+(`ogquery.ordering.Rank`, #59). Genome order over resolved rows, across
+releases, is `ogquery.ordering.genome_key`.
+
+Thresholds (#59) -- `top_hits()` answers any threshold a stored Top-Hit tier
+covers: it reads the tightest tier at or above it and cuts at
+`z_critical(threshold)` (`ogquery.top_hits.index_tier`). `phewas()` takes a
+`threshold` too, cut the same way. What a query means is decided here, once, so
+the Data API and a Local Source give one answer.
 
 observed_only / limit -- both apply as filter-then-limit everywhere they are
 accepted, on every internal path: `observed_only` narrows the result set
-first, `limit` then caps the already-filtered rows.
+first, `limit` then caps the already-filtered rows -- the answer's under
+`rank="genome"`, each Analysis's under `rank="strength"` -- and the answer's
+`truncated` says whether it left any out.
 
 Presence (ADR 0070, superseding ADR 0033 §7) -- every read goes through
 `ogquery.associations`, so one rule decides presence on every layout and
@@ -106,18 +116,17 @@ from ogquery.indexed import (
     IndexedSubsetLayoutError,
     rescope_indexed_subset_error,
 )
+from ogquery.ordering import Rank, rank_top_hits
 from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
 from ogquery.release import StoreRelease
 from ogquery.resolve import resolve_rows
 from ogquery.rho import DenseRhoReader, OverflowOnlyAnalysisError
 from ogquery.top_hits import (
     CLUMPS_THRESHOLD,
-    CoveringTier,
     TierRows,
     TopHitTier,
     TopHitTiers,
     selects_clumps_tier,
-    threshold_key,
 )
 from ogquery.variant_axis import IdentifierResolution
 
@@ -344,13 +353,14 @@ def _scan_csr_hits(reader: CsrReader, region: Cells | None, threshold: float) ->
     return np.concatenate(hits)
 
 
-def _clearing(record: Associations, threshold: float, covering: CoveringTier) -> Associations:
-    """`record`, the rows of the tier that answers `threshold`, kept to those clearing it when
-    that tier is a looser one, which holds every hit at `threshold`; a tier written for
-    `threshold` itself is its answer as stored."""
-    if not covering.filtered:
-        return record
-    return record.where(reader_stats.clears_cutoff(record.z, threshold))
+def _at_threshold(found: Associations, threshold: float, tier: float) -> Associations:
+    """The rows of a tier written for `tier` with two-sided p <= `threshold`: |z| >=
+    `z_critical(threshold)` (`reader_stats.clears_cutoff`), the cut the index is built with, so
+    a hit is in or out exactly as a tier at `threshold` would hold it (#59). A missing z is out.
+    The tier's own threshold cuts nothing."""
+    if threshold >= tier:
+        return found
+    return found.where(reader_stats.clears_cutoff(found.z, threshold))
 
 
 def _ragged_top_hits(
@@ -365,17 +375,16 @@ def _ragged_top_hits(
     source: str,
 ) -> Associations:
     """A Ragged component's hits clearing `threshold` -- every Analysis's, with None --
-    in genomic order: its stored tier's rows, or, with no tier at `threshold`, a scan of
-    its CSR (`_scan_csr_hits`), read at the hits' flat positions, which ascend in
-    genomic order. The one choice between the two, for a Ragged release and a Hybrid's
-    Overflow; both paths apply `observed_only`, and the caller `limit`. A Ragged
-    component may scan where a Dense one may not (#483)."""
-    covering = tiers.covering(threshold)
-    if covering is not None:
-        record = _ragged_tier_record(
-            covering.tier, analysis_index, csr, with_n=with_n, source=source
-        )
-        return _clearing(record, threshold, covering).observed_only(observed_only)
+    in genomic order: the rows of its tightest stored tier at or above `threshold`, cut at it
+    (`_at_threshold`), or, with no tier that loose, a scan of its CSR (`_scan_csr_hits`), read
+    at the hits' flat positions, which ascend in genomic order. The one choice between the
+    two, for a Ragged release and a Hybrid's Overflow; both paths apply `observed_only`, and
+    the caller `limit`. A Ragged component may scan where a Dense one may not (#483)."""
+    chosen = tiers.at_or_above(threshold)
+    if chosen is not None:
+        stored, tier = chosen
+        record = _ragged_tier_record(tier, analysis_index, csr, with_n=with_n, source=source)
+        return _at_threshold(record, threshold, stored).observed_only(observed_only)
     region = None if analysis_index is None else Cells.analysis(analysis_index)
     positions = _scan_csr_hits(reader, region, threshold)
     if len(positions) == 0:
@@ -560,6 +569,30 @@ class _StoreQueryBase:
         """The Analyses this release's Rho Matrix holds no Rho for: none, but on a Hybrid."""
         return frozenset()
 
+    @_stamped
+    def phewas(
+        self, identifier: str | Sequence[str], *, threshold: float = 1.0,
+        observed_only: bool = False,
+    ) -> Associations:
+        """One or more variants across every Analysis, in request order, with two-sided p <=
+        `threshold`, |z| >= `z_critical(threshold)`, the cut a Top-Hit tier is built with (#59).
+
+        `threshold` is in (0, 1]; at 1, the default, nothing is cut and a missing association
+        stays, and below 1 a missing z is out. The answer carries the diagnostics of each
+        miss or merged rsID's translation.
+        """
+        if not 0 < threshold <= 1:
+            raise ValueError(f"a PheWAS threshold is a p-value in (0, 1], not {threshold!r}")
+        if isinstance(identifier, str):
+            found = self._phewas_read(identifier, observed_only=observed_only)
+        else:
+            found = self._joined(self._phewas_read, identifier, observed_only=observed_only)
+        # Every association is a hit at 1: what a tier written for 1 would hold.
+        return _at_threshold(found, threshold, 1.0)
+
+    def _phewas_read(self, identifier: str, *, observed_only: bool) -> Associations:
+        raise NotImplementedError
+
     def _optional_analysis_index(self, analysis_id: str | None) -> int | None:
         """`_analysis_index`, or None for no Analysis (every Analysis's top hits)."""
         return None if analysis_id is None else self._analysis_index(analysis_id)
@@ -572,6 +605,7 @@ class _StoreQueryBase:
         analysis_ids: Sequence[str] | None = None,
         threshold: float = 5e-8,
         limit: int | None = None,
+        rank: Rank = "genome",
         observed_only: bool = False,
         clump: Literal[False] = False,
         clump_options: TopHitClumpOptions | None = None,
@@ -585,6 +619,7 @@ class _StoreQueryBase:
         analysis_ids: Sequence[str] | None = None,
         threshold: float = 5e-8,
         limit: int | None = None,
+        rank: Rank = "genome",
         observed_only: bool = False,
         clump: Literal[True],
         clump_options: TopHitClumpOptions | None = None,
@@ -598,6 +633,7 @@ class _StoreQueryBase:
         analysis_ids: Sequence[str] | None = None,
         threshold: float = 5e-8,
         limit: int | None = None,
+        rank: Rank = "genome",
         observed_only: bool = False,
         clump: bool,
         clump_options: TopHitClumpOptions | None = None,
@@ -610,20 +646,28 @@ class _StoreQueryBase:
         analysis_ids: Sequence[str] | None = None,
         threshold: float = 5e-8,
         limit: int | None = None,
+        rank: Rank = "genome",
         observed_only: bool = False,
         clump: bool = False,
         clump_options: TopHitClumpOptions | None = None,
     ) -> Associations | ClumpedTopHits:
-        """Genomic-order Top Hits, optionally clumped using the Analysis's LD Store.
+        """Top Hits at two-sided p <= `threshold`, optionally clumped using the Analysis's
+        LD Store. Give `analysis_id` for one Analysis or `analysis_ids` for several in
+        Analysis order. With neither, the query covers every Analysis.
 
-        `threshold` is any p-value up to the loosest stored tier: the smallest tier at or above
-        it is read and kept to the hits at or below it. Dense and Hybrid layouts refuse a
-        looser one (`UnstoredThresholdError`); Ragged scans its sequence for it.
-        `analysis_ids` asks several Analyses, answered in Analysis order (not with
-        `analysis_id`); with neither, every Analysis. A clumped result applies the limit to
-        complete clumps and individual rows outside any clump. At a threshold stricter than the
-        stored Clumps' tier the tier's clumps are kept to the hits at that threshold
-        (`ClumpedTopHits.at_threshold`).
+        The hits are read from the tightest stored Top-Hit tier at or above `threshold`
+        (`ogquery.top_hits.index_tier`) and cut at it, |z| >= `z_critical(threshold)`, so
+        any threshold a tier covers is answered exactly. A Dense or Hybrid release refuses
+        one looser than every tier it stores (`UnstoredThresholdError`); a Ragged one scans
+        its sequence instead.
+
+        `rank` orders them and says what `limit` keeps (`ogquery.ordering.Rank`):
+        ``"genome"``, genomic order and the answer's first `limit` rows; ``"strength"``, each
+        Analysis's strongest first and each Analysis's `limit` strongest. `observed_only`
+        applies before the limit. The answer's `truncated` says whether the limit left
+        any hit out. A clumped result is in genomic order and applies the limit to complete
+        clumps and individual rows outside any clump. Without explicit LD options a tighter
+        threshold filters the stored Clumps and recounts their members (#50).
         """
         if analysis_ids is not None and analysis_id is not None:
             raise ValueError("give analysis_id or analysis_ids, not both")
@@ -631,12 +675,14 @@ class _StoreQueryBase:
         if not clump:
             if clump_options is not None:
                 raise ValueError("clump_options requires clump=True")
-            return self._several_top_hits(ids, threshold, limit, observed_only)
-        if len(ids) == 1:
-            clumped = self._clumped_top_hits(ids[0], threshold, clump_options)
-        else:
-            parts = [self._clumped_top_hits(one, threshold, clump_options) for one in ids]
-            clumped = concatenate(parts, parts[0].associations)
+            found = self._several_top_hits(ids, threshold, observed_only)
+            return self._with_scores(rank_top_hits(found, limit=limit, rank=rank))
+        if rank != "genome":
+            raise ValueError(
+                'a clumped answer is in genomic order: rank="strength" needs clump=False'
+            )
+        parts = [self._clumped_top_hits(one, threshold, clump_options) for one in ids]
+        clumped = concatenate(parts, parts[0].associations)
         clumped = clumped._finish(observed_only=observed_only, limit=limit)
         # `effective_n` from the rows the answer returns, once they are chosen (`_stamped`).
         return replace(clumped, associations=self._with_scores(clumped.associations))
@@ -650,47 +696,32 @@ class _StoreQueryBase:
         return [found[index] for index in sorted(found)]
 
     def _several_top_hits(
-        self, ids: list[str | None], threshold: float, limit: int | None, observed_only: bool,
+        self, ids: list[str | None], threshold: float, observed_only: bool,
     ) -> Associations:
+        """Join the unscored rows before ranking and limiting. Only the final rows need
+        `effective_n`."""
         parts = [
-            self._top_hits_associations(
-                analysis_id=one, threshold=threshold, limit=limit, observed_only=observed_only,
+            self._top_hits_associations.unscored(  # type: ignore[attr-defined]
+                self, analysis_id=one, threshold=threshold, observed_only=observed_only,
             )
             for one in ids
         ]
-        return parts[0].head(limit) if len(parts) == 1 else Associations.concat(
+        return parts[0] if len(parts) == 1 else Associations.concat(
             parts, with_n=parts[0].n is not None,
-        ).head(limit)
+        )
 
     def _top_hits_associations(
         self,
         *,
         analysis_id: str | None = None,
         threshold: float,
-        limit: int | None = None,
         observed_only: bool = False,
     ) -> Associations:
+        """Every hit at `threshold`, in genomic order, `observed_only` applied (`top_hits`)."""
         raise NotImplementedError
 
     def _clump_tiers(self) -> tuple[TopHitTiers, ...]:
         return (self._top_hits,)
-
-    def _stored_clumps_tiers(self, threshold: float) -> tuple[list[TopHitTier | None], bool]:
-        """The tier carrying the Clumps, for each component, where the rows read at `threshold`
-        come from the Clumps' tier; and whether they are that tier's own rows, which the Clumps
-        address one for one. Rows filtered from it, or from a tier with a key of its own, are
-        not: their Clumps are not read (`TopHitClumper.clump_analysis`'s `read_stored`), though
-        the Clumps' recorded configuration still is."""
-        found = []
-        exact = True
-        for tiers in self._clump_tiers():
-            covering = tiers.covering(threshold)
-            holds = covering is not None and covering.key == threshold_key(CLUMPS_THRESHOLD)
-            exact = exact and holds and covering is not None and not covering.filtered
-            # Asked whenever the threshold is keyed as the Clumps' tier: it checks the declaration.
-            checked = tiers.clumps_tier() if selects_clumps_tier(threshold) or holds else None
-            found.append(checked if holds else None)
-        return found, exact
 
     def _clump_writer_order(self, rows: Associations) -> np.ndarray | None:
         return None
@@ -711,7 +742,10 @@ class _StoreQueryBase:
             analysis = self._analyses.by_id(analysis_id)
             assert analysis is not None
             analyses = [(index, analysis)]
-        tiers, exact = self._stored_clumps_tiers(threshold)
+        tiers = (
+            [tiers.clumps_tier() for tiers in self._clump_tiers()]
+            if selects_clumps_tier(threshold) else []
+        )
         # Unscored: `top_hits` scores the rows it returns, after `observed_only` and `limit`.
         associations = self._top_hits_associations.unscored(  # type: ignore[attr-defined]
             self, analysis_id=analysis_id, threshold=threshold,
@@ -727,9 +761,13 @@ class _StoreQueryBase:
                 tier.clumps(index, expect_space=self.analysis_space) if tier is not None else None
                 for tier in tiers
             ]
+            # The stored Clumps are of the tier's every row of this Analysis: they answer only
+            # when the cut at `threshold` left that slice whole (#59). Otherwise the rows are
+            # clumped on the fly, as the stored configuration records.
+            stored_rows = sum(len(part.lead) for part in clumps if part is not None)
             parts.append(clumper.clump_analysis(
                 rows, clumps, analysis, writer_order=self._clump_writer_order(rows),
-                read_stored=exact,
+                whole=stored_rows == rows.count,
             ))
         return concatenate(parts, associations)
 
@@ -868,14 +906,8 @@ class StoreQuery(_StoreQueryBase):
             Cells.analysis(col), observed_only=observed_only, expect_spaces=subset.spaces
         )
 
-    @_stamped
-    def phewas(
-        self, identifier: str | Sequence[str], *, observed_only: bool = False
-    ) -> Associations:
-        """Return one variant across all analyses, or each of several variants, joined in the
-        order asked."""
-        if not isinstance(identifier, str):
-            return self._joined(self.phewas, identifier, observed_only=observed_only)
+    def _phewas_read(self, identifier: str, *, observed_only: bool) -> Associations:
+        """Every association of the one variant `identifier` names (`phewas`)."""
         index, resolved = self._phewas_target(identifier)
         if index is None:
             return replace(
@@ -949,24 +981,22 @@ class StoreQuery(_StoreQueryBase):
         *,
         analysis_id: str | None = None,
         threshold: float = 5e-8,
-        limit: int | None = None,
         observed_only: bool = False,
     ) -> Associations:
         """Return genomic-order top hits, optionally for one analysis.
 
         A Dense release answers from its Top-Hit Index and never scans the grid
-        (#483): `threshold` must be a stored tier, else `UnstoredThresholdError`
-        names the tiers there are, and an unknown `analysis_id` raises
-        `UnknownAnalysisError`. A tier without per-Analysis offsets still answers
-        one Analysis, by filtering its rows.
+        (#483): the tightest stored tier at or above `threshold`, cut at it; with no tier
+        that loose, `UnstoredThresholdError` names the tiers there are, and an unknown
+        `analysis_id` raises `UnknownAnalysisError`. A tier without per-Analysis offsets
+        still answers one Analysis, by filtering its rows.
         """
         analysis_index = self._optional_analysis_index(analysis_id)
-        covering = self._top_hits.require_covering(threshold)
-        tier = covering.tier
+        stored, tier = self._top_hits.require_at_or_above(threshold)
         record = self._top_hit_record(
             tier, tier.read(analysis_index, expect_space=tier.index_space)
         )
-        return _clearing(record, threshold, covering).observed_only(observed_only).head(limit)
+        return _at_threshold(record, threshold, stored).observed_only(observed_only)
 
     def _top_hit_record(self, tier: TopHitTier, rows: TierRows) -> Associations:
         """A tier's rows as a record, each field read once.
@@ -1153,14 +1183,8 @@ class RaggedStoreQuery(_StoreQueryBase):
             expect_spaces=self._reader.spaces,
         )
 
-    @_stamped
-    def phewas(
-        self, identifier: str | Sequence[str], *, observed_only: bool = False
-    ) -> Associations:
-        """All analyses that have an association for a given variant identifier, or for each of
-        several, joined in the order asked."""
-        if not isinstance(identifier, str):
-            return self._joined(self.phewas, identifier, observed_only=observed_only)
+    def _phewas_read(self, identifier: str, *, observed_only: bool) -> Associations:
+        """Every association of the one variant `identifier` names (`phewas`)."""
         index, resolved = self._phewas_target(identifier)
         if index is None:
             return replace(self._empty(), misses=resolved.misses, aliases=resolved.aliases)
@@ -1175,21 +1199,18 @@ class RaggedStoreQuery(_StoreQueryBase):
         *,
         analysis_id: str | None = None,
         threshold: float = 5e-8,
-        limit: int | None = None,
         observed_only: bool = False,
     ) -> Associations:
         """Associations passing a significance threshold, in genomic order
         (analysis_index, then variant_index) -- the "analysis_index,
         variant_index" order the top-hit index itself is built in (see
-        ``group.attrs["order"]`` in ``layouts/*/top_hits.py``). Both the
-        indexed fast path and the full-scan fallback apply observed_only
-        before limit, so ``limit`` caps the returned (post-filter) rows.
+        ``group.attrs["order"]`` in ``layouts/*/top_hits.py``), observed_only applied.
 
-        Uses the precomputed top-hit index when available (fast path);
-        falls back to a full CSR scan otherwise. The two paths return the
-        same shape of answer for the same call.
+        Uses the precomputed top-hit index when one is at or above the threshold (fast
+        path, cut at it); falls back to a full CSR scan otherwise. The two paths return
+        the same shape of answer for the same call.
         """
-        hits = _ragged_top_hits(
+        return _ragged_top_hits(
             self._top_hits,
             self._reader,
             self._csr,
@@ -1199,7 +1220,6 @@ class RaggedStoreQuery(_StoreQueryBase):
             with_n=self._has_n,
             source=f"Top-Hit Index of {self.store.path}",
         )
-        return hits.head(limit)
 
     @_stamped
     def lookup(
@@ -1406,12 +1426,8 @@ class HybridStoreQuery(_StoreQueryBase):
         overflow = self._overflow_read(Cells.analysis(index), observed_only=observed_only)
         return Associations.concat([dense, overflow])
 
-    @_stamped
-    def phewas(
-        self, identifier: str | Sequence[str], *, observed_only: bool = False
-    ) -> Associations:
-        if not isinstance(identifier, str):
-            return self._joined(self.phewas, identifier, observed_only=observed_only)
+    def _phewas_read(self, identifier: str, *, observed_only: bool) -> Associations:
+        """Every association of the one variant `identifier` names (`phewas`)."""
         index, resolved = self._phewas_target(identifier)
         if index is None:
             return replace(
@@ -1477,27 +1493,23 @@ class HybridStoreQuery(_StoreQueryBase):
         *,
         analysis_id: str | None = None,
         threshold: float = 5e-8,
-        limit: int | None = None,
         observed_only: bool = False,
     ) -> Associations:
-        """Genomic-order top hits of both components, at a stored tier only.
+        """Genomic-order top hits of both components, from a stored tier only.
 
-        The Dense Component answers from its tiers and cannot scan, so an
-        unstored `threshold` raises `UnstoredThresholdError` here too, rather
-        than the Overflow answering alone with part of the answer (#483). Within
-        a stored tier the Overflow reads its own tier, or scans when it has none.
-        `limit` is pushed down to each component: the panel map is ascending
-        (`_panel_split` searches it), so each component's first `limit` hits
-        contain the merged first `limit`.
+        The Dense Component answers from its tightest tier at or above `threshold`, cut at
+        it, and cannot scan, so a threshold looser than every tier raises
+        `UnstoredThresholdError` here too, rather than the Overflow answering alone with
+        part of the answer (#483). The Overflow reads its own tier at or above the
+        threshold, cut, or scans when it has none.
         """
         analysis_index = self._optional_analysis_index(analysis_id)
-        # Unscored: the limit below drops rows after the merge, and an Analysis's sample_size is
-        # judged only for the rows returned (`_with_scores`, by the stamp on this method).
+        # Unscored: `top_hits` limits the merged rows, and an Analysis's sample_size is judged
+        # only for the rows returned (`_with_scores`).
         dense = self._dense._top_hits_associations.unscored(  # type: ignore[attr-defined]
             self._dense,
             analysis_id=analysis_id,
             threshold=threshold,
-            limit=limit,
             observed_only=observed_only,
         )
         overflow = _ragged_top_hits(
@@ -1513,9 +1525,9 @@ class HybridStoreQuery(_StoreQueryBase):
         if self._scored:
             overflow = overflow.unscored_as_observed()
         merged = Associations.concat(
-            [self._remap_dense(dense), overflow.observed_only(observed_only).head(limit)]
+            [self._remap_dense(dense), overflow.observed_only(observed_only)]
         )
-        return merged.in_genomic_order().head(limit)
+        return merged.in_genomic_order()
 
 
 def query_release(store: StoreRelease) -> StoreQuery | RaggedStoreQuery | HybridStoreQuery:

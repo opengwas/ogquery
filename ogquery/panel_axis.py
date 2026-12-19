@@ -35,7 +35,7 @@ import numpy as np
 
 from ogquery.alid import ParsedAlid
 from ogquery.alid_index import ABSENT, AlidIndex
-from ogquery.cpra_query import RsidAlias
+from ogquery.cpra_query import ParsedCpra, RsidAlias
 from ogquery.format import CpraNormalForm
 from ogquery.guard import PANEL, IndexSpace, SpaceBound, require_space
 from ogquery.hybrid import DenseComponentSharesAxis, panel_rows
@@ -44,6 +44,7 @@ from ogquery.variant_axis import (
     AnyVariantRecord,
     IdentifierResolution,
     VariantAxis,
+    absent_reasons_at_positions,
     resolve_cpra_identifiers,
 )
 
@@ -208,6 +209,20 @@ class PanelVariantAxis:
         rows, aliases, absent = self._shared._rsid_resolution(names)
         return self._to_panel(np.array(rows, dtype=np.int64)).tolist(), aliases, absent
 
+    def _absent_from_release(self, asked: list[ParsedCpra]) -> list[str | None]:
+        """Why each CPRA that names no panel row, nor its swap, is absent: None where the
+        shared axis holds either off the panel, which is answered at the root and so no miss,
+        as an rsid held off the panel is not (`_rsids_on_panel`); else the release's reason
+        (`absent_reasons_at_positions`), its position judged by the shared axis."""
+        rows = self._shared.alid_index.search(
+            [spelling for parsed in asked for spelling in (parsed.cpra, parsed.swapped())]
+        )
+        found = rows.reshape(len(asked), 2) >= 0
+        held: list[bool] = (found[:, 0] | found[:, 1]).tolist()
+        lacked = [parsed for parsed, h in zip(asked, held, strict=True) if not h]
+        reasons = iter(absent_reasons_at_positions(self._shared.sites_held, lacked))
+        return [None if h else next(reasons) for h in held]
+
     def resolve_identifiers(self, identifiers: Sequence[str]) -> IdentifierResolution:
         """`VariantAxis.resolve_identifiers` in panel rows: the shared axis resolves, the
         rows off the panel are left out, and the misses are the shared axis's."""
@@ -221,6 +236,7 @@ class PanelVariantAxis:
                 form=self.cpra_normal_form,
                 space=self.index_space,
                 rsids=self._rsids_on_panel,
+                absent_reasons=self._absent_from_release,
             )
         found = self._shared.resolve_identifiers(identifiers)
         return IdentifierResolution(self._to_panel(found.indices), found.misses, found.aliases)

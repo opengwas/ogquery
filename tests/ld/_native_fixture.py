@@ -44,4 +44,3 @@ def native_clumped(tmp_path: Path, *, second_clumped: bool = True) -> Path:
             writer.writeheader()
             writer.writerows(rows)
     return path
-

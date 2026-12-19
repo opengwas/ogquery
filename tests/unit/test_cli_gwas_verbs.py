@@ -266,22 +266,25 @@ def test_an_ld_swapped_key_is_a_miss_naming_the_variant_held(
     assert json.loads(err)["reason"] == "swapped_alleles"
 
 
-def test_a_plain_absence_is_a_miss_line_on_every_gwas_verb(
-    built_0_4: Callable[[str], Path], capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("absent", "reason"), [("22:1:A:T", "position_absent"), ("1:1:C:T", "cpra_absent")]
+)
+def test_an_absent_cpra_has_one_specific_miss_on_each_gwas_verb(
+    built_0_4: Callable[[str], Path], capsys: pytest.CaptureFixture[str], absent: str, reason: str,
 ) -> None:
     path = str(built_0_4("dense_observed"))
-    query, cpras, ids, store_id = _facts(Path(path))
+    query, cpras, ids, _ = _facts(Path(path))
     with query:
-        absent = "22:1:A:T"
+        (miss,) = query.phewas(absent).misses
+        assert miss.reason == reason
         for argv in (["phewas", absent, cpras[0]], ["variants", absent, cpras[0]],
                      ["lookup", absent, cpras[0], "-a", ids[0]]):  # fmt: skip
             _, err = _run(capsys, argv[0], "-s", path, *argv[1:], "--format", "tsv")
-            assert err == (
-                f"ogquery: miss: identifier={absent} reason=absent store_id={store_id}\n"
-            ), argv
+            assert err == f"ogquery: miss: {miss.describe()}\n", argv
         _, err = _run(capsys, "phewas", "-s", path, absent, "--format", "json", status=1)
         assert json.loads(err) == {
-            "diagnostic": "miss", "identifier": absent, "reason": "absent", "store_id": store_id,
+            "diagnostic": "miss", "identifier": absent, "reason": reason,
+            "release_id": query.release_id, "cpra": None, "variant_index": None,
         }  # fmt: skip
 
 

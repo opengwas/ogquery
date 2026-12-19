@@ -106,12 +106,13 @@ _Avoid_: key format, sign convention (each is one field of it).
 **Variant Miss**:
 The diagnostic a 0.4.0 query gives for an identifier that named no row, with the reason it can
 name: `swapped_alleles` (an absent SNV or substitution CPRA whose REF and ALT exchanged name a
-row: an ALID written REF-second), `indel_absent` (an absent indel, naming the release's form) or
+row: an ALID written REF-second), `position_absent` (one whose swap names no row either, at a
+position the release holds no variant at), `cpra_absent` (the same, at a position the release
+holds other alleles at), `indel_absent` (an absent indel, naming the release's form) or
 `rsid_absent` (an rsid in neither the rsid index nor the alias index: dbSNP does not know it, it
 names a site the release does not hold, or the release withheld it).
-It rides `Associations.misses` and `variants()` warns it as `VariantMissWarning`. A plain
-absent SNV CPRA, whose swap names no row, is not recorded (the reader cannot say why; opengwasdb's
-CLI names it `cpra_absent`); a CPRA that `trim_alleles` would change is refused
+It rides `Associations.misses` and `variants()` warns it as `VariantMissWarning`. Every
+identifier that names no row is one; a CPRA that `trim_alleles` would change is refused
 (`NotNormalCpra`), not missed.
 
 **Rsid Alias**:

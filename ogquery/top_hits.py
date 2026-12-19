@@ -29,18 +29,23 @@ TOP_HIT_THRESHOLDS = (5e-8, 5e-6, 5e-4)
 
 
 class UnstoredThresholdError(ValueError):
-    """A Dense or Hybrid query named a threshold the release stores no Top-Hit tier for.
+    """A Dense or Hybrid query named a threshold looser than every Top-Hit tier the release
+    stores.
 
     A Dense or Hybrid release answers `top_hits` from its tiers and never scans the grid
-    (#483): at OGS-00016's scale a scan is hours. The error names the thresholds
-    the release does store, so the caller can ask one of them. `fields` is what a reader
-    of the Store Reader contract compares (#474); the message is for people.
+    (#483): at OGS-00016's scale a scan is hours. Any threshold at or below a stored tier is
+    answered, from the tightest such tier, cut at the threshold (`index_tier`, #59); only one
+    no tier is that loose is refused. The error names the thresholds the release does store,
+    so the caller can ask within them. `fields` is what a reader of the Store Reader contract
+    compares (#474); the message is for people.
     """
 
     def __init__(self, threshold: float, stored: list[float]) -> None:
         self.threshold = threshold
         self.stored = list(stored)
         named = ", ".join(f"{t:g}" for t in self.stored) or "none"
+        # The contract bundle holds this message word for word (`tests/contract/expected/`):
+        # it changes only with opengwasdb's bundle.
         super().__init__(
             f"threshold {threshold:g} is not a stored top-hit tier of this release "
             f"(stored: {named}); a Dense or Hybrid release answers top_hits at a "
@@ -52,6 +57,19 @@ class UnstoredThresholdError(ValueError):
         return {"threshold": self.threshold, "stored": self.stored}
 
 
+def index_tier(threshold: float, stored: Iterable[float] = TOP_HIT_THRESHOLDS) -> float | None:
+    """The stored tier a query at `threshold` reads: the tightest at or above it, None when no
+    tier of `stored` is that loose (#59).
+
+    The tier holds every hit with two-sided p at or below its own threshold, so cutting its rows
+    at `threshold` (|z| >= `ogquery.stats.z_critical`) gives exactly the hits with p <=
+    `threshold`, as the index build would place them. A tier is never chosen by rounding the
+    threshold to its key: 4.6e-8 would read the 5e-8 tier whole, and 1e-7 no tier at all.
+    """
+    looser = [tier for tier in stored if tier >= threshold]
+    return min(looser) if looser else None
+
+
 def threshold_key(threshold: float) -> str:
     """Stable Zarr group key for a p-value threshold."""
 
@@ -59,9 +77,11 @@ def threshold_key(threshold: float) -> str:
 
 
 def selects_clumps_tier(threshold: float) -> bool:
-    """Whether `threshold` selects the tier that can carry Clumps: the tier a query reads is
-    chosen by its key (`threshold_key`), so any threshold keyed as `CLUMPS_THRESHOLD` is."""
-    return threshold_key(threshold) == threshold_key(CLUMPS_THRESHOLD)
+    """Whether a query at `threshold` reads the tier that can carry Clumps: the tier
+    `index_tier` chooses for it is `CLUMPS_THRESHOLD`'s. A tighter threshold can filter the
+    stored Clumps after reading the whole tier (#50). With explicit LD options, an Analysis
+    whose rows the cut changed is clumped on the fly (#59)."""
+    return index_tier(threshold) == CLUMPS_THRESHOLD
 
 
 def tier_threshold(key: str, group: Any, *, missing: float | None = None) -> float:
@@ -500,17 +520,6 @@ def declares_clumps_of(declaration: Any, key: str) -> bool:
             and declaration.get("configuration") == CLUMPS_CONFIGURATION)
 
 
-class CoveringTier(NamedTuple):
-    """The tier that answers a threshold: its key, the threshold it was written for, and whether
-    that is looser than the one asked (`filtered`), so its rows are to be kept to p <= the
-    threshold."""
-
-    tier: TopHitTier
-    key: str
-    threshold: float
-    filtered: bool
-
-
 class TopHitTiers:
     """A store's top-hit threshold tiers, each opened once and kept (#244).
 
@@ -537,26 +546,6 @@ class TopHitTiers:
     def tier(self, threshold: float) -> TopHitTier | None:
         """The tier for `threshold`, or None when the store has no such tier."""
         return self.by_key(threshold_key(threshold))
-
-    def covering(self, threshold: float) -> CoveringTier | None:
-        """The tier that answers `threshold`, selected once: the smallest stored tier at or above
-        it, whose rows hold every hit at `threshold`. None when `threshold` is looser than every
-        stored tier. Compared by the tiers' own thresholds, not their keys, which round to one
-        digit (`threshold_key`)."""
-        try:
-            group = self._root[TOP_HIT_GROUP]
-        except KeyError:
-            return None
-        above = sorted(
-            (tier_threshold(key, group[key]), key) for key in group
-            if tier_threshold(key, group[key]) >= threshold
-        )
-        if not above:
-            return None
-        found, key = above[0]
-        tier = self.by_key(key)
-        assert tier is not None
-        return CoveringTier(tier, key, found, found > threshold)
 
     def clumps_tier(self) -> TopHitTier | None:
         """Find the only tier that can carry Clumps and check its declaration."""
@@ -595,22 +584,39 @@ class TopHitTiers:
                 self._tiers[key] = None
         return self._tiers[key]
 
-    def stored_thresholds(self) -> list[float]:
-        """The thresholds this store has a tier for, tightest first."""
+    def _keys_by_threshold(self) -> dict[float, str]:
+        """Each stored tier's key, by the threshold it was written for; none without an index."""
         try:
             group = self._root[TOP_HIT_GROUP]
         except KeyError:
-            return []
-        return sorted(tier_threshold(key, group[key]) for key in group)
+            return {}
+        return {tier_threshold(key, group[key]): key for key in group}
 
-    def require(self, threshold: float) -> TopHitTier:
-        """The tier that answers `threshold` (`require_covering`'s)."""
-        return self.require_covering(threshold).tier
+    def stored_thresholds(self) -> list[float]:
+        """The thresholds this store has a tier for, tightest first."""
+        return sorted(self._keys_by_threshold())
 
-    def require_covering(self, threshold: float) -> CoveringTier:
-        """The tier that answers `threshold` (`covering`); `UnstoredThresholdError`, naming the
-        tiers there are, when `threshold` is looser than every one."""
-        found = self.covering(threshold)
+    def at_or_above(self, threshold: float) -> tuple[float, TopHitTier] | None:
+        """The tier a query at `threshold` reads (`index_tier`), with the threshold it was
+        written for; None when the store has no tier that loose, or no Top-Hit Index."""
+        by_threshold = self._keys_by_threshold()
+        chosen = index_tier(threshold, by_threshold)
+        if chosen is None:
+            return None
+        tier = self.by_key(by_threshold[chosen])
+        assert tier is not None  # a member of the group just listed
+        return chosen, tier
+
+    def require_at_or_above(self, threshold: float) -> tuple[float, TopHitTier]:
+        """`at_or_above`; `UnstoredThresholdError` when no stored tier is that loose."""
+        found = self.at_or_above(threshold)
         if found is None:
             raise UnstoredThresholdError(threshold, self.stored_thresholds())
         return found
+
+    def require(self, threshold: float) -> TopHitTier:
+        """The tier for `threshold`; `UnstoredThresholdError` when there is none."""
+        tier = self.tier(threshold)
+        if tier is None:
+            raise UnstoredThresholdError(threshold, self.stored_thresholds())
+        return tier

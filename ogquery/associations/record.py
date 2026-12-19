@@ -465,6 +465,9 @@ class Associations(Mapping[str, np.ndarray]):
     #: Each Analysis's recorded `sample_size`, indexed by `analysis_index` (NaN where it records
     #: none positive); set by `with_sample_sizes`. Not a key of the mapping view.
     sample_sizes: np.ndarray | None = None
+    #: Whether a `limit` left out rows the answer would otherwise hold: `top_hits` sets it (#59),
+    #: and a read with no limit is never truncated. Not a key of the mapping view.
+    truncated: bool = False
 
     def __post_init__(self) -> None:
         fields = {
@@ -681,6 +684,7 @@ class Associations(Mapping[str, np.ndarray]):
             self.aliases,
             None if self.r2_code is None else self.r2_code[index],
             self.sample_sizes,
+            self.truncated,
         )
 
     def where(self, keep: np.ndarray) -> Associations:
@@ -715,6 +719,7 @@ class Associations(Mapping[str, np.ndarray]):
             self.aliases,
             self.r2_code,
             self.sample_sizes,
+            self.truncated,
         )
 
     def in_genomic_order(self) -> Associations:
@@ -776,6 +781,7 @@ class Associations(Mapping[str, np.ndarray]):
                 else None
             ),
             sample_sizes=sizes[0] if sizes else None,
+            truncated=any(p.truncated for p in parts),
         )
 
 

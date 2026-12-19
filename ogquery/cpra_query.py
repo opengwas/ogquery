@@ -6,14 +6,14 @@ The query rules of spec §4.0, which `VariantAxis` applies to a release of the 0
   asked and its form after `trim_alleles` (the one owner of that rule, `ogquery.cpra`);
   one that is not well-formed is refused as a malformed ALID is (`MalformedIdentity`,
   `UnsupportedChromosome`);
-- an identifier the release lacks gives **no row**, and these misses are never bare: a
-  `VariantMiss` says an SNV or substitution was asked in the swapped spelling of a row
-  the release holds (`swapped_alleles`), or that an indel is absent, naming the form the
-  release spells indels in (`indel_absent`), or that an rsID is in neither the release's
-  rsid index nor its alias index (`rsid_absent`: dbSNP does not know it, it names a site the
-  release does not hold, or the release withheld it). An absent SNV or substitution CPRA whose
-  swap names no row is not recorded: the reader cannot say why, and the CLI names it
-  (`cpra_absent`, opengwasdb spec §19).
+- an identifier the release lacks gives **no row**, and no miss is bare: a `VariantMiss`
+  says an SNV or substitution was asked in the swapped spelling of a row the release holds
+  (`swapped_alleles`); or, where its swap names no row either, that the release holds no
+  variant at its position (`position_absent`) or holds one there with other alleles
+  (`cpra_absent`, opengwasdb#583); or that an indel is absent, naming the form the release
+  spells indels in (`indel_absent`); or that an rsID is in neither the release's rsid index
+  nor its alias index (`rsid_absent`: dbSNP does not know it, it names a site the release does
+  not hold, or the release withheld it).
 
 A `VariantMiss` rides `Associations.misses` and is issued by `variants()` as a
 `VariantMissWarning`. An rsid dbSNP has merged finds its variant through the alias index, and
@@ -41,8 +41,10 @@ from ogquery.identity import (
 #: The reasons a `VariantMiss` gives (spec §4.0).
 SWAPPED_ALLELES: Final = "swapped_alleles"
 INDEL_ABSENT: Final = "indel_absent"
+POSITION_ABSENT: Final = "position_absent"
+CPRA_ABSENT: Final = "cpra_absent"
 RSID_ABSENT: Final = "rsid_absent"
-MISS_REASONS: Final = (SWAPPED_ALLELES, INDEL_ABSENT, RSID_ABSENT)
+MISS_REASONS: Final = (SWAPPED_ALLELES, INDEL_ABSENT, POSITION_ABSENT, CPRA_ABSENT, RSID_ABSENT)
 
 
 class NotNormalCpra(VariantNormalisationError):
@@ -66,12 +68,11 @@ class NotNormalCpra(VariantNormalisationError):
 
 @dataclass(frozen=True)
 class VariantMiss:
-    """Why an identifier named no row, where the reason is not plain absence (spec §4.0).
+    """Why an identifier named no row (spec §4.0).
 
-    `identifier` is as asked; `reason` is `swapped_alleles`, `indel_absent` or `rsid_absent`.
-    For `swapped_alleles`, `cpra` is the row's CPRA that the swapped spelling names and
-    `variant_index` its index; for the other two both are None. `cpra_normal_form` is the
-    release's."""
+    `identifier` is as asked; `reason` is one of `MISS_REASONS`. For `swapped_alleles`, `cpra`
+    is the row's CPRA that the swapped spelling names and `variant_index` its index; for the
+    others both are None. `cpra_normal_form` is the release's."""
 
     identifier: str
     release_id: str
