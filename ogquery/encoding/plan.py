@@ -23,6 +23,7 @@ representation.
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -329,6 +330,11 @@ class NEncoding:
 
     @classmethod
     def from_manifest(cls, data: dict[str, Any]) -> NEncoding:
+        if not isinstance(data, dict):
+            raise UnsupportedEncoding(
+                f"encoding.n is {json.dumps(data)}, not an n plan (a release without the plane "
+                "declares no n at all, spec §6a); this release cannot be read: rebuild it"
+            )
         kind = str(data["kind"])
         if kind == "uint32":
             return cls(kind=kind)
@@ -366,6 +372,12 @@ class NGridEncoding:
 
     @classmethod
     def from_manifest(cls, data: dict[str, Any]) -> NGridEncoding:
+        if not isinstance(data, dict):
+            raise UnsupportedEncoding(
+                f"encoding.n_grid is {json.dumps(data)}, not an n grid plan (a component "
+                "without the grid declares no n_grid at all, spec §6a); this release cannot be "
+                "read: rebuild it"
+            )
         kind = str(data.get("kind"))
         if kind != "uint32":
             raise UnsupportedEncoding(

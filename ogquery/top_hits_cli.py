@@ -35,6 +35,7 @@ from ogquery.clumped_top_hits import (
     ClumpUnavailable,
     TopHitClumpOptions,
 )
+from ogquery.encoding.codec import InvalidSampleSizeCode
 from ogquery.encoding.plan import UnsupportedEncoding
 from ogquery.format import CpraNormalFormMismatch, UnsupportedFormatVersion
 from ogquery.ld_clump_cli import KEY_COLUMNS
@@ -58,7 +59,8 @@ OPENING_REFUSALS = (OSError, UnsupportedFormatVersion, UnsupportedEncoding, Valu
 QUERY_REFUSALS = (ValueError,)
 #: What the library refuses a Top-Hit request with, beyond `Refusal` and `InputError`; they share
 #: no base class. `CpraNormalFormMismatch` is computed clumping's; `MissingSampleSize` is a
-#: returned imputed row whose Analysis records no usable reference N.
+#: returned imputed row whose Analysis records no usable reference N, and
+#: `InvalidSampleSizeCode` a returned row whose stored N code is 0 (spec §6a).
 REQUEST_REFUSALS = (
     UnstoredThresholdError,
     UnknownAnalysisError,
@@ -66,6 +68,7 @@ REQUEST_REFUSALS = (
     MalformedClumps,
     CpraNormalFormMismatch,
     MissingSampleSize,
+    InvalidSampleSizeCode,
 )
 _PLAIN = ("z", "se", "p", "association_status")
 #: The columns only some releases' answers carry, written before `association_status` when the

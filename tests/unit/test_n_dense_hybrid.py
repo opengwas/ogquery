@@ -722,6 +722,27 @@ def test_the_top_hits_tsv_carries_n_and_its_basis(
         assert {basis for _, basis in want} == {"analysis_level" if analysis == "a" else "stored"}
 
 
+def test_the_top_hits_tsv_of_a_ragged_n_plane_carries_n_without_a_basis(
+    capsys: pytest.CaptureFixture[str], built_0_4: Callable[[str], Path]
+) -> None:
+    """The header a Ragged release with an `n` plane now writes (ADR 0005 decision 29):
+    `n` before `association_status`, and no `n_basis`; each observed row's `n` is the count
+    the fixture stored for its cell (`source_n`)."""
+    from format_0_4 import source_n
+
+    release = built_0_4("ragged_completed")
+    header, rows = _top_hits_tsv(capsys, str(release), "--analysis", "a")
+    assert header == ["cpra", "z", "se", "p", "n", "association_status"]
+    with open_query(release) as q:
+        hits = q.top_hits(analysis_id="a")
+    observed = [
+        (row["n"], str(source_n(int(v), 0)))
+        for row, v in zip(rows, hits.variant_index, strict=True)
+        if row["association_status"] == "observed"
+    ]
+    assert observed and all(got == want for got, want in observed)
+
+
 def test_the_top_hits_tsv_of_a_release_without_n_is_unchanged(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
