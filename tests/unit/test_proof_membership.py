@@ -293,6 +293,21 @@ def _zero_ragged_n(release: Path, plane: str) -> int:
     return variant
 
 
+@cache
+def _ragged_oracle(
+    original: Path,
+) -> tuple[digests.Reference, digests.Reference, dict[str, dict[str, Any]]]:
+    """The 0.4.0 Ragged release's reference, it without `b`, and the unaltered release's
+    projection onto the latter: the oracle, walked once for both planes."""
+    with open_query(original) as q:
+        full = digests.reference_of(q)
+    without = replace(
+        full, analyses={a: i for a, i in full.analyses.items() if a != "b"},
+        ids=[a for a in full.ids if a != "b"],
+    )  # fmt: skip
+    return full, without, digests.projected_arrays(original, without)
+
+
 @pytest.mark.parametrize("plane", ["by_variant", "sequence"])
 def test_a_dropped_ragged_analysis_s_damaged_n_does_not_stop_the_proof(
     plane: str, built_0_4: Any, tmp_path: Path
@@ -305,15 +320,9 @@ def test_a_dropped_ragged_analysis_s_damaged_n_does_not_stop_the_proof(
     from ogquery.encoding.codec import InvalidSampleSizeCode
 
     original = built_0_4("ragged_completed")
-    with open_query(original) as q:
-        full = digests.reference_of(q)
-    without = replace(
-        full, analyses={a: i for a, i in full.analyses.items() if a != "b"},
-        ids=[a for a in full.ids if a != "b"],
-    )  # fmt: skip
+    full, without, want = _ragged_oracle(original)
     broken = copy_release(original, tmp_path)
     variant = _zero_ragged_n(broken, plane)
-    want = digests.projected_arrays(original, without)
     got = digests.projected_arrays(broken, without)
     assert digests.array_differences(want, got) == []
     with pytest.raises(InvalidSampleSizeCode):
