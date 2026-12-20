@@ -412,14 +412,27 @@ def _null_n_plane(release: Path) -> None:
     manifest_encoding(release / "manifest.json", lambda e: e.update(n=None))
 
 
+def _kindless_n_grid(release: Path) -> None:
+    """The Dense manifest's (a Hybrid's Dense Component's) `n_grid` declared with no `kind`."""
+    dense = release / "dense" if (release / "dense").is_dir() else release
+    manifest_encoding(dense / "manifest.json", lambda e: e["n_grid"].pop("kind"))
+
+
+def _kindless_n_plane(release: Path) -> None:
+    """A Hybrid's root `n` plane declared `{}`: an n plan with no `kind`."""
+    manifest_encoding(release / "manifest.json", lambda e: e.update(n={}))
+
+
 @pytest.mark.parametrize(
     ("name", "declare", "named"),
     [
         ("dense_completed", _null_n_grid, "n_grid"),
         ("hybrid_completed", _null_n_grid, "n_grid"),
         ("hybrid_completed", _null_n_plane, "encoding.n"),
+        ("hybrid_completed", _kindless_n_grid, "n_grid"),
+        ("hybrid_completed", _kindless_n_plane, "encoding.n"),
     ],
-    ids=["dense-grid", "hybrid-grid", "hybrid-plane"],
+    ids=["dense-grid", "hybrid-grid", "hybrid-plane", "kindless-grid", "kindless-plane"],
 )
 @pytest.mark.parametrize("clump", [False, True], ids=["plain", "clumped"])
 def test_n_metadata_declared_null_exits_3(
@@ -430,9 +443,9 @@ def test_n_metadata_declared_null_exits_3(
     named: str,
     clump: bool,
 ) -> None:
-    """An `n_grid` or `n` declared `null` is no N plan (spec §6a): `top-hits` refuses the
-    release when it opens, on one stderr line naming it, rather than a traceback (final review
-    of PR #72)."""
+    """An `n_grid` or `n` declared `null`, or with no `kind`, is no N plan (spec §6a): `top-hits`
+    refuses the release when it opens, on one stderr line naming it, rather than a traceback
+    (final review of PR #72; review of b4a74f3)."""
     release = copy_release(COMPLETED / name, tmp_path)
     declare(release)
     err = _refused_alone(capsys, "-s", str(release), "b", *_flags(clump))
