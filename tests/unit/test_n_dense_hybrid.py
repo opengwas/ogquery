@@ -697,58 +697,63 @@ def _top_hits_tsv(
     return header, [dict(zip(header, line.split("\t"), strict=True)) for line in out[1:]]
 
 
-@pytest.mark.parametrize("clump", [False, True], ids=["plain", "clumped"])
+@pytest.mark.parametrize("clump", [False, True], ids=["unclumped", "clumped"])
 @pytest.mark.parametrize("release", [DENSE, HYBRID], ids=["dense", "hybrid"])
 def test_the_top_hits_tsv_carries_n_and_its_basis(
     capsys: pytest.CaptureFixture[str], release: Path, clump: bool
 ) -> None:
-    """`ogquery top-hits` writes `n` and `n_basis` before `association_status`, as resolved,
-    with `--clump` too (the stored Clumps' rows), for an unflagged and a flagged Analysis."""
+    """`ogquery top-hits` writes `n` and, after it, `n_basis`, as resolved, for the stored
+    Clumps' answer (the default) and with `--unclumped`, for an unflagged and a flagged
+    Analysis."""
     for analysis in ("a", "b"):
         header, rows = _top_hits_tsv(
-            capsys, str(release), "--analysis", analysis,
-            *(["--clump"] if clump else ["--threshold", "5e-4"]),
+            capsys, "-s", str(release), analysis,
+            *([] if clump else ["--unclumped", "--threshold", "5e-4"]),
         )
-        at = header.index("association_status")
-        assert header[at - 2 : at] == ["n", "n_basis"], header
+        assert header[header.index("n") + 1] == "n_basis", header
         with open_query(release) as q:
-            if clump:
-                hits = q.top_hits(analysis_id=analysis, clump=True).associations
-            else:
-                hits = q.top_hits(analysis_id=analysis, threshold=5e-4)
-        assert rows and len(rows) == hits.count
-        want = [(float(n), str(basis)) for n, basis in zip(hits["n"], hits["n_basis"], strict=True)]
-        assert [(float(row["n"]), row["n_basis"]) for row in rows] == want
-        assert {basis for _, basis in want} == {"analysis_level" if analysis == "a" else "stored"}
+            hits = q.top_hits(analysis_id=analysis, threshold=5e-8 if clump else 5e-4)
+            want = {
+                str(r["cpra"]): (float(r["n"]), str(r["n_basis"])) for r in q.resolve(hits)
+            }
+        assert rows and (clump or len(rows) == hits.count)
+        assert {row["cpra"]: (float(row["n"]), row["n_basis"]) for row in rows} == {
+            row["cpra"]: want[row["cpra"]] for row in rows
+        }
+        bases = {row["n_basis"] for row in rows}
+        assert bases == {"analysis_level" if analysis == "a" else "stored"}
 
 
-def test_the_top_hits_tsv_of_a_ragged_n_plane_carries_n_without_a_basis(
+def test_the_top_hits_tsv_of_a_ragged_n_plane_carries_n_and_no_basis(
     capsys: pytest.CaptureFixture[str], built_0_4: Callable[[str], Path]
 ) -> None:
-    """The header a Ragged release with an `n` plane now writes (ADR 0005 decision 29):
-    `n` before `association_status`, and no `n_basis`; each observed row's `n` is the count
-    the fixture stored for its cell (`source_n`)."""
+    """A Ragged release with an `n` plane: `n` is the count the fixture stored for each
+    observed cell (`source_n`), and `n_basis`, which only a Dense or Hybrid release gives, is
+    NA (ADR 0005, decision 18)."""
     from format_0_4 import source_n
 
     release = built_0_4("ragged_completed")
-    header, rows = _top_hits_tsv(capsys, str(release), "--analysis", "a")
-    assert header == ["cpra", "z", "se", "p", "n", "association_status"]
+    _, rows = _top_hits_tsv(capsys, "-s", str(release), "a", "--unclumped")
     with open_query(release) as q:
         hits = q.top_hits(analysis_id="a")
+    assert len(rows) == hits.count
     observed = [
         (row["n"], str(source_n(int(v), 0)))
         for row, v in zip(rows, hits.variant_index, strict=True)
         if row["association_status"] == "observed"
     ]
     assert observed and all(got == want for got, want in observed)
+    assert {row["n_basis"] for row in rows} == {"NA"}
 
 
-def test_the_top_hits_tsv_of_a_release_without_n_is_unchanged(
+def test_the_top_hits_tsv_of_a_release_without_n_writes_na(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     release = _without_n("dense_completed", tmp_path)
-    header, _ = _top_hits_tsv(capsys, str(release), "--analysis", "a", "--threshold", "5e-4")
-    assert "n" not in header and "n_basis" not in header
+    _, rows = _top_hits_tsv(
+        capsys, "-s", str(release), "a", "--unclumped", "--threshold", "5e-4"
+    )
+    assert rows and {(row["n"], row["n_basis"]) for row in rows} == {("NA", "NA")}
 
 
 # ── helpers ───────────────────────────────────────────────────────────────

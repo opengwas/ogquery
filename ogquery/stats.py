@@ -12,6 +12,9 @@ A Store Release stores z and SE; its beta is ``z * se`` and its two-sided p is
   as `log10_p`. It stays finite and exact where p itself is lost in float64 --
   subnormal from |z| = 37.5, 0.0 from |z| = 38.5 -- as at the FADS1/FADS2
   window's |z| = 47.8 (issue #104);
+- `p_text_from_log10`, the p a log10 p names, as text to six significant digits:
+  exact where p itself is below float64's range (`3.2e-412`), as the command line
+  prints it (ADR 0005, decision 20);
 - `z_critical`, the |z| a threshold cuts at. The Top-Hit Index build, the
   Ragged scan fallback and the validator all cut there and nowhere else.
 
@@ -52,6 +55,9 @@ _TAIL = 26.0
 #: Terms of the asymptotic series kept. At y = 26 the eighth is 1.6e-17 of the
 #: first and the first one left out 1.8e-19, below float64's precision.
 _TAIL_TERMS = 8
+
+#: The decimals of the mantissa `p_text_from_log10` writes: six significant digits.
+_P_DECIMALS = 5
 
 
 def p_value_from_z(z: float) -> float:
@@ -109,6 +115,24 @@ def log10_p_two_sided(z: np.ndarray) -> np.ndarray:
     Store holds, takes about four times scipy's.
     """
     return _each_distinct_magnitude(z, lambda y: _log_erfc(y * _SQRT_HALF) / _LN10)
+
+
+def p_text_from_log10(log10_p: float) -> str:
+    """The p whose log10 is `log10_p`, as text to six significant digits with trailing zeros
+    trimmed, worked out from the log so a p below float64's range is still written: -411.49485 is
+    ``3.2e-412``, log10(5.02e-8) is ``5.02e-08`` (never ``5e-08``, which would read as passing
+    5e-8), with as many exponent digits as needed. An infinite log (an infinite |z|) is ``0e+00``;
+    NaN names no p, and is a `ValueError`: a caller writes its own NA."""
+    if math.isnan(log10_p):
+        raise ValueError("log10 p is NaN: it names no p")
+    if log10_p == -math.inf:
+        return "0e+00"
+    exponent = math.floor(log10_p)
+    mantissa = round(10.0 ** (log10_p - exponent), _P_DECIMALS)
+    if mantissa >= 10.0:  # 9.999995 and above round into the next decade
+        mantissa, exponent = mantissa / 10.0, exponent + 1
+    digits = f"{mantissa:.{_P_DECIMALS}f}".rstrip("0").rstrip(".")
+    return f"{digits}e{exponent:+03d}"
 
 
 def _each_distinct_magnitude(z: np.ndarray, rule: Callable[[float], float]) -> np.ndarray:
@@ -181,5 +205,7 @@ def clears_cutoff(z: np.ndarray, threshold: float) -> np.ndarray:
     The one comparison the index build, the Ragged scan and a reader's tier
     agree on; a NaN clears nothing.
     """
-    out: np.ndarray = np.abs(z) >= z_critical(threshold)
+    # float64: a float32 `z` against a Python float would be compared in float32, rounding the
+    # cutoff and keeping a hit whose p is just above `threshold`.
+    out: np.ndarray = np.abs(np.asarray(z, dtype=np.float64)) >= z_critical(threshold)
     return out

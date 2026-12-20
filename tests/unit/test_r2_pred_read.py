@@ -1083,7 +1083,7 @@ def test_the_top_hits_tsv_writes_the_sample_size_the_engine_reads(
 
     release = copy_release(BUNDLES["0.4.0"] / "releases" / "dense_completed", tmp_path)
     set_analysis(release, "c", sample_size="+10000")
-    assert main(["top-hits", str(release), "--analysis", "c", "--threshold", "5e-4"]) == 0
+    assert main(["top-hits", "-s", str(release), "c", "--unclumped", "--threshold", "5e-4"]) == 0
     lines = capsys.readouterr().out.splitlines()
     header = lines[0].split("\t")
     rows = [dict(zip(header, line.split("\t"), strict=True)) for line in lines[1:]]

@@ -493,24 +493,31 @@ def test_an_unassigned_analysis_is_clumped_as_the_recorded_unassigned_as(
 
 @pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("kb", WINDOWS_KB)
-def test_a_threshold_that_cuts_the_stored_rows_is_clumped_on_the_fly_as_they_record(
+def test_a_tighter_threshold_filters_stored_clumps_or_recomputes_with_explicit_ld(
     prepared: Prepared, layout: str, kb: int,
 ) -> None:
-    """1e-20 reads the 5e-8 tier and keeps LEAD (z = -11), not MEMBER (z = 8): the stored
-    Clumps are of both, so they do not answer it, but how they were made still does (#59)."""
+    """1e-20 keeps LEAD (z = -11) and drops MEMBER (z = 8). The stored answer (#50) and
+    recomputing with the recorded ancestry and window (#59) must agree."""
     fixture = prepared(layout, kb, unassigned_as="EUR")
     with open_release(fixture.path).query() as query, ld.open(LD_STORE) as panel:
+        stored = query.top_hits(analysis_id=NO_ANCESTRY, threshold=1e-20, clump=True)
         with pytest.raises(ClumpUnavailable, match="unassigned_as ancestry 'EUR'"):
-            query.top_hits(analysis_id=NO_ANCESTRY, threshold=1e-20, clump=True)
+            query.top_hits(
+                analysis_id=NO_ANCESTRY, threshold=1e-20, clump=True,
+                clump_options=TopHitClumpOptions(ld_stores={"AFR": panel}),
+            )
         computed = query.top_hits(
             analysis_id=NO_ANCESTRY, threshold=1e-20, clump=True,
             clump_options=TopHitClumpOptions(ld_stores={"EUR": panel}),
         )
         [lead] = query.variants([LEAD])
-    assert computed.associations.variant_index.tolist() == [lead]
-    assert computed.clump_status.tolist() == ["lead"]
+    for answer in (stored, computed):
+        assert answer.associations.variant_index.tolist() == [lead]
+        assert answer.clump_status.tolist() == ["lead"]
+        assert answer.n_in_clump.tolist() == [1]
+        assert {item.kb for item in answer.ld_store if item is not None} == {kb}
+    assert stored.source.tolist() == ["stored"]
     assert computed.source.tolist() == ["computed"]
-    assert {item.kb for item in computed.ld_store if item is not None} == {kb}
 
 
 def test_a_clumped_answer_says_whether_its_limit_left_a_clump_out(
