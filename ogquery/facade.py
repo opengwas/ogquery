@@ -775,10 +775,27 @@ class _StoreQueryBase:
             raise ValueError(
                 'a clumped answer is in genomic order: rank="strength" needs clump=False'
             )
-        parts = [self._clumped_top_hits(one, threshold, clump_options) for one in ids]
-        clumped = concatenate(parts, parts[0].associations)
-        clumped = clumped._finish(observed_only=observed_only, limit=limit)
-        # `effective_n` and `n` from the rows the answer returns, once they are chosen.
+        clumped = self._clumped_rows(ids, threshold, clump_options)._finish(
+            observed_only=observed_only, limit=limit
+        )
+        return self._finished_clumps(clumped)
+
+    def _clumped_rows(
+        self, ids: Sequence[str | None], threshold: float, options: TopHitClumpOptions | None
+    ) -> ClumpedTopHits:
+        """The clumped answer for `ids` (None for every Analysis), its rows chosen and nothing
+        derived from them: `_finished_clumps` derives, once a caller has chosen the rows it
+        returns (`ogquery.clumped_top_hits.stored_clump_leads`)."""
+        parts = [self._clumped_top_hits(one, threshold, options) for one in ids]
+        return concatenate(parts, parts[0].associations)
+
+    def _finished_clumps(self, clumped: ClumpedTopHits) -> ClumpedTopHits:
+        """`clumped` with `effective_n` and `n` derived from its rows (`_finished`). A facade
+        `_answering_only` some Analyses drops the others' rows first, from every column of the
+        clumped answer, so its rows and its clump details stay aligned."""
+        if self._kept_analyses is not None:
+            kept = self._kept_analyses[clumped.associations.analysis_index.astype(np.int64)]
+            clumped = clumped._take(np.flatnonzero(kept))
         return replace(clumped, associations=self._finished(clumped.associations))
 
     def _in_analysis_order(self, analysis_ids: Sequence[str]) -> list[str | None]:

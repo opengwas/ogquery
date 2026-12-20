@@ -35,7 +35,7 @@ from ogquery.cli.inputs import ANALYSIS_HEADERS, read_identifiers
 from ogquery.clumped_top_hits import (
     ClumpConfiguration,
     ClumpedTopHits,
-    clump_leads,
+    stored_clump_leads,
     stored_clumps_of,
     with_stored_leads,
 )
@@ -156,8 +156,9 @@ def run(arguments: argparse.Namespace) -> int:
                 answer = with_stored_leads(hits, stored)
                 sizes = answer.n_in_clump
             else:
-                stored = _clumped(query, threshold, asked, every, format=arguments.format)
-                answer, sizes = clump_leads(stored)
+                answer, sizes = _clumped(
+                    query, threshold, asked, every, format=arguments.format
+                )
             rows = top_hit_rows(target.release.manifest.store_id, query, answer, sizes)
         emit(TOP_HIT_COLUMNS, rows)
         return []
@@ -183,15 +184,17 @@ def _clumped(
     every: list[str],
     *,
     format: str | None,
-) -> ClumpedTopHits:
-    """The stored Clumps' answer for the Analyses asked for. An Analysis named and holding none
-    is refused by name; with none named, those holding none are skipped, one stderr line naming
-    them, and a Store where none holds any is refused."""
+) -> tuple[ClumpedTopHits, np.ndarray]:
+    """The stored Clumps' leads, and lone hits, for the Analyses asked for, each with its
+    `n_in_clump` (`stored_clump_leads`): a member is counted, never printed, so nothing is
+    derived from it. An Analysis named and holding none is refused by name; with none named,
+    those holding none are skipped, one stderr line naming them, and a Store where none holds
+    any is refused."""
     how = UNCLUMPED
     ids = named or every
     # Above the Clumps' tier there are none to read; a Dense or Hybrid Store above its highest
     # tier refuses naming its tiers (`UnstoredThresholdError`), asked of one Analysis.
-    stored, missing = stored_clumps_of(
+    stored, missing = stored_clump_leads(
         query, ids[:1] if threshold > CLUMPS_THRESHOLD else ids, threshold
     )
     if threshold > CLUMPS_THRESHOLD:

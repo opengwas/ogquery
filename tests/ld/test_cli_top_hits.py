@@ -472,6 +472,53 @@ def test_a_stored_n_code_0_exits_3(
     assert capsys.readouterr().err == ""
 
 
+def _member_of_b(tmp_path: Path, *, zero: str) -> Path:
+    """A copy of the 0.4.0 `dense_completed` whose flagged Analysis `b` holds one stored clump
+    of two at 5e-8: its hit at variant 144 (z -6.4) made a member of its lead at variant 27
+    (z 8.0), r 300/511, and the stored N code of the `zero` one (`member` or `lead`) made 0,
+    which no valid release holds (spec §6a)."""
+    release = copy_release(COMPLETED / "dense_completed", tmp_path)
+    root = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    tier = root["top_hits/p_5e_08"]
+    rows = np.asarray(tier["analysis_index"][:])
+    variants = np.asarray(tier["variant_index"][:])
+    member = int(np.flatnonzero((rows == 1) & (variants == 144))[0])
+    lead = tier["clumps/default/lead"]
+    lead[member] = 0  # the Analysis's first hit, variant 27
+    tier["clumps/default/r"][member] = 300
+    codes = np.asarray(root["n"][:])
+    variant = 144 if zero == "member" else 27
+    assert codes[variant, 0] != np.iinfo(np.uint32).max
+    codes[variant, 0] = 0
+    root["n"][...] = codes
+    return release
+
+
+def test_a_member_the_clumped_default_does_not_print_cannot_refuse_its_lead(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The clumped default prints the lead and drops its member, counting it in `n_in_clump`:
+    a stored N code of 0 on the member alone no longer refuses the lead, whose `n` is read as
+    stored. Where the member is printed (`--unclumped`), or the code is the lead's, it is
+    refused: exit 3, one stderr line, nothing on stdout (review of 0f0d653)."""
+    release = _member_of_b(tmp_path / "member", zero="member")
+    assert main(["top-hits", "-s", str(release), "b", "--format", "tsv"]) == 0
+    captured = capsys.readouterr()
+    rows = list(csv.DictReader(io.StringIO(captured.out), delimiter="\t"))
+    assert captured.err == ""
+    # The oracle: the unaltered release's raw stored code at the lead, variant 27, in `b`'s
+    # column of the N grid (`n_grid.analysis_index` [1]).
+    stored = zarr.open_array(str(COMPLETED / "dense_completed" / "data.zarr" / "n"), mode="r")
+    assert [(r["cpra"], r["n"], r["n_basis"], r["n_in_clump"]) for r in rows] == [
+        (rows[0]["lead_cpra"], str(int(stored[27, 0])), "stored", "2")
+    ]
+    err = _refused_alone(capsys, "-s", str(release), "b", "--unclumped")
+    assert "n code 0" in err
+    lead_zeroed = _member_of_b(tmp_path / "lead", zero="lead")
+    err = _refused_alone(capsys, "-s", str(lead_zeroed), "b")
+    assert "n code 0" in err
+
+
 def test_a_bug_after_opening_is_not_a_refusal(
     run: Run,
     monkeypatch: pytest.MonkeyPatch,
