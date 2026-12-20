@@ -186,26 +186,13 @@ def stored_clumps_of(
     """The stored Clumps' answer at `threshold` for each of `analysis_ids`, in Analysis order,
     asked one Analysis at a time: an Analysis with none stored (`ClumpUnavailable`) is returned
     by ID in the second place and answers nothing, and does not hide the others'. None where
-    none of them has any. An unknown Analysis raises `UnknownAnalysisError`."""
-    index = {row["analysis_id"]: i for i, row in query.analyses_table().items()}
-    parts, missing = [], []
-    for one in sorted(set(analysis_ids), key=lambda each: index.get(each, -1)):
-        try:
-            parts.append(query.top_hits(analysis_id=one, clump=True, threshold=threshold))
-        except ClumpUnavailable:
-            missing.append(one)
-    return (concatenate(parts, parts[0].associations) if parts else None), missing
+    none of them has any. An unknown Analysis raises `UnknownAnalysisError`.
 
-
-def stored_clump_leads(
-    query: _StoreQueryBase, analysis_ids: Sequence[str], threshold: float
-) -> tuple[tuple[ClumpedTopHits, np.ndarray] | None, list[str]]:
-    """The Clump Leads of the stored Clumps at `threshold` for each of `analysis_ids`, and the
-    hits no clump holds, with each one's `n_in_clump` (`clump_leads`), as `stored_clumps_of`
-    asks them: None where none has any, and the Analyses with none. Rows are chosen before
-    anything is derived from them: a member, which is counted in its lead's `n_in_clump` and
-    not returned, is never given `n` or `effective_n`, so its stored N cannot refuse the
-    leads; every row returned is derived, and refused, as an ordinary read's."""
+    Its rows are chosen and nothing is derived from them (`_StoreQueryBase._clumped_rows`):
+    no `n` or `effective_n`, on any layout. A caller labels other rows with its clump details
+    (`with_stored_leads`), or chooses the rows it returns (`clump_leads`) and derives from
+    those alone (`_StoreQueryBase._finished_clumps`), so a row it does not return, a member
+    counted in its lead's `n_in_clump`, is never decoded and cannot refuse the answer."""
     index = {row["analysis_id"]: i for i, row in query.analyses_table().items()}
     parts, missing = [], []
     for one in sorted(set(analysis_ids), key=lambda each: index.get(each, -1)):
@@ -213,10 +200,7 @@ def stored_clump_leads(
             parts.append(query._clumped_rows([one], threshold, None))
         except ClumpUnavailable:
             missing.append(one)
-    if not parts:
-        return None, missing
-    leads, sizes = clump_leads(concatenate(parts, parts[0].associations))
-    return (query._finished_clumps(leads), sizes), missing
+    return (concatenate(parts, parts[0].associations) if parts else None), missing
 
 
 def clump_leads(answer: ClumpedTopHits) -> tuple[ClumpedTopHits, np.ndarray]:

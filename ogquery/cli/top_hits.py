@@ -35,7 +35,7 @@ from ogquery.cli.inputs import ANALYSIS_HEADERS, read_identifiers
 from ogquery.clumped_top_hits import (
     ClumpConfiguration,
     ClumpedTopHits,
-    stored_clump_leads,
+    clump_leads,
     stored_clumps_of,
     with_stored_leads,
 )
@@ -149,6 +149,7 @@ def run(arguments: argparse.Namespace) -> int:
             asked = list(target.analyses) or None
             every = [row["analysis_id"] for row in query.analyses_table().values()]
             if arguments.unclumped:
+                # The hits are derived; their lead labels, from the stored Clumps, are not.
                 hits = query.top_hits(analysis_ids=asked, threshold=threshold)
                 stored, _ = stored_clumps_of(
                     query, asked or every, min(threshold, CLUMPS_THRESHOLD)
@@ -186,15 +187,15 @@ def _clumped(
     format: str | None,
 ) -> tuple[ClumpedTopHits, np.ndarray]:
     """The stored Clumps' leads, and lone hits, for the Analyses asked for, each with its
-    `n_in_clump` (`stored_clump_leads`): a member is counted, never printed, so nothing is
-    derived from it. An Analysis named and holding none is refused by name; with none named,
-    those holding none are skipped, one stderr line naming them, and a Store where none holds
-    any is refused."""
+    `n_in_clump` (`clump_leads`), derived once they are chosen: a member is counted, never
+    printed, so nothing is derived from it. An Analysis named and holding none is refused by
+    name; with none named, those holding none are skipped, one stderr line naming them, and a
+    Store where none holds any is refused."""
     how = UNCLUMPED
     ids = named or every
     # Above the Clumps' tier there are none to read; a Dense or Hybrid Store above its highest
     # tier refuses naming its tiers (`UnstoredThresholdError`), asked of one Analysis.
-    stored, missing = stored_clump_leads(
+    stored, missing = stored_clumps_of(
         query, ids[:1] if threshold > CLUMPS_THRESHOLD else ids, threshold
     )
     if threshold > CLUMPS_THRESHOLD:
@@ -210,4 +211,5 @@ def _clumped(
             format=format,
             error="skipped",
         )
-    return stored
+    leads, sizes = clump_leads(stored)
+    return query._finished_clumps(leads), sizes

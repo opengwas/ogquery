@@ -155,18 +155,16 @@ def _ragged_tier_record(
     analysis_index: int | None,
     csr: RaggedCSRReader,
     *,
-    with_n: bool,
     source: str,
-    n_members: np.ndarray | None = None,
 ) -> Associations:
-    """A Ragged top-hit tier's rows (all of it, or one Analysis's slice) as a record.
+    """A Ragged top-hit tier's rows (all of it, or one Analysis's slice) as a record, without
+    `n`: the tiers carry none (ADR 0067), and the facade gathers it for the rows it returns.
 
     `se` is required -- a Ragged index always wrote it. A field the tier lacks is
-    resolved back to each hit's CSR cell: `eaf` from the frequency plane, `n`
-    always (the tiers carry none, ADR 0067), and the imputed flags from the
-    sequence's own mask. A tier without `imputed` reads all-observed only where
-    the sequence holds no mask, which an opened reader allows only on a
-    component that is observed by construction (`CsrReader`'s `requires_mask`).
+    resolved back to each hit's CSR cell: `eaf` from the frequency plane and the
+    imputed flags from the sequence's own mask. A tier without `imputed` reads
+    all-observed only where the sequence holds no mask, which an opened reader allows
+    only on a component that is observed by construction (`CsrReader`'s `requires_mask`).
     """
     rows = tier.read(analysis_index, require=("se",), expect_space=tier.index_space)
     assert rows.se is not None
@@ -183,7 +181,6 @@ def _ragged_tier_record(
         rows.se,
         eaf,
         imputed,
-        csr.n_pairs(vi, ai, expect_spaces=csr.spaces, members=n_members) if with_n else None,
         source=source,
         scored=csr.scored,
     )
@@ -380,30 +377,29 @@ def _ragged_top_hits(
     analysis_index: int | None,
     *,
     observed_only: bool,
-    with_n: bool,
     source: str,
-    n_members: np.ndarray | None = None,
 ) -> Associations:
     """A Ragged component's hits clearing `threshold` -- every Analysis's, with None --
     in genomic order: the rows of its tightest stored tier at or above `threshold`, cut at it
     (`_at_threshold`), or, with no tier that loose, a scan of its CSR (`_scan_csr_hits`), read
     at the hits' flat positions, which ascend in genomic order. The one choice between the
     two, for a Ragged release and a Hybrid's Overflow; both paths apply `observed_only`, and
-    the caller `limit`. A Ragged component may scan where a Dense one may not (#483)."""
+    the caller `limit`. A Ragged component may scan where a Dense one may not (#483).
+
+    Neither path reads `n` (`reader` reads no plane): the rows are chosen first, by the cut,
+    the caller's limit or its clumps, and the facade gathers `n` for those it returns
+    (`_StoreQueryBase._finished`), so a row it drops is never decoded (ogquery#66)."""
     chosen = tiers.at_or_above(threshold)
     if chosen is not None:
         stored, tier = chosen
-        record = _ragged_tier_record(
-            tier, analysis_index, csr, with_n=with_n, source=source, n_members=n_members
-        )
+        record = _ragged_tier_record(tier, analysis_index, csr, source=source)
         return _at_threshold(record, threshold, stored).observed_only(observed_only)
     region = None if analysis_index is None else Cells.analysis(analysis_index)
     positions = _scan_csr_hits(reader, region, threshold)
     if len(positions) == 0:
-        return Associations.empty(with_n=with_n)
+        return Associations.empty()
     return reader.read(
-        Cells.positions(positions), observed_only=observed_only, expect_spaces=reader.spaces,
-        n_members=n_members,
+        Cells.positions(positions), observed_only=observed_only, expect_spaces=reader.spaces
     )
 
 
@@ -785,7 +781,7 @@ class _StoreQueryBase:
     ) -> ClumpedTopHits:
         """The clumped answer for `ids` (None for every Analysis), its rows chosen and nothing
         derived from them: `_finished_clumps` derives, once a caller has chosen the rows it
-        returns (`ogquery.clumped_top_hits.stored_clump_leads`)."""
+        returns (`ogquery.clumped_top_hits.stored_clumps_of`)."""
         parts = [self._clumped_top_hits(one, threshold, options) for one in ids]
         return concatenate(parts, parts[0].associations)
 
@@ -1290,6 +1286,8 @@ class RaggedStoreQuery(_StoreQueryBase):
         # with an instruction to build it (ADR 0060).
         self._reader.open_variant_index(self._variant_axis.n_variants)
         self._csr = self._reader.structure
+        #: The Top-Hit reads' reader: the same, reading no `n` plane (`_ragged_top_hits`).
+        self._hit_reader = self._reader.without_n()
         self._analyses = AnalysesIndex(store.path)
         _require_reader_spaces(self, self._reader.spaces, f"Ragged Store Release {store.path}")
         self._top_hits = store.top_hit_tiers()
@@ -1411,15 +1409,24 @@ class RaggedStoreQuery(_StoreQueryBase):
         """
         return _ragged_top_hits(
             self._top_hits,
-            self._reader,
+            self._hit_reader,
             self._csr,
             threshold,
             self._optional_analysis_index(analysis_id),
             observed_only=observed_only,
-            with_n=self._has_n,
             source=f"Top-Hit Index of {self.store.path}",
-            n_members=self._kept_analyses,
         )
+
+    def _with_n(self, found: Associations) -> Associations:
+        """A Top-Hit answer, read without `n` (`_ragged_top_hits`), given its plane's `n` for
+        the rows it returns, once they are chosen; every other read carries the plane's `n`
+        as it reads, and is as it is. A release without the plane has no `n` to give."""
+        if not self._has_n or found.n is not None:
+            return found
+        n = self._csr.n_pairs(
+            found.variant_index, found.analysis_index, expect_spaces=self._reader.spaces
+        )
+        return replace(found, n=n)
 
     @_stamped
     def lookup(
@@ -1783,7 +1790,6 @@ class HybridStoreQuery(_StoreQueryBase):
             threshold,
             analysis_index,
             observed_only=False,
-            with_n=False,
             source=f"Ragged Overflow Top-Hit Index of {self.store.path}",
         )
         if self._scored:

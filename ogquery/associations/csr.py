@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterator
 from dataclasses import replace
 from operator import itemgetter
@@ -84,7 +85,8 @@ class CsrReader:
         self._path = Path(store_path)
         #: Whether a read carries the `n` plane where the component has one. A Hybrid's
         #: Overflow reads with it off and gathers N for its flagged Analyses' rows alone
-        #: (ogquery#66, ADR 0006); a Ragged release reads it on every read (ADR 0067).
+        #: (ogquery#66, ADR 0006); a Ragged release reads it on every read but its Top Hits'
+        #: (`without_n`), whose N it gathers for the rows it returns (ADR 0067).
         self._read_n = read_n
         # Which release this reads is settled first, before the mask or a plane is asked
         # about: a `data.zarr` its manifest does not describe is refused as that. Its
@@ -149,6 +151,14 @@ class CsrReader:
     def spaces(self) -> CellSpaces:
         """What this reader's cells are numbered in: its release's variant axis and Analyses."""
         return self.structure.spaces
+
+    def without_n(self) -> CsrReader:
+        """This reader, its reads carrying no `n` plane (`read_n` False), sharing its
+        structure and its opened variant index: a Ragged release's Top-Hit reads, whose `n`
+        the facade gathers for the rows it returns (ogquery#66)."""
+        view = copy.copy(self)
+        view._read_n = False
+        return view
 
     @property
     def carries_n(self) -> bool:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -20,8 +21,9 @@ import zarr
 from _native_fixture import LEAD, MEMBER, native_clumped
 from contract_reader import BUNDLES, RELEASES
 from format_0_2 import copy_as_0_2
-from format_0_4 import copy_as_0_4
+from format_0_4 import _add_n_plane, _cells_of, copy_as_0_4, source_n
 from release_edits import copy_release, manifest_encoding, set_analysis
+from store_reads import store_reads
 from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by name
     ANALYSIS,
     ClumpedFixture,
@@ -34,6 +36,7 @@ from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by 
 
 import ogquery.cli.top_hits
 from ogquery.cli import INTERNAL_ERROR, main
+from ogquery.encoding.codec import InvalidSampleSizeCode
 from ogquery.release import open_release
 from ogquery.render import TOP_HIT_COLUMNS
 from ogquery.stats import z_critical
@@ -530,6 +533,91 @@ def test_a_member_the_clumped_default_does_not_print_cannot_refuse_its_lead(
     lead_zeroed = _member_of_b(tmp_path / "lead", zero="lead")
     err = _refused_alone(capsys, "-s", str(lead_zeroed), "b")
     assert "n code 0" in err
+
+
+def _ragged_member_of_a(tmp_path: Path, *, zero: str | None) -> Path:
+    """A copy of the 0.4.0 `ragged_completed`, whose stored Clumps hold Analysis `a`'s hit at
+    variant 29 (z -7.5) as the one member of its lead at variant 27 (z 9.0), given the completed
+    Ragged fixture's N plane (`format_0_4._add_n_plane`: `source_n` on every observed cell),
+    and the stored N code of the `zero` one (`member` or `lead`; None for neither) made 0 in the
+    sequence and its by-variant copy, which no valid release holds (spec §6a)."""
+    release = copy_release(COMPLETED / "ragged_completed", tmp_path)
+    _add_n_plane(release)
+    if zero is not None:
+        variant = {"member": 29, "lead": 27}[zero]
+        ragged = zarr.open_group(str(release / "data.zarr" / "ragged"), mode="r+")
+        for group in (ragged, ragged["by_variant"]):
+            variants, analyses = _cells_of(group, group["n"])
+            at = int(np.flatnonzero((variants == variant) & (analyses == 0))[0])
+            assert group["n"][at] == source_n(variant, 0)
+            group["n"][at] = 0
+    return release
+
+
+def test_a_hidden_ragged_member_cannot_refuse_its_lead(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A Ragged Store reads its Top Hits' N for the rows it returns, as a Dense or Hybrid one
+    does: the clumped default prints the same rows whether or not a member it drops holds an N
+    code of 0, the lead's `n` the count stored for it and the member counted in `n_in_clump`,
+    and a stricter threshold that cuts the member answers too. Where the damaged row is
+    returned (`--unclumped`, `clump=True`, or the code is the lead's) it is refused: exit 3,
+    one stderr line, nothing on stdout (review of b4a74f3)."""
+    intact = _ragged_member_of_a(tmp_path / "intact", zero=None)
+    assert main(["top-hits", "-s", str(intact), "a"]) == 0
+    want = capsys.readouterr().out
+    release = _ragged_member_of_a(tmp_path / "member", zero="member")
+    assert main(["top-hits", "-s", str(release), "a"]) == 0
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == (want, "")
+    rows = list(csv.DictReader(io.StringIO(captured.out), delimiter="\t"))
+    assert len(rows) == 5 and rows[0]["cpra"] == rows[0]["lead_cpra"]
+    assert (rows[0]["n"], rows[0]["n_basis"], rows[0]["n_in_clump"]) == (
+        str(source_n(27, 0)), "NA", "2",
+    )
+    with open_release(release).query() as query:
+        cut = query.top_hits(analysis_id="a", threshold=1e-15)  # z 9.0 passes, -7.5 does not
+        assert (cut.variant_index.tolist(), cut.n.tolist()) == ([27], [source_n(27, 0)])
+        with pytest.raises(InvalidSampleSizeCode):
+            query.top_hits(analysis_id="a", clump=True)  # the library returns its members
+    assert "n code 0" in _refused_alone(capsys, "-s", str(release), "a", "--unclumped")
+    lead_zeroed = _ragged_member_of_a(tmp_path / "lead", zero="lead")
+    assert "n code 0" in _refused_alone(capsys, "-s", str(lead_zeroed), "a")
+
+
+#: A chunk of an array named `n` (a Dense grid, a Ragged plane or its by-variant copy), not
+#: its metadata (`test_n_dense_hybrid._N_CHUNK`).
+_N_CHUNK = re.compile(r"(^|/)n/(?!(zarr\.json|\.zarray|\.zattrs|\.zgroup)$)")
+
+
+@pytest.mark.parametrize(
+    ("name", "analysis"),
+    [("dense_completed", "b"), ("hybrid_completed", "b"), ("ragged_completed", "a")],
+)
+def test_the_unclumped_hits_lead_labels_read_no_n(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    name: str,
+    analysis: str,
+) -> None:
+    """`--unclumped` reads the N chunks of the hits it prints and no more: the stored Clumps'
+    lead labels it joins to them are taken from rows nothing is derived from, so they read no
+    N of their own. The reads are counted on the store (`store_reads`), against the library's
+    plain answer of the same hits (review of b4a74f3)."""
+    if name == "ragged_completed":
+        release = _ragged_member_of_a(tmp_path, zero=None)
+    else:
+        release = copy_release(COMPLETED / name, tmp_path)
+    reads = store_reads(monkeypatch, _N_CHUNK.search)
+    with open_release(release).query() as query:
+        plain = query.top_hits(analysis_ids=[analysis])
+    wanted = list(reads)
+    reads.clear()
+    assert main(["top-hits", "-s", str(release), analysis, "--unclumped"]) == 0
+    rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out), delimiter="\t"))
+    assert len(rows) == plain.count and any(r["lead_cpra"] != "NA" for r in rows)
+    assert wanted and sorted(reads) == sorted(wanted)
 
 
 def test_a_bug_after_opening_is_not_a_refusal(
