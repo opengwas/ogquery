@@ -704,6 +704,138 @@ def test_phewas_of_a_by_variant_row_the_sequence_lacks_exits_3_naming_the_pair(
     assert f"does not hold (variant {variant}, Analysis 1)" in captured.err
 
 
+# ── the Overflow N gather's reads (review of 0f0d653) ─────────────────────
+
+
+def _rechunked_overflow(release: Path) -> dict[int, float]:
+    """`_flag_d` in the Hybrid copy at `release`, with its Overflow sequence's `variant_index`
+    rewritten in chunks of one row: `d`'s ten rows, the whole sequence, are ten chunks, one
+    store key each. Returns `_flag_d`'s oracle."""
+    want = _flag_d(release)
+    ragged = zarr.open_group(str(release / "data.zarr" / "ragged"), mode="r+")
+    values = np.asarray(ragged["variant_index"][:])
+    assert len(values) == 10
+    _replace_array(ragged, "variant_index", values, chunks=(1,), fill_value=0)
+    return want
+
+
+class _SequenceReads:
+    """The Overflow sequence's `variant_index` chunks a test's reads.chunks take, by store path: the
+    store hands `store_reads` a key relative to the array, so its path names the array."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._all = store_reads(monkeypatch, lambda key: True)
+
+    def clear(self) -> None:
+        self._all.clear()
+
+    @property
+    def chunks(self) -> list[str]:
+        return [path for path in self._all if "/ragged/variant_index/c/" in path]
+
+
+def _sequence_chunk_reads(monkeypatch: pytest.MonkeyPatch) -> _SequenceReads:
+    return _SequenceReads(monkeypatch)
+
+
+#: The most chunks a bounded search of a ten-chunk segment reads.chunks for one variant: the halving
+#: over ten chunks' tails, ceil(log2 10) = 4, and the chunk it lands in, each read once.
+_ONE_SEARCH = 5
+
+
+def test_a_sparse_overflow_n_gather_reads_a_bounded_search_not_the_segment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`n_pairs`, the strict gather a Hybrid's Overflow reads N through, read its Analysis's
+    whole `variant_index` segment to place one pair: ten chunks for one cell. A few pairs are
+    now placed by a bounded search of the segment, at most `_ONE_SEARCH` chunks each, every
+    chunk read once; a duplicate pair is one search, an empty request reads nothing, an absent
+    pair is NaN or, strict, refused by name, and an Analysis with no rows reads nothing. The
+    N are `_flag_d`'s literals."""
+    from ogquery.csr import UnheldSequencePair
+
+    release = _copy(HYBRID, tmp_path)
+    want = _rechunked_overflow(release)
+    held = sorted(want)
+    with open_query(release) as q:
+        csr = q._csr
+        reads = _sequence_chunk_reads(monkeypatch)
+
+        def gathered(vi: list[int], ai: list[int], **strict: bool) -> np.ndarray:
+            reads.clear()
+            return csr.n_pairs(
+                np.array(vi, dtype=np.int64), np.array(ai, dtype=np.int64),
+                expect_spaces=csr.spaces, **strict,
+            )  # fmt: skip
+
+        for v in held:
+            np.testing.assert_array_equal(gathered([v], [3], strict=True), [want[v]])
+            chunks = reads.chunks
+            assert 0 < len(chunks) <= _ONE_SEARCH and len(set(chunks)) == len(chunks), (v, chunks)
+        np.testing.assert_array_equal(
+            gathered([held[4], held[4]], [3, 3], strict=True), [want[held[4]]] * 2
+        )
+        chunks = reads.chunks
+        assert len(chunks) <= _ONE_SEARCH and len(set(chunks)) == len(chunks)
+        assert len(gathered([], [])) == 0 and reads.chunks == []
+        absent = held[4] + 1  # between two of `d`'s variants
+        assert np.isnan(gathered([absent], [3])).all() and len(reads.chunks) <= _ONE_SEARCH
+        # `a` holds no Overflow row: nothing to search.
+        assert np.isnan(gathered([held[0]], [0])).all() and reads.chunks == []
+        with pytest.raises(UnheldSequencePair, match=rf"\(variant {absent}, Analysis 3\)"):
+            gathered([held[2], absent], [3, 3], strict=True)
+
+
+def test_a_dense_overflow_n_gather_reads_each_chunk_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A gather of an Analysis's every Overflow row, as `analysis` asks, reads its segment as
+    one slice, each chunk once, and searches nothing: ten searches would issue a read per
+    chunk where the slice issues one read of them all."""
+    from ogquery.csr import RaggedCSRReader
+
+    release = _copy(HYBRID, tmp_path)
+    want = _rechunked_overflow(release)
+    held = np.array(sorted(want), dtype=np.int64)
+    searched: list[int] = []
+    first = RaggedCSRReader._first_position
+
+    def counted(self: Any, lo: int, hi: int, target: int, *rest: Any) -> int:
+        searched.append(target)
+        return first(self, lo, hi, target, *rest)
+
+    monkeypatch.setattr(RaggedCSRReader, "_first_position", counted)
+    with open_query(release) as q:
+        csr = q._csr
+        reads = _sequence_chunk_reads(monkeypatch)
+        got = csr.n_pairs(held[::-1], np.full(10, 3), expect_spaces=csr.spaces, strict=True)
+        np.testing.assert_array_equal(got, [want[int(v)] for v in held[::-1]])
+        assert len(reads.chunks) == len(set(reads.chunks)) == 10
+        assert searched == []
+        csr.n_pairs(held[:1], np.full(1, 3), expect_spaces=csr.spaces, strict=True)
+        assert searched == [int(held[0])]
+
+
+def test_a_phewas_of_an_overflow_variant_reads_a_bounded_search_for_its_n(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The reviewed path end to end: a PheWAS of one Overflow variant reads its rows from the
+    by-variant copy and their N through the strict gather, which read all ten chunks of `d`'s
+    segment; it reads at most `_ONE_SEARCH`, and the N is `_flag_d`'s literal (its first
+    variant, which stores none, answers `d`'s `sample_size`, so it is not asked)."""
+    release = _copy(HYBRID, tmp_path)
+    want = _rechunked_overflow(release)
+    held = [v for v in sorted(want) if np.isfinite(want[v])]
+    with open_query(release) as q:
+        identifiers = _ids(q, held)
+        reads = _sequence_chunk_reads(monkeypatch)
+        for v, cpra in zip(held, identifiers, strict=True):
+            reads.clear()
+            found = q.phewas(cpra)
+            np.testing.assert_array_equal(found["n"], [want[v]])
+            assert 0 < len(reads.chunks) <= _ONE_SEARCH, (v, reads.chunks)
+
+
 # ── resolved rows ─────────────────────────────────────────────────────────
 
 

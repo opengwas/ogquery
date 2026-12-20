@@ -379,28 +379,45 @@ class RaggedCSRReader:
         lo, hi = self.span(analysis_index, expect_space=self.spaces.analysis)
         if lo >= hi:
             return np.empty(0, dtype=np.int64)
-        size = self.association_chunk
         total = array_length(self._variant_index)
         cache: dict[int, np.ndarray] = {}
         parts: list[np.ndarray] = []
         for value in wanted:
             target = int(value)
-            base = self._chunk_lower_bound(lo, hi, target, cache, total) * size
-            data = self._scan_chunk(base // size, cache, total)
-            window_lo = max(lo - base, 0)
-            window_hi = min(hi - base, len(data))
-            offset = window_lo + int(
-                np.searchsorted(data[window_lo:window_hi], target, side="left")
-            )
-            if offset >= window_hi or int(data[offset]) != target:
+            start = self._first_position(lo, hi, target, cache, total)
+            if start < 0:
                 continue
-            start = base + offset
             parts.append(
                 np.arange(start, self._run_end(start, hi, target, cache, total), dtype=np.int64)
             )
         if not parts:
             return np.empty(0, dtype=np.int64)
         return np.concatenate(parts)
+
+    def _first_position(
+        self, lo: int, hi: int, target: int, cache: dict[int, np.ndarray], total: int
+    ) -> int:
+        """The flat position of `target`'s first row in the sorted segment `[lo, hi)`, or -1
+        where the segment does not hold it: the bounded search `segment_positions` and a
+        sparse `pair_positions` share, O(log) chunk reads through `cache`."""
+        size = self.association_chunk
+        base = self._chunk_lower_bound(lo, hi, target, cache, total) * size
+        data = self._scan_chunk(base // size, cache, total)
+        window_lo = max(lo - base, 0)
+        window_hi = min(hi - base, len(data))
+        offset = window_lo + int(np.searchsorted(data[window_lo:window_hi], target, side="left"))
+        if offset >= window_hi or int(data[offset]) != target:
+            return -1
+        return base + offset
+
+    def _searches_sparsely(self, start: int, end: int, targets: int) -> bool:
+        """Whether `targets` variants are placed in the segment `[start, end)` by a bounded
+        search each (`_first_position`) rather than by reading the segment whole: where the
+        searches' chunk reads at their most, `ceil(log2(chunks)) + 1` each, are fewer than the
+        segment's chunks. A gather of many of an Analysis's rows reads it whole, once."""
+        size = self.association_chunk
+        chunks = (end - 1) // size - start // size + 1
+        return targets * (int(np.ceil(np.log2(chunks))) + 1) < chunks
 
     @property
     def has_eaf(self) -> bool:
@@ -556,14 +573,21 @@ class RaggedCSRReader:
         """`(slots, flat positions)` for the pairs this component holds.
 
         Each Analysis's CSR slice is sorted by variant_index (every builder sorts
-        before writing), so one `searchsorted` per distinct Analysis resolves its
-        pairs. `slots` index the request; a pair whose variant is absent from its
-        Analysis has no slot, so a caller leaves it missing.
+        before writing), so each pair is placed at its variant's first row in its
+        Analysis's segment. `slots` index the request; a pair whose variant is absent
+        from its Analysis has no slot, so a caller leaves it missing.
+
+        A few distinct variants of an Analysis -- a PheWAS's or a lookup's one cell --
+        are placed by a bounded search of its segment each, O(log) chunk reads, never
+        the segment whole; many are placed by one `searchsorted` over the segment read
+        once (`_searches_sparsely`). Both place a pair at the same position.
         """
         require_cells(self.spaces, expect_spaces, "cached indices")
         variant_index = np.asarray(variant_index)
         analysis_index = np.asarray(analysis_index)
         offsets = self._offsets[:]
+        total = array_length(self._variant_index)
+        cache: dict[int, np.ndarray] = {}
         slots: list[np.ndarray] = []
         found: list[np.ndarray] = []
         for ai in np.unique(analysis_index):
@@ -574,11 +598,20 @@ class RaggedCSRReader:
             if start == end:
                 continue
             slot = np.where(analysis_index == ai)[0]
-            slice_vi = np.asarray(self._variant_index[start:end])
-            pos = np.searchsorted(slice_vi, variant_index[slot])
-            in_bounds = pos < len(slice_vi)
-            hit = np.zeros(len(slot), dtype=bool)
-            hit[in_bounds] = slice_vi[pos[in_bounds]] == variant_index[slot][in_bounds]
+            targets, back = np.unique(variant_index[slot], return_inverse=True)
+            if self._searches_sparsely(start, end, len(targets)):
+                first = np.array(
+                    [self._first_position(start, end, int(t), cache, total) for t in targets],
+                    dtype=np.int64,
+                )[back.ravel()]
+                hit = first >= 0
+                pos = first - start
+            else:
+                slice_vi = np.asarray(self._variant_index[start:end])
+                pos = np.searchsorted(slice_vi, variant_index[slot])
+                in_bounds = pos < len(slice_vi)
+                hit = np.zeros(len(slot), dtype=bool)
+                hit[in_bounds] = slice_vi[pos[in_bounds]] == variant_index[slot][in_bounds]
             if hit.any():
                 slots.append(slot[hit])
                 found.append(pos[hit].astype(np.int64) + start)
