@@ -81,6 +81,11 @@ _PLANE = (
     "or facade attribute: the readers that open it (`DenseGridReader`, `RaggedCSRReader`, "
     "`ByVariantReader`) guard every index they pass it"
 )
+_STORED_N = (
+    "a stored-N reader (opengwas/ogquery#66) the facade opens for itself and asks only "
+    "through `_with_n`, with the rows of an answer it has already verified in its own "
+    "spaces (`_stamped`); the Overflow's pair search beneath it guards its cells again"
+)
 _SELECTOR = (
     "builds a selector or record; reading it is guarded (`read`, `inspect`, `z`, `windows`), "
     "and an unstamped record cannot be resolved (`resolve` refuses it)"
@@ -106,6 +111,12 @@ EXEMPT: dict[str, str] = {
     "ogquery.associations.record.Associations.from_decoded": _SELECTOR,
     "ogquery.associations.record.Inspection.of": _SELECTOR,
     "ogquery.associations.record.Associations.take": _OWN,
+    "ogquery.associations.dense_n.DenseNGrid.read": _STORED_N,
+    "ogquery.analyses.AnalysesIndex.describe_reference_n": (
+        "names an Analysis in a refusal's message only, asked by `_with_scores` with the "
+        "`analysis_index` of an imputed row of an answer already verified in this release's "
+        "spaces (`_stamped`); it reads nothing"
+    ),
     "ogquery.associations.record.Inspection.take": _OWN,
     "ogquery.cpra.CpraSnvs.result": _OWN,
     "ogquery.csr.RaggedCSRReader.analysis_index_at": _POSITIONS,
@@ -308,3 +319,39 @@ def test_an_injected_unguarded_or_defaulted_read_is_caught() -> None:
 )
 def test_the_reads_the_reviews_found_are_found_and_guarded(name: str) -> None:
     assert name in guarded_methods()
+
+
+#: The readers `EXEMPT` excuses only because no caller outside the facade can reach them.
+FACADE_ONLY = {name.rsplit(".", 2)[-2] for name, reason in EXEMPT.items() if reason == _STORED_N}
+
+
+def _hands_out(owner: type) -> Iterator[tuple[str, str]]:
+    """Each public method's or property's return annotation, by `module.Class.name`."""
+    for name in dir(owner):
+        if name.startswith("_"):
+            continue
+        raw = inspect.getattr_static(owner, name)
+        function = raw.fget if isinstance(raw, property) else raw
+        if isinstance(function, classmethod | staticmethod):
+            function = function.__func__
+        if inspect.isfunction(function) and _ours(function.__module__):
+            returned = inspect.signature(function).return_annotation
+            yield f"{function.__module__}.{function.__qualname__}", str(returned)
+
+
+def test_no_public_method_hands_out_a_reader_exempt_as_the_facade_s_own() -> None:
+    """A stored-N reader takes rows and Analyses with no space (`_STORED_N`), safe only while
+    the facade alone asks it, with an answer's verified rows. A public accessor would let a
+    caller hand it another release's rows (final review of PR #72: `StoreQuery.n_grid()`
+    read dense_observed's N for dense_completed's row 1)."""
+    assert FACADE_ONLY == {"DenseNGrid"}
+    found = sorted(
+        name
+        for module in _modules()
+        for class_name, owner in vars(module).items()
+        if inspect.isclass(owner) and owner.__module__ == module.__name__
+        and not class_name.startswith("_")
+        for name, returned in _hands_out(owner)
+        if any(re.search(rf"\b{reader}\b", returned) for reader in FACADE_ONLY)
+    )
+    assert found == []

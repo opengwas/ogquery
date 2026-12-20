@@ -25,6 +25,7 @@ import traceback
 from collections.abc import Sequence
 
 from ogquery.analyses import UnknownAnalysisError
+from ogquery.associations import MissingSampleSize
 from ogquery.catalog import CatalogRefusal
 from ogquery.cli import (
     analyses,
@@ -45,6 +46,8 @@ from ogquery.cli import (
 )
 from ogquery.cli.common import Refused, UsageError, example, resolve_store
 from ogquery.clumped_top_hits import ClumpUnavailable
+from ogquery.csr import UnheldSequencePair
+from ogquery.encoding.codec import InvalidSampleSizeCode
 from ogquery.format import CpraNormalFormMismatch
 from ogquery.identity import VariantNormalisationError
 from ogquery.indexed import IndexedSubsetError
@@ -61,6 +64,10 @@ VERBS = (
 )
 
 #: What the library refuses a request with: each exits `REFUSED`. They share no base class.
+#: `MissingSampleSize` is a returned imputed row whose Analysis records no usable reference N,
+#: `InvalidSampleSizeCode` a returned row whose stored N code is 0 (spec §6a), and
+#: `UnheldSequencePair` a Hybrid's by-variant row its Overflow sequence lacks (spec §11): each
+#: is raised before any row of its Store is printed.
 REFUSALS: tuple[type[Exception], ...] = (
     Refused,
     Refusal,
@@ -76,6 +83,9 @@ REFUSALS: tuple[type[Exception], ...] = (
     CatalogRefusal,
     IndexedSubsetError,
     OverflowOnlyAnalysisError,
+    MissingSampleSize,
+    InvalidSampleSizeCode,
+    UnheldSequencePair,
 )
 
 #: The fix a library refusal's own message cannot name, because it is the command line's

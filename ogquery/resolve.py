@@ -34,8 +34,12 @@ cell rather than paying for a lookup. The
 analysis side comes from `analyses.all()`, already fully loaded at
 store-open (ADR 0030, no extra I/O). Rows are yielded lazily, so the CLI's
 CSV writer streams rather than materialising the whole resolved table. `n`
-rides the row the same way, but only from a result that carries it -- a Ragged
-release with a per-association sample-size plane (ADR 0067).
+rides the row the same way, but only from a result that carries it: a Ragged
+release with a per-association sample-size plane (ADR 0067), or a Dense or Hybrid
+release that keeps per-variant N, whose rows add `n_basis` -- `stored`,
+`analysis_level` or `fallback` -- beside it (ADR 0006). `n` is an `int` where it is a
+whole count and the `float` it is otherwise (a non-whole `sample_size`), `.` where
+there is none.
 """
 
 from __future__ import annotations
@@ -98,6 +102,8 @@ def _rows(
     variant_index = result["variant_index"]
     derived = statistics_of(result)
 
+    # Read once per answer: a record builds its label columns afresh on each access.
+    n_basis = result["n_basis"] if "n_basis" in result else None
     identity = variant_axis.identity_by_indices(variant_index, expect_space=space)
     info = (
         _variant_info(variant_axis, variant_index, space) if include_variant_info else {}
@@ -119,6 +125,8 @@ def _rows(
         }
         if "n" in result:
             row["n"] = _n_or_missing(result["n"], i)
+        if n_basis is not None:  # a Dense or Hybrid release's: where `n` came from (ADR 0006)
+            row["n_basis"] = str(n_basis[i])
         for name in ("r2_pred", "effective_n"):
             if name in result:  # a 0.4.0 completed release's score and effective sample size
                 value = float(result[name][i])
@@ -154,9 +162,13 @@ def _variant_identity(
 
 
 def _n_or_missing(n: np.ndarray, i: int) -> object:
-    """This association's stored sample size as an `int`, or "." where it has none."""
+    """This association's sample size, or "." where it has none: an `int` where it is a
+    whole count, as a stored N always is, and otherwise the `float` it is (an Analysis's
+    `sample_size` may be an effective N such as 63549.7), never truncated."""
     value = float(n[i])
-    return "." if not np.isfinite(value) else int(value)
+    if not np.isfinite(value):
+        return "."
+    return int(value) if value.is_integer() else value
 
 
 def _eaf_or_missing(result: Mapping[str, np.ndarray], i: int) -> object:

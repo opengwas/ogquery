@@ -678,9 +678,15 @@ def _fetched(
         return [read.result() for read in reads]
 
     fetched = sync(together())
+    # `fetched` is the list the read's task returned, and zarr's loop thread holds that task,
+    # and so the list, until it has finished handing it over: it may still hold it when this
+    # thread fetches the next batch. Emptied once its pieces are taken, it holds none of them,
+    # so a read holds one batch at a time whichever thread runs first (ogld#32).
+    taken = list(fetched)
+    fetched.clear()
     if decoder is not None:
-        return [chunk for piece in fetched for chunk in piece]
-    return [np.asarray(data) for data in fetched]
+        return [chunk for piece in taken for chunk in piece]
+    return [np.asarray(data) for data in taken]
 
 
 # ogquery's mypy skips zarr's modules (pyproject.toml), so `WrapperStore` is Any here.

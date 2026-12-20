@@ -149,6 +149,7 @@ def run(arguments: argparse.Namespace) -> int:
             asked = list(target.analyses) or None
             every = [row["analysis_id"] for row in query.analyses_table().values()]
             if arguments.unclumped:
+                # The hits are derived; their lead labels, from the stored Clumps, are not.
                 hits = query.top_hits(analysis_ids=asked, threshold=threshold)
                 stored, _ = stored_clumps_of(
                     query, asked or every, min(threshold, CLUMPS_THRESHOLD)
@@ -156,8 +157,9 @@ def run(arguments: argparse.Namespace) -> int:
                 answer = with_stored_leads(hits, stored)
                 sizes = answer.n_in_clump
             else:
-                stored = _clumped(query, threshold, asked, every, format=arguments.format)
-                answer, sizes = clump_leads(stored)
+                answer, sizes = _clumped(
+                    query, threshold, asked, every, format=arguments.format
+                )
             rows = top_hit_rows(target.release.manifest.store_id, query, answer, sizes)
         emit(TOP_HIT_COLUMNS, rows)
         return []
@@ -183,10 +185,12 @@ def _clumped(
     every: list[str],
     *,
     format: str | None,
-) -> ClumpedTopHits:
-    """The stored Clumps' answer for the Analyses asked for. An Analysis named and holding none
-    is refused by name; with none named, those holding none are skipped, one stderr line naming
-    them, and a Store where none holds any is refused."""
+) -> tuple[ClumpedTopHits, np.ndarray]:
+    """The stored Clumps' leads, and lone hits, for the Analyses asked for, each with its
+    `n_in_clump` (`clump_leads`), derived once they are chosen: a member is counted, never
+    printed, so nothing is derived from it. An Analysis named and holding none is refused by
+    name; with none named, those holding none are skipped, one stderr line naming them, and a
+    Store where none holds any is refused."""
     how = UNCLUMPED
     ids = named or every
     # Above the Clumps' tier there are none to read; a Dense or Hybrid Store above its highest
@@ -207,4 +211,5 @@ def _clumped(
             format=format,
             error="skipped",
         )
-    return stored
+    leads, sizes = clump_leads(stored)
+    return query._finished_clumps(leads), sizes

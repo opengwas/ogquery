@@ -58,6 +58,18 @@ An association answer is a mapping of numpy arrays (`z`, `se`, `beta`, `pval`,
 `eaf`, `association_status`, `variant_index`, `analysis_index`); `lookup`,
 `analysis` and `range_phewas` are the other shapes (`ogquery.facade`).
 
+A release that keeps per-variant N adds `n`, the observed sample size, and a Dense or
+Hybrid one `n_basis` beside it: `stored`, `fallback` (a `variant_level` row with no stored
+N, which reads the Analysis's `sample_size`) or `analysis_level` (ADR 0006). A 0.4.0
+Reference-Completed release adds `r2_pred` and, on imputed rows only, `effective_n`: the
+Analysis's recorded `completion_reference_n` times the score, never returned as `n`.
+**Breaking for older completed releases** (opengwas/ogquery#66): one that records no
+`completion_reference_n` reads `sample_size` as the reference N only where both rules give
+it, where the release keeps no per-variant N or the Analysis is `analysis_level`. Any other
+imputed row, and one whose recorded value is blank, cut short or not spelt as opengwasdb
+writes it, is refused by name (`ogquery.associations.MissingSampleSize`) rather than given
+an `effective_n` the completion did not apply.
+
 **A 0.2.x or 0.1.0 release** answers its variants from `variants.tsv.gz`, a
 BGZF/tabix file that needs pysam. ogquery refuses to query one alone, with an
 error (`ogquery.release.VariantTableReaderRequired`) naming the release's
@@ -153,6 +165,15 @@ through a pipe, JSON Lines for `json`. `--debug`, before the verb, prints a bug'
 
 **Exit codes.** 0 answered; 1 every identifier asked for missed; 2 a usage error; 3 refused, with
 one stderr line naming the problem and the fix and no traceback. Anything else is a bug: exit 70.
+A Store whose damaged N metadata or stored N the library refuses, or whose imputed row has no
+usable reference N, is refused so, and nothing of its answer is printed.
+
+**Sample sizes.** Every GWAS verb prints the one association schema ([ADR
+0005](./docs/adr/0005-the-ogquery-command-line.md), decision 18 as amended): `n` is the observed
+sample size and `n_basis` where it came from, `stored`, `fallback` or `analysis_level`, on a
+Dense or Hybrid Store that keeps per-variant N (ADR 0006); `n_basis` is NA on a Ragged Store,
+whose `n` is its `n` plane's, and both are NA on a Store that keeps no N. `effective_n`, on an
+imputed row only, is never printed as `n`.
 
 ```bash
 R=/data/opengwasdb/stores-0.4.0

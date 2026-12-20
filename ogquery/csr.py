@@ -7,6 +7,7 @@ one is `opengwasdb.layouts.ragged.zarr_csr`'s.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +33,36 @@ from ogquery.guard import (
 from ogquery.manifest import StoreManifest, data_scope
 
 RAGGED_ZARR_PATH = "data.zarr/ragged"
+
+
+class UnheldSequencePair(ValueError):
+    """A (variant, Analysis) pair a Hybrid's by-variant index names that its Overflow
+    sequence does not hold, so the pair's N cannot be read (spec §11; ADR 0006 §6): a
+    damaged release, which the command line refuses (exit 3) naming the pairs."""
+
+
+def decode_n_of_members(
+    decode: Callable[[np.ndarray], np.ndarray],
+    codes: np.ndarray,
+    analysis_index: np.ndarray | int,
+    members: np.ndarray | None,
+) -> np.ndarray:
+    """Stored N codes decoded (`decode`), each row's by its Analysis (`analysis_index`, per row
+    or one for all). With `members` (bool, by `analysis_index`) only a member Analysis's rows
+    are decoded and every other row is NaN: an answer proof that keeps some Analyses
+    (`_StoreQueryBase._answering_only`) drops the rest before deriving anything from them, so
+    their codes are never read as N, and a damaged one cannot refuse the kept rows' answer
+    (opengwasdb ADR 0112 §8b). A member's code is decoded, and refused, as it always is."""
+    codes = np.asarray(codes)
+    if members is None:
+        return decode(codes)
+    keep = np.broadcast_to(
+        np.asarray(members, dtype=bool)[np.asarray(analysis_index, dtype=np.int64)], codes.shape
+    )
+    out = np.full(codes.shape, np.nan, dtype=np.float64)
+    if keep.any():
+        out[keep] = decode(codes[keep])
+    return out
 
 #: Association-array chunks one scan window spans. A window of a single chunk
 #: makes a whole-store scan issue one zarr read per chunk, which measured ~5x
@@ -83,6 +114,7 @@ class RaggedCSRReader:
     def _open(self, store_path: str | Path, encoding: StoreEncoding, spaces: CellSpaces) -> None:
         self.spaces = spaces
         path = Path(store_path) / RAGGED_ZARR_PATH
+        self._path = path
         self._root = store_arrays.open_group(path)
         self._offsets: zarr.Array = self._root["offsets"]
         self._offsets_cache: np.ndarray | None = None
@@ -112,6 +144,19 @@ class RaggedCSRReader:
                 "n array (ADR 0067)"
             )
         self._n: zarr.Array | None = self._root["n"] if encoding.n is not None else None
+        if self._n is not None and encoding.n is not None:
+            # Checked from the arrays' metadata, on opening: a plane the sequence does not
+            # line up with would hand one row's N to another (ADR 0006 §6).
+            if self._n.dtype != np.dtype(encoding.n.dtype):
+                raise ValueError(
+                    f"{path}: the n plane is {self._n.dtype}, not the declared {encoding.n.dtype}"
+                )
+            length = tuple(self._variant_index.shape)
+            if tuple(self._n.shape) != length:
+                raise ValueError(
+                    f"{path}: the n plane has shape {tuple(self._n.shape)}, not {length} "
+                    "(one code per row of the sequence)"
+                )
 
     @property
     def n_analyses(self) -> int:
@@ -334,28 +379,45 @@ class RaggedCSRReader:
         lo, hi = self.span(analysis_index, expect_space=self.spaces.analysis)
         if lo >= hi:
             return np.empty(0, dtype=np.int64)
-        size = self.association_chunk
         total = array_length(self._variant_index)
         cache: dict[int, np.ndarray] = {}
         parts: list[np.ndarray] = []
         for value in wanted:
             target = int(value)
-            base = self._chunk_lower_bound(lo, hi, target, cache, total) * size
-            data = self._scan_chunk(base // size, cache, total)
-            window_lo = max(lo - base, 0)
-            window_hi = min(hi - base, len(data))
-            offset = window_lo + int(
-                np.searchsorted(data[window_lo:window_hi], target, side="left")
-            )
-            if offset >= window_hi or int(data[offset]) != target:
+            start = self._first_position(lo, hi, target, cache, total)
+            if start < 0:
                 continue
-            start = base + offset
             parts.append(
                 np.arange(start, self._run_end(start, hi, target, cache, total), dtype=np.int64)
             )
         if not parts:
             return np.empty(0, dtype=np.int64)
         return np.concatenate(parts)
+
+    def _first_position(
+        self, lo: int, hi: int, target: int, cache: dict[int, np.ndarray], total: int
+    ) -> int:
+        """The flat position of `target`'s first row in the sorted segment `[lo, hi)`, or -1
+        where the segment does not hold it: the bounded search `segment_positions` and a
+        sparse `pair_positions` share, O(log) chunk reads through `cache`."""
+        size = self.association_chunk
+        base = self._chunk_lower_bound(lo, hi, target, cache, total) * size
+        data = self._scan_chunk(base // size, cache, total)
+        window_lo = max(lo - base, 0)
+        window_hi = min(hi - base, len(data))
+        offset = window_lo + int(np.searchsorted(data[window_lo:window_hi], target, side="left"))
+        if offset >= window_hi or int(data[offset]) != target:
+            return -1
+        return base + offset
+
+    def _searches_sparsely(self, start: int, end: int, targets: int) -> bool:
+        """Whether `targets` variants are placed in the segment `[start, end)` by a bounded
+        search each (`_first_position`) rather than by reading the segment whole: where the
+        searches' chunk reads at their most, `ceil(log2(chunks)) + 1` each, are fewer than the
+        segment's chunks. A gather of many of an Analysis's rows reads it whole, once."""
+        size = self.association_chunk
+        chunks = (end - 1) // size - start // size + 1
+        return targets * (int(np.ceil(np.log2(chunks))) + 1) < chunks
 
     @property
     def has_eaf(self) -> bool:
@@ -425,26 +487,59 @@ class RaggedCSRReader:
             )
         return self._n
 
-    def n_slice(self, start: int, end: int) -> np.ndarray:
-        """Decoded `n[start:end]`, NaN where the build was given no N for the pair."""
-        return self._codec.decode_n(np.asarray(self._require_n()[int(start) : int(end)]))
+    def n_slice(
+        self,
+        start: int,
+        end: int,
+        *,
+        analysis_index: np.ndarray | int | None = None,
+        members: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Decoded `n[start:end]`, NaN where the build was given no N for the pair. With
+        `members`, only the rows of a member Analysis (`analysis_index`) are decoded
+        (`decode_n_of_members`)."""
+        codes = np.asarray(self._require_n()[int(start) : int(end)])
+        if members is None:
+            return self._codec.decode_n(codes)
+        assert analysis_index is not None
+        return decode_n_of_members(self._codec.decode_n, codes, analysis_index, members)
 
-    def n_at(self, positions: np.ndarray) -> np.ndarray:
-        """Decoded `n` at arbitrary flat CSR positions, read through `oindex`."""
+    def n_at(
+        self,
+        positions: np.ndarray,
+        *,
+        analysis_index: np.ndarray | None = None,
+        members: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Decoded `n` at arbitrary flat CSR positions, read through `oindex`; with
+        `members`, a member Analysis's rows alone (`decode_n_of_members`)."""
         plane = self._require_n()
         positions = np.asarray(positions, dtype=np.int64)
         if len(positions) == 0:
             return np.empty(0, dtype=np.float64)
-        return self._codec.decode_n(np.asarray(plane.oindex[positions]))
+        codes = np.asarray(plane.oindex[positions])
+        if members is None:
+            return self._codec.decode_n(codes)
+        assert analysis_index is not None
+        return decode_n_of_members(self._codec.decode_n, codes, analysis_index, members)
 
     def n_pairs(
-        self, variant_index: np.ndarray, analysis_index: np.ndarray, *, expect_spaces: CellSpaces
+        self,
+        variant_index: np.ndarray,
+        analysis_index: np.ndarray,
+        *,
+        expect_spaces: CellSpaces,
+        strict: bool = False,
+        members: np.ndarray | None = None,
     ) -> np.ndarray:
-        """`n` for elementwise (variant, analysis) pairs, gathered as `eaf_pairs` is.
+        """`n` for elementwise (variant, analysis) pairs, gathered as `eaf_pairs` is; with
+        `members`, a member Analysis's pairs alone are decoded (`decode_n_of_members`).
 
         The top-hit tiers carry no `n` (ADR 0067), so an indexed top-hit query
         resolves each hit back to its CSR cell. A pair the component does not
-        hold is NaN.
+        hold is NaN, or, `strict`, refused: a Hybrid's Overflow asks only for the
+        rows an answer holds, so a pair the sequence lacks is a by-variant entry
+        it does not hold, a damaged release (ADR 0006 §6).
         """
         require_cells(self.spaces, expect_spaces, "cached indices")
         self._require_n()
@@ -452,8 +547,20 @@ class RaggedCSRReader:
         slots, positions = self.pair_positions(
             variant_index, analysis_index, expect_spaces=self.spaces
         )
+        if strict and len(slots) != len(variant_index):
+            lost = np.setdiff1d(np.arange(len(variant_index)), slots)[:5]
+            pairs = ", ".join(
+                f"(variant {int(variant_index[i])}, Analysis {int(analysis_index[i])})"
+                for i in lost
+            )
+            raise UnheldSequencePair(
+                f"{self._path}: the sequence does not hold {pairs}, which its by-variant "
+                "index names, so their N cannot be read (spec §11)"
+            )
         if len(slots):
-            out[slots] = self.n_at(positions)
+            out[slots] = self.n_at(
+                positions, analysis_index=np.asarray(analysis_index)[slots], members=members
+            )
         return out
 
     def pair_positions(
@@ -466,14 +573,21 @@ class RaggedCSRReader:
         """`(slots, flat positions)` for the pairs this component holds.
 
         Each Analysis's CSR slice is sorted by variant_index (every builder sorts
-        before writing), so one `searchsorted` per distinct Analysis resolves its
-        pairs. `slots` index the request; a pair whose variant is absent from its
-        Analysis has no slot, so a caller leaves it missing.
+        before writing), so each pair is placed at its variant's first row in its
+        Analysis's segment. `slots` index the request; a pair whose variant is absent
+        from its Analysis has no slot, so a caller leaves it missing.
+
+        A few distinct variants of an Analysis -- a PheWAS's or a lookup's one cell --
+        are placed by a bounded search of its segment each, O(log) chunk reads, never
+        the segment whole; many are placed by one `searchsorted` over the segment read
+        once (`_searches_sparsely`). Both place a pair at the same position.
         """
         require_cells(self.spaces, expect_spaces, "cached indices")
         variant_index = np.asarray(variant_index)
         analysis_index = np.asarray(analysis_index)
         offsets = self._offsets[:]
+        total = array_length(self._variant_index)
+        cache: dict[int, np.ndarray] = {}
         slots: list[np.ndarray] = []
         found: list[np.ndarray] = []
         for ai in np.unique(analysis_index):
@@ -484,11 +598,20 @@ class RaggedCSRReader:
             if start == end:
                 continue
             slot = np.where(analysis_index == ai)[0]
-            slice_vi = np.asarray(self._variant_index[start:end])
-            pos = np.searchsorted(slice_vi, variant_index[slot])
-            in_bounds = pos < len(slice_vi)
-            hit = np.zeros(len(slot), dtype=bool)
-            hit[in_bounds] = slice_vi[pos[in_bounds]] == variant_index[slot][in_bounds]
+            targets, back = np.unique(variant_index[slot], return_inverse=True)
+            if self._searches_sparsely(start, end, len(targets)):
+                first = np.array(
+                    [self._first_position(start, end, int(t), cache, total) for t in targets],
+                    dtype=np.int64,
+                )[back.ravel()]
+                hit = first >= 0
+                pos = first - start
+            else:
+                slice_vi = np.asarray(self._variant_index[start:end])
+                pos = np.searchsorted(slice_vi, variant_index[slot])
+                in_bounds = pos < len(slice_vi)
+                hit = np.zeros(len(slot), dtype=bool)
+                hit[in_bounds] = slice_vi[pos[in_bounds]] == variant_index[slot][in_bounds]
             if hit.any():
                 slots.append(slot[hit])
                 found.append(pos[hit].astype(np.int64) + start)

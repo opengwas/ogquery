@@ -27,7 +27,7 @@ from ogquery.stats import p_text_from_log10
 
 HEADER = (
     "store_id\tanalysis_id\tanalysis_label\trsid\tchromosome\tposition\tcpra\tref\talt\tz\tse\t"
-    "beta\tp\tlog10_p\teaf\tn\tr2_pred\teffective_n\tassociation_status"
+    "beta\tp\tlog10_p\teaf\tn\tn_basis\tr2_pred\teffective_n\tassociation_status"
 )
 
 
@@ -67,7 +67,7 @@ def test_the_association_header_is_pinned_and_every_column_is_present() -> None:
     assert header == HEADER
     assert row.split("\t") == [
         "NA", "NA", "NA", "NA", "NA", "NA", "1:100:A:G", "NA", "NA", "2.5", "NA",
-        "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA",
+        "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA", "NA",
     ]  # fmt: skip
 
 

@@ -27,7 +27,7 @@ pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalF
 
 HEADER = (
     "store_id\tanalysis_id\tanalysis_label\trsid\tchromosome\tposition\tcpra\tref\talt\tz\tse\t"
-    "beta\tp\tlog10_p\teaf\tn\tr2_pred\teffective_n\tassociation_status"
+    "beta\tp\tlog10_p\teaf\tn\tn_basis\tr2_pred\teffective_n\tassociation_status"
 )
 ALL = [
     "dense_observed", "dense_completed", "ragged_observed", "ragged_completed",
@@ -47,6 +47,15 @@ def _p(log10_p: float) -> str:
     return "NA" if log10_p != log10_p else p_text_from_log10(log10_p)
 
 
+def _n(found: Any, i: int) -> str:
+    """Row `i`'s `n` as resolved (ADR 0006): a whole count as an int, a non-whole Analysis
+    `sample_size` as the float it is, NA where there is none."""
+    if "n" not in found or found["n"][i] != found["n"][i]:
+        return "NA"
+    value = float(found["n"][i])
+    return _text(int(value) if value.is_integer() else value)
+
+
 def _rows(query: Any, found: Any, store_id: str) -> list[list[str]]:
     """`found`'s rows as the TSV must print them, from its own arrays and the tables."""
     variants, analyses = query.variants_table(), query.analyses_table()
@@ -61,7 +70,7 @@ def _rows(query: Any, found: Any, store_id: str) -> list[list[str]]:
             number("beta"), _p(float(found.statistics.log10_p[i])),
             _text(float(found.statistics.log10_p[i])),
             number("eaf"),
-            _text(int(found["n"][i])) if "n" in found and found["n"][i] == found["n"][i] else "NA",
+            _n(found, i), str(found["n_basis"][i]) if "n_basis" in found else "NA",
             number("r2_pred"), number("effective_n"), str(found["association_status"][i]),
         ])  # fmt: skip
     return out

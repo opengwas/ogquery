@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -18,9 +19,11 @@ import numpy as np
 import pytest
 import zarr
 from _native_fixture import LEAD, MEMBER, native_clumped
-from contract_reader import RELEASES
+from contract_reader import BUNDLES, RELEASES
 from format_0_2 import copy_as_0_2
-from format_0_4 import copy_as_0_4
+from format_0_4 import _add_n_plane, _cells_of, copy_as_0_4, source_n
+from release_edits import copy_release, manifest_encoding, set_analysis
+from store_reads import store_reads
 from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by name
     ANALYSIS,
     ClumpedFixture,
@@ -33,6 +36,7 @@ from test_clumped_top_hit_query import (  # noqa: F401 -- the fixtures, used by 
 
 import ogquery.cli.top_hits
 from ogquery.cli import INTERNAL_ERROR, main
+from ogquery.encoding.codec import InvalidSampleSizeCode
 from ogquery.release import open_release
 from ogquery.render import TOP_HIT_COLUMNS
 from ogquery.stats import z_critical
@@ -44,8 +48,8 @@ Run = Callable[..., tuple[int, list[dict[str, str]], str]]
 
 HEADER = (
     "store_id analysis_id analysis_label rsid chromosome position cpra ref alt z se beta p "
-    "log10_p eaf n r2_pred effective_n association_status lead_cpra r_with_lead n_in_clump "
-    "ld_store"
+    "log10_p eaf n n_basis r2_pred effective_n association_status lead_cpra r_with_lead "
+    "n_in_clump ld_store"
 ).split()
 
 
@@ -303,6 +307,317 @@ def test_a_store_of_the_wrong_kind_a_missing_store_and_a_bad_format_exit_3(
     old = copy_as_0_2(path, tmp_path, "0.2.3")
     status, rows, err = run("-s", str(old))
     assert (status, rows) == (3, []) and "ogdb rewrite-release" in err
+
+
+COMPLETED = BUNDLES["0.4.0"] / "releases"
+
+
+def _imputed_top_hit(tmp_path: Path, *, reference_n: str) -> Path:
+    """A copy of the 0.4.0 `dense_completed` with a 5e-8 Top Hit of `a` that leads no clump
+    made imputed: code 200 in the grid's score plane and in every tier holding it, and the
+    stored Clumps' `imputed` marker; `a` recording `reference_n`."""
+    release = copy_release(COMPLETED / "dense_completed", tmp_path)
+    root = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    tightest = root["top_hits/p_5e_08"]
+    lead = tightest["clumps/default/lead"]
+    leads = np.asarray(lead[:])
+    row = int(np.flatnonzero((np.asarray(tightest["analysis_index"][:]) == 0) & (leads == -1))[0])
+    lead[row] = -2
+    variant = int(tightest["variant_index"][row])
+    for tier in ("p_5e_04", "p_5e_06", "p_5e_08"):
+        group = root[f"top_hits/{tier}"]
+        at = (np.asarray(group["variant_index"][:]) == variant) & (
+            np.asarray(group["analysis_index"][:]) == 0
+        )
+        group["r2_pred"][int(np.flatnonzero(at)[0])] = 200
+    root["r2_pred"][variant, 0] = 200
+    set_analysis(release, "a", completion_reference_n=reference_n)
+    return release
+
+
+def _flags(clump: bool) -> list[str]:
+    """The stored Clumps' answer (the default), or every hit (`--unclumped`)."""
+    return [] if clump else ["--unclumped"]
+
+
+def _refused_alone(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
+    """`top-hits` exits 3 with one stderr line and nothing on stdout, not even a header."""
+    status = main(["top-hits", *argv])
+    captured = capsys.readouterr()
+    assert (status, captured.out) == (3, "")
+    assert captured.err.startswith("ogquery: ") and captured.err.count("\n") == 1, captured.err
+    return captured.err
+
+
+@pytest.mark.parametrize("clump", [False, True], ids=["plain", "clumped"])
+def test_an_imputed_top_hit_with_no_reference_n_exits_3(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, clump: bool
+) -> None:
+    """`MissingSampleSize` on a returned Top Hit is a refusal like any other: exit 3, the
+    library's message on one stderr line, no partial TSV (final review of PR #72). With the
+    reference N recorded the same hit is written, under the columns `top-hits` writes."""
+    valid = _imputed_top_hit(tmp_path / "valid", reference_n="10000")
+    assert main(["top-hits", "-s", str(valid), "a", *_flags(clump)]) == 0
+    rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out), delimiter="\t"))
+    assert rows and list(rows[0]) == HEADER
+    imputed = [r for r in rows if r["association_status"] == "imputed"]
+    assert any(float(r["effective_n"]) == pytest.approx(10_000 * 200 / 254) for r in imputed)
+    blank = _imputed_top_hit(tmp_path / "blank", reference_n="")
+    err = _refused_alone(capsys, "-s", str(blank), "a", *_flags(clump))
+    assert "(a, completion_reference_n '')" in err
+
+
+def _bogus_scope(release: Path) -> None:
+    set_analysis(release, "a", sample_size_scope="bogus")
+
+
+def _ragged_n_grid(release: Path) -> None:
+    manifest_encoding(
+        release / "manifest.json",
+        lambda e: e.update(n_grid={"kind": "uint32", "analysis_index": [1]}),
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "declare", "named"),
+    [
+        ("dense_completed", _bogus_scope, "sample_size_scope 'bogus'"),
+        ("hybrid_observed", _bogus_scope, "sample_size_scope 'bogus'"),
+        ("ragged_observed", _ragged_n_grid, "encoding.n_grid"),
+    ],
+    ids=["dense-scope", "hybrid-scope", "ragged-grid"],
+)
+@pytest.mark.parametrize("clump", [False, True], ids=["plain", "clumped"])
+def test_a_release_whose_declarations_its_query_refuses_exits_3(
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    name: str,
+    declare: Callable[[Path], None],
+    named: str,
+    clump: bool,
+) -> None:
+    """A release `open_release` reads but whose query refuses its declarations when it opens
+    (spec §6a, §8) exits 3 naming it, as a release `open_release` refuses does."""
+    release = copy_release(COMPLETED / name, tmp_path)
+    declare(release)
+    err = _refused_alone(capsys, "-s", str(release), "b", *_flags(clump))
+    assert err.startswith(f"ogquery: cannot open {release}: ") and named in err, err
+
+
+def _null_n_grid(release: Path) -> None:
+    """The Dense manifest's (a Hybrid's Dense Component's) `n_grid` declared `null`."""
+    dense = release / "dense" if (release / "dense").is_dir() else release
+    manifest_encoding(dense / "manifest.json", lambda e: e.update(n_grid=None))
+
+
+def _null_n_plane(release: Path) -> None:
+    """A Hybrid's root `n` plane declared `null`."""
+    manifest_encoding(release / "manifest.json", lambda e: e.update(n=None))
+
+
+def _kindless_n_grid(release: Path) -> None:
+    """The Dense manifest's (a Hybrid's Dense Component's) `n_grid` declared with no `kind`."""
+    dense = release / "dense" if (release / "dense").is_dir() else release
+    manifest_encoding(dense / "manifest.json", lambda e: e["n_grid"].pop("kind"))
+
+
+def _kindless_n_plane(release: Path) -> None:
+    """A Hybrid's root `n` plane declared `{}`: an n plan with no `kind`."""
+    manifest_encoding(release / "manifest.json", lambda e: e.update(n={}))
+
+
+@pytest.mark.parametrize(
+    ("name", "declare", "named"),
+    [
+        ("dense_completed", _null_n_grid, "n_grid"),
+        ("hybrid_completed", _null_n_grid, "n_grid"),
+        ("hybrid_completed", _null_n_plane, "encoding.n"),
+        ("hybrid_completed", _kindless_n_grid, "n_grid"),
+        ("hybrid_completed", _kindless_n_plane, "encoding.n"),
+    ],
+    ids=["dense-grid", "hybrid-grid", "hybrid-plane", "kindless-grid", "kindless-plane"],
+)
+@pytest.mark.parametrize("clump", [False, True], ids=["plain", "clumped"])
+def test_n_metadata_declared_null_exits_3(
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    name: str,
+    declare: Callable[[Path], None],
+    named: str,
+    clump: bool,
+) -> None:
+    """An `n_grid` or `n` declared `null`, or with no `kind`, is no N plan (spec §6a): `top-hits`
+    refuses the release when it opens, on one stderr line naming it, rather than a traceback
+    (final review of PR #72; review of b4a74f3)."""
+    release = copy_release(COMPLETED / name, tmp_path)
+    declare(release)
+    err = _refused_alone(capsys, "-s", str(release), "b", *_flags(clump))
+    assert err.startswith(f"ogquery: cannot open {release}: ") and named in err, err
+
+
+def _zero_n_codes(release: Path) -> None:
+    """Every stored N code of the release (its Dense grid, and a Hybrid's Overflow plane and
+    its by-variant copy) made 0, which no valid release holds (spec §6a)."""
+    for array in ("data.zarr/n", "dense/data.zarr/n", "data.zarr/ragged/n",
+                  "data.zarr/ragged/by_variant/n"):
+        if (release / array).is_dir():
+            codes = zarr.open_array(str(release / array), mode="r+")
+            stored = np.asarray(codes[...])
+            stored[stored != np.iinfo(np.uint32).max] = 0
+            codes[...] = stored
+
+
+@pytest.mark.parametrize("name", ["dense_completed", "hybrid_completed"])
+@pytest.mark.parametrize("clump", [False, True], ids=["plain", "clumped"])
+def test_a_stored_n_code_0_exits_3(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, name: str, clump: bool
+) -> None:
+    """A returned Top Hit whose stored N code is 0 is refused, naming the code, on one stderr
+    line with no partial TSV (final review of PR #72); the release's other Analyses, which
+    read no N array, still answer, and so does the intact copy, with the stored N."""
+    flags = _flags(clump)
+    intact = copy_release(COMPLETED / name, tmp_path / "intact")
+    assert main(["top-hits", "-s", str(intact), "b", *flags]) == 0
+    rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out), delimiter="\t"))
+    assert [(r["n"], r["n_basis"]) for r in rows] == [("9200", "stored")] * 2
+    release = copy_release(COMPLETED / name, tmp_path / "zeroed")
+    _zero_n_codes(release)
+    err = _refused_alone(capsys, "-s", str(release), "b", *flags)
+    assert "n code 0" in err, err
+    assert main(["top-hits", "-s", str(release), "a", *flags]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def _member_of_b(tmp_path: Path, *, zero: str) -> Path:
+    """A copy of the 0.4.0 `dense_completed` whose flagged Analysis `b` holds one stored clump
+    of two at 5e-8: its hit at variant 144 (z -6.4) made a member of its lead at variant 27
+    (z 8.0), r 300/511, and the stored N code of the `zero` one (`member` or `lead`) made 0,
+    which no valid release holds (spec §6a)."""
+    release = copy_release(COMPLETED / "dense_completed", tmp_path)
+    root = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    tier = root["top_hits/p_5e_08"]
+    rows = np.asarray(tier["analysis_index"][:])
+    variants = np.asarray(tier["variant_index"][:])
+    member = int(np.flatnonzero((rows == 1) & (variants == 144))[0])
+    lead = tier["clumps/default/lead"]
+    lead[member] = 0  # the Analysis's first hit, variant 27
+    tier["clumps/default/r"][member] = 300
+    codes = np.asarray(root["n"][:])
+    variant = 144 if zero == "member" else 27
+    assert codes[variant, 0] != np.iinfo(np.uint32).max
+    codes[variant, 0] = 0
+    root["n"][...] = codes
+    return release
+
+
+def test_a_member_the_clumped_default_does_not_print_cannot_refuse_its_lead(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The clumped default prints the lead and drops its member, counting it in `n_in_clump`:
+    a stored N code of 0 on the member alone no longer refuses the lead, whose `n` is read as
+    stored. Where the member is printed (`--unclumped`), or the code is the lead's, it is
+    refused: exit 3, one stderr line, nothing on stdout (review of 0f0d653)."""
+    release = _member_of_b(tmp_path / "member", zero="member")
+    assert main(["top-hits", "-s", str(release), "b", "--format", "tsv"]) == 0
+    captured = capsys.readouterr()
+    rows = list(csv.DictReader(io.StringIO(captured.out), delimiter="\t"))
+    assert captured.err == ""
+    # The oracle: the unaltered release's raw stored code at the lead, variant 27, in `b`'s
+    # column of the N grid (`n_grid.analysis_index` [1]).
+    stored = zarr.open_array(str(COMPLETED / "dense_completed" / "data.zarr" / "n"), mode="r")
+    assert [(r["cpra"], r["n"], r["n_basis"], r["n_in_clump"]) for r in rows] == [
+        (rows[0]["lead_cpra"], str(int(stored[27, 0])), "stored", "2")
+    ]
+    err = _refused_alone(capsys, "-s", str(release), "b", "--unclumped")
+    assert "n code 0" in err
+    lead_zeroed = _member_of_b(tmp_path / "lead", zero="lead")
+    err = _refused_alone(capsys, "-s", str(lead_zeroed), "b")
+    assert "n code 0" in err
+
+
+def _ragged_member_of_a(tmp_path: Path, *, zero: str | None) -> Path:
+    """A copy of the 0.4.0 `ragged_completed`, whose stored Clumps hold Analysis `a`'s hit at
+    variant 29 (z -7.5) as the one member of its lead at variant 27 (z 9.0), given the completed
+    Ragged fixture's N plane (`format_0_4._add_n_plane`: `source_n` on every observed cell),
+    and the stored N code of the `zero` one (`member` or `lead`; None for neither) made 0 in the
+    sequence and its by-variant copy, which no valid release holds (spec §6a)."""
+    release = copy_release(COMPLETED / "ragged_completed", tmp_path)
+    _add_n_plane(release)
+    if zero is not None:
+        variant = {"member": 29, "lead": 27}[zero]
+        ragged = zarr.open_group(str(release / "data.zarr" / "ragged"), mode="r+")
+        for group in (ragged, ragged["by_variant"]):
+            variants, analyses = _cells_of(group, group["n"])
+            at = int(np.flatnonzero((variants == variant) & (analyses == 0))[0])
+            assert group["n"][at] == source_n(variant, 0)
+            group["n"][at] = 0
+    return release
+
+
+def test_a_hidden_ragged_member_cannot_refuse_its_lead(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A Ragged Store reads its Top Hits' N for the rows it returns, as a Dense or Hybrid one
+    does: the clumped default prints the same rows whether or not a member it drops holds an N
+    code of 0, the lead's `n` the count stored for it and the member counted in `n_in_clump`,
+    and a stricter threshold that cuts the member answers too. Where the damaged row is
+    returned (`--unclumped`, `clump=True`, or the code is the lead's) it is refused: exit 3,
+    one stderr line, nothing on stdout (review of b4a74f3)."""
+    intact = _ragged_member_of_a(tmp_path / "intact", zero=None)
+    assert main(["top-hits", "-s", str(intact), "a"]) == 0
+    want = capsys.readouterr().out
+    release = _ragged_member_of_a(tmp_path / "member", zero="member")
+    assert main(["top-hits", "-s", str(release), "a"]) == 0
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == (want, "")
+    rows = list(csv.DictReader(io.StringIO(captured.out), delimiter="\t"))
+    assert len(rows) == 5 and rows[0]["cpra"] == rows[0]["lead_cpra"]
+    assert (rows[0]["n"], rows[0]["n_basis"], rows[0]["n_in_clump"]) == (
+        str(source_n(27, 0)), "NA", "2",
+    )
+    with open_release(release).query() as query:
+        cut = query.top_hits(analysis_id="a", threshold=1e-15)  # z 9.0 passes, -7.5 does not
+        assert (cut.variant_index.tolist(), cut.n.tolist()) == ([27], [source_n(27, 0)])
+        with pytest.raises(InvalidSampleSizeCode):
+            query.top_hits(analysis_id="a", clump=True)  # the library returns its members
+    assert "n code 0" in _refused_alone(capsys, "-s", str(release), "a", "--unclumped")
+    lead_zeroed = _ragged_member_of_a(tmp_path / "lead", zero="lead")
+    assert "n code 0" in _refused_alone(capsys, "-s", str(lead_zeroed), "a")
+
+
+#: A chunk of an array named `n` (a Dense grid, a Ragged plane or its by-variant copy), not
+#: its metadata (`test_n_dense_hybrid._N_CHUNK`).
+_N_CHUNK = re.compile(r"(^|/)n/(?!(zarr\.json|\.zarray|\.zattrs|\.zgroup)$)")
+
+
+@pytest.mark.parametrize(
+    ("name", "analysis"),
+    [("dense_completed", "b"), ("hybrid_completed", "b"), ("ragged_completed", "a")],
+)
+def test_the_unclumped_hits_lead_labels_read_no_n(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    name: str,
+    analysis: str,
+) -> None:
+    """`--unclumped` reads the N chunks of the hits it prints and no more: the stored Clumps'
+    lead labels it joins to them are taken from rows nothing is derived from, so they read no
+    N of their own. The reads are counted on the store (`store_reads`), against the library's
+    plain answer of the same hits (review of b4a74f3)."""
+    if name == "ragged_completed":
+        release = _ragged_member_of_a(tmp_path, zero=None)
+    else:
+        release = copy_release(COMPLETED / name, tmp_path)
+    reads = store_reads(monkeypatch, _N_CHUNK.search)
+    with open_release(release).query() as query:
+        plain = query.top_hits(analysis_ids=[analysis])
+    wanted = list(reads)
+    reads.clear()
+    assert main(["top-hits", "-s", str(release), analysis, "--unclumped"]) == 0
+    rows = list(csv.DictReader(io.StringIO(capsys.readouterr().out), delimiter="\t"))
+    assert len(rows) == plain.count and any(r["lead_cpra"] != "NA" for r in rows)
+    assert wanted and sorted(reads) == sorted(wanted)
 
 
 def test_a_bug_after_opening_is_not_a_refusal(

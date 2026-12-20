@@ -19,7 +19,6 @@ from ogquery.cli.across import Emit, Target
 from ogquery.cli.common import Refused, UsageError
 from ogquery.cli.inputs import read_identifiers
 from ogquery.facade import HybridStoreQuery, RaggedStoreQuery, StoreQuery
-from ogquery.release import VariantTableReaderRequired
 from ogquery.render import ASSOCIATION_COLUMNS, write_diagnostics
 
 #: The columns the resolver writes `.` in when a Store lacks the value.
@@ -74,14 +73,23 @@ def asked(
     return found
 
 
+#: What refuses opening a release's query, once `open_release` has read it: a `ValueError`
+#: naming a declaration the layout's facade refuses -- a 0.2 release with no Variant Table
+#: reader (`VariantTableReaderRequired`), a `sample_size_scope` that is neither scope, or an `n`
+#: grid or plane the layout does not keep or its scopes disagree with (spec §6a, §8). A
+#: `KeyError` or `OSError` there is no refusal and is not translated.
+QUERY_REFUSALS = (ValueError,)
+
+
 @contextmanager
 def query_of(target: Target) -> Iterator[Query]:
-    """The query of `target`'s release, which `ask_each` opened; closed after."""
+    """The query of `target`'s release, which `ask_each` opened; closed after. A release whose
+    query refuses its declarations is `Refused`, naming it (`QUERY_REFUSALS`)."""
     release = target.release
     assert release is not None
-    try:  # a 0.2 release with no Variant Table reader refuses its query
+    try:
         query = release.query()
-    except VariantTableReaderRequired as error:
+    except QUERY_REFUSALS as error:
         raise Refused(f"cannot open {target.store.location}: {error}") from error
     with closing(query):
         yield query

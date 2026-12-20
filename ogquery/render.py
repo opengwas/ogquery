@@ -40,11 +40,12 @@ if TYPE_CHECKING:
     from ogquery.cpra_query import RsidAlias, VariantMiss
 
 #: The association schema, on every Store and every verb (ADR 0005, decision 18). A column a
-#: Store lacks is NA, never dropped.
+#: Store lacks is NA, never dropped: `n_basis`, where a Dense or Hybrid release's `n` came from
+#: (`stored`, `fallback` or `analysis_level`; ADR 0006), is NA on any other Store.
 ASSOCIATION_COLUMNS: tuple[str, ...] = (
     "store_id", "analysis_id", "analysis_label", "rsid", "chromosome", "position", "cpra",
-    "ref", "alt", "z", "se", "beta", "p", "log10_p", "eaf", "n", "r2_pred", "effective_n",
-    "association_status",
+    "ref", "alt", "z", "se", "beta", "p", "log10_p", "eaf", "n", "n_basis", "r2_pred",
+    "effective_n", "association_status",
 )  # fmt: skip
 #: What `top-hits` prints: the association schema and, after it, the row's stored clump (ADR 0005,
 #: decision 23). `clump` reads the same columns back.

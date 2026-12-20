@@ -12,7 +12,8 @@ amended at the end. *Columns, as built* lists every verb's output.
 It was first numbered 0004, beside [ADR 0004](./0004-the-command-line-is-ogquery-s-and-uses-argparse.md),
 which opengwas/ogquery#46 recorded the same day. It is 0005, and supersedes that record's
 grouping by Store kind and its exit status for a refusal. *The amendment* at the end changes
-decisions 5, 8, 9, 11, 23, 27 and 28.
+decisions 5, 8, 9, 11, 23, 27 and 28; a second, for opengwas/ogquery#66, adds `n_basis` to
+decision 18's schema.
 
 ## Context
 
@@ -175,7 +176,8 @@ command line.
 17. **Every table prints all of its columns.** There is no column selection.
 18. **One association schema**, on every Store and every verb:
     `store_id, analysis_id, analysis_label, rsid, chromosome, position, cpra, ref, alt, z, se,
-    beta, p, log10_p, eaf, n, r2_pred, effective_n, association_status`.
+    beta, p, log10_p, eaf, n, n_basis, r2_pred, effective_n, association_status` (`n_basis` as
+    amended at the end, opengwas/ogquery#66).
     - A column a Store lacks is NA, never dropped. For example, `r2_pred` is NA on an
       Observed-Only Store.
 19. **Imputed cells are returned by default.** `association_status` and `r2_pred` mark them, and
@@ -433,3 +435,21 @@ CPRA, `alid` (with `a1, a2, a1_frequency`) on a Store keyed by sorted alleles. `
 the allele r is signed for. `normalised` names what was changed to match the Store's keys, such as
 a CPRA's alleles swapped. A miss, an absent variant and the counts go to stderr, never into these
 columns.
+
+## Amendment: `n_basis` in the association schema (20 Dec 2026)
+
+For [opengwas/ogquery#66](https://github.com/opengwas/ogquery/issues/66), under
+[opengwas/opengwasdb#579](https://github.com/opengwas/opengwasdb/issues/579). A Dense or Hybrid
+Store Release that keeps per-variant N answers `n` with `n_basis`, where that `n` came from:
+`stored`, `fallback` (a `variant_level` row with no stored N, which reads the Analysis's
+`sample_size`) or `analysis_level` ([ADR 0006](./0006-n-from-dense-and-hybrid-releases.md)). An
+`n` printed without its basis would show a fallback as if it were stored, so decision 18's schema
+gains `n_basis`, after `n`:
+
+`store_id, analysis_id, analysis_label, rsid, chromosome, position, cpra, ref, alt, z, se, beta,
+p, log10_p, eaf, n, n_basis, r2_pred, effective_n, association_status`.
+
+As decision 18 says of every column, it is NA where a Store lacks it: on a Ragged Store, whose `n`
+plane is its only N, and on a Store that keeps no per-variant N. `top-hits` adds its four columns
+after it as before (decision 23), and `clump` reads its input by column name, so `top-hits
+--unclumped | clump -` is unchanged. The header change is `breaking` (decision 29).

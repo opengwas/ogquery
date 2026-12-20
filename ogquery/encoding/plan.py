@@ -23,6 +23,7 @@ representation.
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -329,6 +330,16 @@ class NEncoding:
 
     @classmethod
     def from_manifest(cls, data: dict[str, Any]) -> NEncoding:
+        if not isinstance(data, dict):
+            raise UnsupportedEncoding(
+                f"encoding.n is {json.dumps(data)}, not an n plan (a release without the plane "
+                "declares no n at all, spec §6a); this release cannot be read: rebuild it"
+            )
+        if "kind" not in data:
+            raise UnsupportedEncoding(
+                f"encoding.n is {json.dumps(data)}, an n plan with no kind (spec §6a); this "
+                "release cannot be read: rebuild it"
+            )
         kind = str(data["kind"])
         if kind == "uint32":
             return cls(kind=kind)
@@ -336,6 +347,66 @@ class NEncoding:
             f"n encoding kind {kind!r} is not implemented by this build; "
             "this release cannot be read (spec §21)"
         )
+
+
+#: The Dense per-variant N grid's array, beside `z` in a Dense component's group
+#: (opengwasdb ADR 0117): `[n_variants x k]`, one column per Analysis its plan names.
+N_GRID_ARRAY = "n"
+
+
+@dataclass(frozen=True)
+class NGridEncoding:
+    """A Dense component's per-variant N grid (opengwasdb#585, ADR 0117).
+
+    The grid holds a column only for each Analysis whose row N varies, the
+    `sample_size_scope=variant_level` ones; ``analysis_index`` maps each column to its
+    Analysis, strictly ascending. Its codes are the Ragged `n` plane's: `uint32`, the
+    count itself, `N_MISSING` where the row has none. It is not that plane, and declares
+    nothing about `se`: a Dense `se` keeps its measured plan beside it.
+    """
+
+    analysis_index: tuple[int, ...]
+    kind: str = "uint32"
+
+    @property
+    def dtype(self) -> str:
+        return "uint32"
+
+    def to_manifest(self) -> dict[str, Any]:
+        return {"kind": self.kind, "analysis_index": list(self.analysis_index)}
+
+    @classmethod
+    def from_manifest(cls, data: dict[str, Any]) -> NGridEncoding:
+        if not isinstance(data, dict):
+            raise UnsupportedEncoding(
+                f"encoding.n_grid is {json.dumps(data)}, not an n grid plan (a component "
+                "without the grid declares no n_grid at all, spec §6a); this release cannot be "
+                "read: rebuild it"
+            )
+        kind = str(data.get("kind"))
+        if kind != "uint32":
+            raise UnsupportedEncoding(
+                f"n_grid encoding kind {kind!r} is not implemented by this build; "
+                "this release cannot be read (spec §21)"
+            )
+        if "analysis_index" not in data:
+            raise UnsupportedEncoding("n_grid declares no analysis_index column map")
+        columns = data["analysis_index"]
+        if not isinstance(columns, list) or not columns:
+            raise UnsupportedEncoding(
+                "n_grid names no Analysis: a grid is declared only to hold one"
+            )
+        for column in columns:
+            if isinstance(column, bool) or not isinstance(column, int) or column < 0:
+                raise UnsupportedEncoding(
+                    f"n_grid's column map holds {column!r}, which is not an analysis_index"
+                )
+        if any(b <= a for a, b in zip(columns, columns[1:], strict=False)):
+            raise UnsupportedEncoding(
+                f"n_grid's column map {columns!r} is not strictly ascending, so a column's "
+                "Analysis cannot be told"
+            )
+        return cls(analysis_index=tuple(columns), kind=kind)
 
 
 class EafBaselineError(Exception):
@@ -507,6 +578,9 @@ class StoreEncoding:
     #: The optional per-association sample-size plane; `None` when the release
     #: has none, and then omitted from the manifest entirely (ADR 0067).
     n: NEncoding | None = None
+    #: The optional Dense per-variant N grid (opengwasdb ADR 0117); `None` when the
+    #: component has none, and then omitted from the manifest entirely.
+    n_grid: NGridEncoding | None = None
 
     @classmethod
     def decide(cls, measurements: EncodingMeasurements) -> StoreEncoding:
@@ -516,8 +590,8 @@ class StoreEncoding:
         needs uniform precision, and the sparse overflow table means no data
         property can make that choice wrong.
         R2 -- `se` uses the smallest measured residual range that passes every
-        gate, otherwise the entire plane remains `float16` -- and stays
-        `float16`, unmeasured, beside an `n` plane (`_decide_se`).
+        gate, otherwise the entire plane remains `float16` (`_decide_se`),
+        whether or not the release keeps an `n` plane (opengwasdb ADR 0117).
         R3..R5 -- `eaf` is decided by `_decide_eaf` below, from measured
         residual spread and measured bytes.
         R6 -- `n` is `uint32` when the build supplies per-association sample
@@ -525,7 +599,7 @@ class StoreEncoding:
         """
         return cls(
             z=ZEncoding(kind="int16_fixed", scale=DEFAULT_Z_SCALE),
-            se=_decide_se(measurements.se, n_plane=measurements.n_plane),
+            se=_decide_se(measurements.se),
             eaf=_decide_eaf(measurements.eaf),
             n=NEncoding() if measurements.n_plane else None,
         )
@@ -563,6 +637,7 @@ class StoreEncoding:
             ),
             version=self.version,
             n=self.n,
+            n_grid=self.n_grid,
         )
 
     def to_manifest(self) -> dict[str, Any]:
@@ -574,6 +649,8 @@ class StoreEncoding:
         }
         if self.n is not None:
             payload["n"] = self.n.to_manifest()
+        if self.n_grid is not None:
+            payload["n_grid"] = self.n_grid.to_manifest()
         return payload
 
     @classmethod
@@ -615,15 +692,14 @@ class StoreEncoding:
             # written before the plane existed, and every release since that
             # was given no sample-size input (ADR 0067).
             n=NEncoding.from_manifest(data["n"]) if "n" in data else None,
+            # Optional too: a block without `n_grid` is every component without the
+            # Dense grid (opengwasdb ADR 0117).
+            n_grid=NGridEncoding.from_manifest(data["n_grid"]) if "n_grid" in data else None,
         )
-        if plan.n is not None and plan.se.is_residual:
-            # `decide` never writes this pairing; a block that declares it was
-            # written by something else, and decoding it would hand out SEs coded
-            # under a model that assumes one N per Analysis (ADR 0067 §4).
-            raise UnsupportedEncoding(
-                f"encoding block declares an n plane beside se {plan.se.kind}, but an n "
-                "plane requires float16 se (ADR 0067 §4); this release cannot be read"
-            )
+        # An `n` plane beside an `int8_residual` `se` reads like any other: the rule
+        # that kept `se` in `float16` beside it (ADR 0067 §4) is lifted by opengwasdb
+        # ADR 0117 (#586), since the SEs are the same values whether or not their
+        # rows' N is kept, and the residual's own gates bound its error.
         return plan
 
 
@@ -675,18 +751,16 @@ def _decide_eaf(measurements: EafMeasurements | None) -> EafEncoding:
     return EafEncoding(kind="int8_residual", residual_range=chosen)
 
 
-def _decide_se(measurements: SeMeasurements | None, *, n_plane: bool = False) -> SeEncoding:
+def _decide_se(measurements: SeMeasurements | None) -> SeEncoding:
     """`int8_residual` where it passes every gate, `float16` otherwise.
 
-    Never residual beside a per-association `n` plane (ADR 0067). The residual
-    predicts `log(se)` from `log(2f(1 - f))` with one intercept per Analysis,
-    which assumes one N per Analysis; where N varies by pair the residual
-    absorbs `-1/2 log N`. On eQTLGen, whose N spans 2.5 decades, that forced the
-    widest range and a 0.79% worst-case SE error against `float16`'s 0.049%.
-    The gates would still pass it -- they bound the error at 1% -- so the rule
-    is stated here rather than left to the measurements.
+    The same beside an `n` plane. ADR 0067 §4 once kept `se` in `float16` there,
+    because where N varies by pair the residual absorbs `-1/2 log N`; opengwasdb
+    ADR 0117 lifted that rule (#586). The gates still bound the residual's
+    worst-case error, and a builder that wants `float16` beside its plane still
+    gets it by giving no measurements.
     """
-    if n_plane or measurements is None or not measurements.eligible:
+    if measurements is None or not measurements.eligible:
         return SeEncoding("float16")
     for candidate in SE_RANGE_CANDIDATES:
         if (

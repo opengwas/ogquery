@@ -14,7 +14,12 @@ derives from its own ``z`` and ``se`` by `stats.association_statistics` and
 nothing else derives again (ADR 0104). A Ragged release carrying per-association sample sizes adds
 ``"n"`` (float64, NaN where the build was given no N for the pair) to every
 result, empty ones included, and a release without the plane never has the key
-(ADR 0067).
+(ADR 0067). A Dense or Hybrid release that declares per-variant N (a Dense
+``encoding.n_grid``; a Hybrid's Dense Component ``n_grid`` and root ``n``) adds ``"n"``
+and ``"n_basis"`` to every result, empty ones included: a ``variant_level`` Analysis's
+row has its stored N (``stored``) or, where none is stored, its ``sample_size``
+(``fallback``); any other Analysis's row its ``sample_size`` (``analysis_level``); NaN
+where that is missing too (ADR 0006). One that declares none has neither key.
 
 Ordering -- `analysis()`, `phewas()`, `range_phewas()`, `range_by_analysis()`,
 and `lookup()` make no ordering guarantee beyond grouping (rows for one scan
@@ -80,11 +85,12 @@ Ragged/molecular-QTL releases populate.
 
 from __future__ import annotations
 
+import copy
 import logging
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from typing import Any, Literal, NoReturn, Self, cast, overload
 
@@ -99,6 +105,7 @@ from ogquery.associations import (
     DenseGridReader,
     SubsetReader,
 )
+from ogquery.associations.dense_n import DenseNGrid
 from ogquery.clumped_top_hits import (
     ClumpedTopHits,
     TopHitClumper,
@@ -107,8 +114,9 @@ from ogquery.clumped_top_hits import (
 )
 from ogquery.cpra_query import RsidAliasWarning, VariantMissWarning
 from ogquery.csr import RaggedCSRReader
+from ogquery.encoding.plan import NGridEncoding
 from ogquery.enums import CompletionState, PrimaryStorageLayout
-from ogquery.format import carries_variant_aliases
+from ogquery.format import carries_cpra, carries_variant_aliases
 from ogquery.guard import CellSpaces, IndexSpace, require_space
 from ogquery.hybrid import dense_to_shared_path, panel_rows
 from ogquery.indexed import (
@@ -147,17 +155,16 @@ def _ragged_tier_record(
     analysis_index: int | None,
     csr: RaggedCSRReader,
     *,
-    with_n: bool,
     source: str,
 ) -> Associations:
-    """A Ragged top-hit tier's rows (all of it, or one Analysis's slice) as a record.
+    """A Ragged top-hit tier's rows (all of it, or one Analysis's slice) as a record, without
+    `n`: the tiers carry none (ADR 0067), and the facade gathers it for the rows it returns.
 
     `se` is required -- a Ragged index always wrote it. A field the tier lacks is
-    resolved back to each hit's CSR cell: `eaf` from the frequency plane, `n`
-    always (the tiers carry none, ADR 0067), and the imputed flags from the
-    sequence's own mask. A tier without `imputed` reads all-observed only where
-    the sequence holds no mask, which an opened reader allows only on a
-    component that is observed by construction (`CsrReader`'s `requires_mask`).
+    resolved back to each hit's CSR cell: `eaf` from the frequency plane and the
+    imputed flags from the sequence's own mask. A tier without `imputed` reads
+    all-observed only where the sequence holds no mask, which an opened reader allows
+    only on a component that is observed by construction (`CsrReader`'s `requires_mask`).
     """
     rows = tier.read(analysis_index, require=("se",), expect_space=tier.index_space)
     assert rows.se is not None
@@ -174,7 +181,6 @@ def _ragged_tier_record(
         rows.se,
         eaf,
         imputed,
-        csr.n_pairs(vi, ai, expect_spaces=csr.spaces) if with_n else None,
         source=source,
         scored=csr.scored,
     )
@@ -371,7 +377,6 @@ def _ragged_top_hits(
     analysis_index: int | None,
     *,
     observed_only: bool,
-    with_n: bool,
     source: str,
 ) -> Associations:
     """A Ragged component's hits clearing `threshold` -- every Analysis's, with None --
@@ -379,16 +384,20 @@ def _ragged_top_hits(
     (`_at_threshold`), or, with no tier that loose, a scan of its CSR (`_scan_csr_hits`), read
     at the hits' flat positions, which ascend in genomic order. The one choice between the
     two, for a Ragged release and a Hybrid's Overflow; both paths apply `observed_only`, and
-    the caller `limit`. A Ragged component may scan where a Dense one may not (#483)."""
+    the caller `limit`. A Ragged component may scan where a Dense one may not (#483).
+
+    Neither path reads `n` (`reader` reads no plane): the rows are chosen first, by the cut,
+    the caller's limit or its clumps, and the facade gathers `n` for those it returns
+    (`_StoreQueryBase._finished`), so a row it drops is never decoded (ogquery#66)."""
     chosen = tiers.at_or_above(threshold)
     if chosen is not None:
         stored, tier = chosen
-        record = _ragged_tier_record(tier, analysis_index, csr, with_n=with_n, source=source)
+        record = _ragged_tier_record(tier, analysis_index, csr, source=source)
         return _at_threshold(record, threshold, stored).observed_only(observed_only)
     region = None if analysis_index is None else Cells.analysis(analysis_index)
     positions = _scan_csr_hits(reader, region, threshold)
     if len(positions) == 0:
-        return Associations.empty(with_n=with_n)
+        return Associations.empty()
     return reader.read(
         Cells.positions(positions), observed_only=observed_only, expect_spaces=reader.spaces
     )
@@ -400,13 +409,14 @@ def _stamped[F: Callable[..., Any]](read: F) -> F:
     never overwrites it: an answer stamped with another space is refused. Only an empty
     answer, which holds no index, may carry none, and is given the facade's.
 
-    The answer also gets its `effective_n` (`_with_scores`), from the rows it returns. A caller
-    that will still select rows from it -- a Hybrid merging its components and applying a limit
-    -- reads `method.unscored` instead and derives once, from the rows it finally returns."""
+    The answer also gets its `effective_n` (`_with_scores`) and, on a release declaring
+    per-variant N, its `n` (`_with_n`), from the rows it returns (`_finished`). A caller that
+    will still select rows from it -- a Hybrid merging its components and applying a limit --
+    reads `method.unscored` instead and derives once, from the rows it finally returns."""
 
     @wraps(read)
     def stamped(self: Any, *args: Any, **kwargs: Any) -> Associations:
-        return cast(Associations, self._with_scores(verified(self, *args, **kwargs)))
+        return cast(Associations, self._finished(verified(self, *args, **kwargs)))
 
     def verified(self: Any, *args: Any, **kwargs: Any) -> Associations:
         found: Associations = read(self, *args, **kwargs)
@@ -445,6 +455,10 @@ class _StoreQueryBase:
     _variant_axis: AnyVariantAxis
     _top_hits: TopHitTiers
     store: StoreRelease
+    #: Whether each Analysis is `variant_level`, by `analysis_index`, on a release that declares
+    #: per-variant N (a Dense or Hybrid one, ADR 0006); None on every other, whose answers
+    #: `_with_n` leaves as they are.
+    _variant_level: np.ndarray | None = None
 
     @property
     def _scored(self) -> bool:
@@ -454,17 +468,79 @@ class _StoreQueryBase:
         raise NotImplementedError
 
     def _with_scores(self, found: Associations) -> Associations:
-        """An answer with `effective_n` made from each Analysis's recorded `sample_size`,
-        derived once, after the rows are chosen. An empty answer of a scored release still
-        carries the columns; an imputed row of an Analysis with no positive `sample_size`
-        is refused by name."""
+        """An answer with `effective_n` made from each Analysis's reference N
+        (`AnalysesIndex.reference_ns`), derived once, after the rows are chosen. An empty
+        answer of a scored release still carries the columns; an imputed row of an Analysis
+        with no usable reference N is refused by name."""
         if not self._scored:
             return found
         if found.r2_code is None:
             found = found.unscored_as_observed()
+        stores_n = self._stores_n
         return found.with_sample_sizes(
-            self._analyses.sample_sizes(), lambda i: dict(self._analyses.items())[i]["analysis_id"]
+            self._analyses.reference_ns(stores_n=stores_n),
+            lambda i: self._analyses.describe_reference_n(i, stores_n=stores_n),
         )
+
+    @property
+    def _stores_n(self) -> bool:
+        """Whether the release declares per-variant N: a Dense grid (`encoding.n_grid`), or a
+        Ragged or Hybrid root's plane (`encoding.n`). Without it no Analysis keeps any."""
+        encoding = self.store.manifest.encoding
+        return encoding.n is not None or encoding.n_grid is not None
+
+    def _finished(self, found: Associations) -> Associations:
+        """An answer whose rows are chosen, given what is derived from them: `effective_n`
+        (`_with_scores`) and `n` (`_with_n`). A facade `_answering_only` some Analyses drops
+        every other Analysis's rows first, so nothing is derived from a row it drops."""
+        if self._kept_analyses is not None:
+            kept = self._kept_analyses[found.analysis_index.astype(np.int64)]
+            found = found.take(np.flatnonzero(kept))
+        return self._with_n(self._with_scores(found))
+
+    #: Whether each Analysis's rows, by `analysis_index`, are kept by every answer
+    #: (`_answering_only`); None on an ordinary facade, which answers every Analysis it is
+    #: asked about.
+    _kept_analyses: np.ndarray | None = None
+
+    def _answering_only(self, kept: np.ndarray) -> Self:
+        """This facade, its every association answer cut to the rows of the Analyses `kept`
+        marks (bool, by `analysis_index`) before anything is derived from them: the source
+        side of a splice's answer proof (`ogquery.digests.projected_arrays`, opengwasdb ADR
+        0112 §8b), which compares only the rows of the Analyses the splice keeps, as the
+        projection maps them (`digests._Projector.analyses`). A row of another Analysis --
+        one the splice drops -- is never scored, so its Analysis's missing or malformed
+        reference N cannot stop the proof; a kept Analysis's imputed row with none is
+        refused by name as an ordinary read refuses it.
+
+        The same readers, the same questions; this facade is not changed, and the one
+        returned takes no `limit`: a limit before the cut could hide a kept Analysis's row
+        that a dropped one displaced."""
+        scoped = copy.copy(self)
+        scoped._kept_analyses = np.asarray(kept, dtype=bool)
+        return scoped
+
+    def _with_n(self, found: Associations) -> Associations:
+        """An answer with `n` and `n_basis` (`Associations.with_n`), on a release declaring
+        per-variant N, applied once, after the rows are chosen; any other answer as it is.
+        Only a `variant_level` Analysis's rows read a stored N (`_stored_n`)."""
+        level = self._variant_level
+        if level is None:
+            return found
+        analyses = found.analysis_index.astype(np.int64)
+        flagged = level[analyses]
+        stored = np.full(found.count, np.nan, dtype=np.float64)
+        if flagged.any():
+            stored[flagged] = self._stored_n(
+                found.variant_index[flagged].astype(np.int64), analyses[flagged]
+            )
+        return found.with_n(
+            stored, variant_level=level, sample_sizes=self._analyses.sample_sizes()
+        )
+
+    def _stored_n(self, variant_index: np.ndarray, analysis_index: np.ndarray) -> np.ndarray:
+        """The stored N of `variant_level` Analyses' cells, NaN where none is stored."""
+        raise NotImplementedError
 
     @property
     def variant_space(self) -> IndexSpace:
@@ -517,6 +593,15 @@ class _StoreQueryBase:
         return Associations.concat(
             parts, with_n=bool(parts) and all(part.n is not None for part in parts)
         )
+
+    def _analyses_joined(self, analysis_ids: Sequence[str], **options: Any) -> Associations:
+        """`analysis` over several Analyses: each one's rows read unscored and joined in the
+        order asked, so the caller's `_stamped` derives `effective_n` and `n` once, from the
+        joined rows, as it does for one Analysis (`_finished`). A part read through the
+        stamped method would carry `n` already, which `Associations.with_n` refuses to apply
+        twice (opengwas/ogquery#66)."""
+        read = type(self).analysis.unscored  # type: ignore[attr-defined]
+        return self._joined(partial(read, self), analysis_ids, **options)
 
     def variant_count(self) -> int:
         """The number of variants in the release (the Variant Axis's length)."""
@@ -669,6 +754,11 @@ class _StoreQueryBase:
         clumps and individual rows outside any clump. Without explicit LD options a tighter
         threshold filters the stored Clumps and recounts their members (#50).
         """
+        if limit is not None and self._kept_analyses is not None:
+            raise ValueError(
+                "a facade answering only some Analyses takes no limit: the limit would apply "
+                "before their rows are cut from the others (`_answering_only`)"
+            )
         if analysis_ids is not None and analysis_id is not None:
             raise ValueError("give analysis_id or analysis_ids, not both")
         ids = [analysis_id] if analysis_ids is None else self._in_analysis_order(analysis_ids)
@@ -676,16 +766,33 @@ class _StoreQueryBase:
             if clump_options is not None:
                 raise ValueError("clump_options requires clump=True")
             found = self._several_top_hits(ids, threshold, observed_only)
-            return self._with_scores(rank_top_hits(found, limit=limit, rank=rank))
+            return self._finished(rank_top_hits(found, limit=limit, rank=rank))
         if rank != "genome":
             raise ValueError(
                 'a clumped answer is in genomic order: rank="strength" needs clump=False'
             )
-        parts = [self._clumped_top_hits(one, threshold, clump_options) for one in ids]
-        clumped = concatenate(parts, parts[0].associations)
-        clumped = clumped._finish(observed_only=observed_only, limit=limit)
-        # `effective_n` from the rows the answer returns, once they are chosen (`_stamped`).
-        return replace(clumped, associations=self._with_scores(clumped.associations))
+        clumped = self._clumped_rows(ids, threshold, clump_options)._finish(
+            observed_only=observed_only, limit=limit
+        )
+        return self._finished_clumps(clumped)
+
+    def _clumped_rows(
+        self, ids: Sequence[str | None], threshold: float, options: TopHitClumpOptions | None
+    ) -> ClumpedTopHits:
+        """The clumped answer for `ids` (None for every Analysis), its rows chosen and nothing
+        derived from them: `_finished_clumps` derives, once a caller has chosen the rows it
+        returns (`ogquery.clumped_top_hits.stored_clumps_of`)."""
+        parts = [self._clumped_top_hits(one, threshold, options) for one in ids]
+        return concatenate(parts, parts[0].associations)
+
+    def _finished_clumps(self, clumped: ClumpedTopHits) -> ClumpedTopHits:
+        """`clumped` with `effective_n` and `n` derived from its rows (`_finished`). A facade
+        `_answering_only` some Analyses drops the others' rows first, from every column of the
+        clumped answer, so its rows and its clump details stay aligned."""
+        if self._kept_analyses is not None:
+            kept = self._kept_analyses[clumped.associations.analysis_index.astype(np.int64)]
+            clumped = clumped._take(np.flatnonzero(kept))
+        return replace(clumped, associations=self._finished(clumped.associations))
 
     def _in_analysis_order(self, analysis_ids: Sequence[str]) -> list[str | None]:
         """`analysis_ids` once each, in Analysis order; an unknown one raises
@@ -788,6 +895,51 @@ class _StoreQueryBase:
         )
 
 
+def _variant_level(analyses: AnalysesIndex, n_grid: NGridEncoding, source: str) -> np.ndarray:
+    """Whether each Analysis is `variant_level` (`AnalysesIndex.variant_level`), refusing a
+    release whose `n` grid and scopes disagree (spec §8, `dense_sample_size.scope`): a
+    column for an Analysis that is not `variant_level`, or one that is with no column. Its
+    answers would otherwise read one Analysis's N as another's, or invent none."""
+    flagged = analyses.variant_level()
+    rows = analyses.all()
+
+    def named(index: int) -> str:
+        row = rows.get(index)
+        return f"{index} ({row['analysis_id']})" if row else f"{index} (no Analysis)"
+
+    columns = set(n_grid.analysis_index)
+    level = set(np.flatnonzero(flagged).tolist())
+    for index in sorted(columns - level):
+        raise ValueError(
+            f"{source}: the n grid has a column for Analysis {named(index)}, which is not "
+            "sample_size_scope=variant_level (spec §8)"
+        )
+    for index in sorted(level - columns):
+        raise ValueError(
+            f"{source}: Analysis {named(index)} is sample_size_scope=variant_level but has "
+            "no column of the n grid (spec §8)"
+        )
+    return flagged
+
+
+def _refuse_flagged_without_n(analyses: AnalysesIndex, store: StoreRelease, source: str) -> None:
+    """A 0.4.0 Dense or Hybrid release that declares no per-variant N states every
+    Analysis's scope all the same, read by the one parser (`AnalysesIndex.variant_level`,
+    which refuses one that is neither), and holds no `variant_level` Analysis (spec §8): one
+    that does has lost its N, and answering with its `sample_size` would read as N it never
+    had (ADR 0006 §6). A 0.3-series release writes its scopes as its manifest gave them,
+    with no N to keep, so it is not asked."""
+    if not carries_cpra(store.manifest.format_version):
+        return
+    rows = analyses.all()
+    for index in np.flatnonzero(analyses.variant_level()).tolist():
+        raise ValueError(
+            f"{source}: Analysis {index} ({rows[index]['analysis_id']}) is "
+            "sample_size_scope=variant_level, but the release declares no per-variant N "
+            "(encoding.n_grid, or a Hybrid's encoding.n): its N is missing (spec §8)"
+        )
+
+
 class StoreQuery(_StoreQueryBase):
     """Public query object that hides the physical store layout — Dense stores."""
 
@@ -797,10 +949,13 @@ class StoreQuery(_StoreQueryBase):
         *,
         variant_axis: AnyVariantAxis | None = None,
         analyses: AnalysesIndex | None = None,
+        _component: bool = False,
     ):
         """`variant_axis` and `analyses`, when given, are read in place of the release's
         own and are not closed with it: a Hybrid hands its Dense Component its shared
-        Analyses and its shared axis seen in panel rows (#472)."""
+        Analyses and its shared axis seen in panel rows (#472). `_component` says the
+        query is a Hybrid's Dense Component's, whose answers the Hybrid gives `n`, once,
+        merged (`HybridStoreQuery`)."""
         self.store = store
         scope = store._scope
         self._analyses = (
@@ -835,10 +990,40 @@ class StoreQuery(_StoreQueryBase):
             else None
         )
         self._top_hits = store.top_hit_tiers(self._root)
+        n_grid = store.manifest.encoding.n_grid
+        self._n_grid: DenseNGrid | None = None
+        if not _component:
+            source = f"Dense Store Release {store.path}"
+            if store.manifest.encoding.n is not None:
+                raise ValueError(
+                    f"{source}: it declares an n plane (encoding.n), which only a Ragged "
+                    "component keeps; a Dense release keeps its N in encoding.n_grid (spec §6a)"
+                )
+            if n_grid is None:
+                _refuse_flagged_without_n(self._analyses, store, source)
+            else:
+                self._n_grid = self._open_n_grid()
+                self._variant_level = _variant_level(self._analyses, n_grid, source)
 
     @property
     def _scored(self) -> bool:
         return self._grid.scored
+
+    def _open_n_grid(self) -> DenseNGrid | None:
+        """The `n` grid this grid's plan declares (`encoding.n_grid`), opened and checked
+        against the grid, or None for none: a Hybrid reads its Dense Component's. Private: the
+        grid's `read` takes rows and Analyses with no index space, so only the facade asks it,
+        with an answer's verified rows (`_stored_n`)."""
+        declared = self.store.manifest.encoding.n_grid
+        if declared is None:
+            return None
+        return DenseNGrid(
+            self._root, declared, self._grid.n_variants, source=f"Dense grid {self.store.path}"
+        )
+
+    def _stored_n(self, variant_index: np.ndarray, analysis_index: np.ndarray) -> np.ndarray:
+        assert self._n_grid is not None
+        return self._n_grid.read(variant_index, analysis_index)
 
     def close(self) -> None:
         if self._owns_axis:
@@ -870,9 +1055,8 @@ class StoreQuery(_StoreQueryBase):
         Given several Analysis IDs, the answers joined in the order asked.
         """
         if not isinstance(analysis_id, str):
-            return self._joined(
-                self.analysis, analysis_id,
-                observed_only=observed_only, indexed_subset=indexed_subset,
+            return self._analyses_joined(
+                analysis_id, observed_only=observed_only, indexed_subset=indexed_subset
             )
         if indexed_subset is not None:
             return self._indexed_analysis(analysis_id, indexed_subset, observed_only=observed_only)
@@ -1083,6 +1267,14 @@ class RaggedStoreQuery(_StoreQueryBase):
 
     def __init__(self, store: StoreRelease):
         self.store = store
+        # Only a Dense component declares an `n` grid; a Ragged release's N is its `n`
+        # plane's, so one that declares a grid is refused, not read without it (spec §6a).
+        if store.manifest.encoding.n_grid is not None:
+            raise ValueError(
+                f"Ragged Store Release {store.path}: it declares an n grid (encoding.n_grid), "
+                "which only a Dense component declares; a Ragged release keeps its N in "
+                "encoding.n (spec §6a)"
+            )
         self._variant_axis = store.variant_axis(aliases=False)
         self._reader = CsrReader.open(
             store.path,
@@ -1094,6 +1286,8 @@ class RaggedStoreQuery(_StoreQueryBase):
         # with an instruction to build it (ADR 0060).
         self._reader.open_variant_index(self._variant_axis.n_variants)
         self._csr = self._reader.structure
+        #: The Top-Hit reads' reader: the same, reading no `n` plane (`_ragged_top_hits`).
+        self._hit_reader = self._reader.without_n()
         self._analyses = AnalysesIndex(store.path)
         _require_reader_spaces(self, self._reader.spaces, f"Ragged Store Release {store.path}")
         self._top_hits = store.top_hit_tiers()
@@ -1127,15 +1321,15 @@ class RaggedStoreQuery(_StoreQueryBase):
         the answers joined in the order asked.
         """
         if not isinstance(analysis_id, str):
-            return self._joined(
-                self.analysis, analysis_id,
-                observed_only=observed_only, indexed_subset=indexed_subset,
+            return self._analyses_joined(
+                analysis_id, observed_only=observed_only, indexed_subset=indexed_subset
             )
         if indexed_subset is not None:
             _refuse_indexed_subset(self.store.path, "Ragged", indexed_subset)
         idx = self._analysis_index(analysis_id)
         return self._reader.read(
-            Cells.analysis(idx), observed_only=observed_only, expect_spaces=self._reader.spaces
+            Cells.analysis(idx), observed_only=observed_only, expect_spaces=self._reader.spaces,
+            n_members=self._kept_analyses,
         )
 
     @_stamped
@@ -1154,6 +1348,7 @@ class RaggedStoreQuery(_StoreQueryBase):
             Cells.variants(variant_indices),
             observed_only=observed_only,
             expect_spaces=self._reader.spaces,
+            n_members=self._kept_analyses,
         )
 
     def _analysis_indices_in_range(self, chromosome: str, start: int, end: int) -> list[int]:
@@ -1181,6 +1376,7 @@ class RaggedStoreQuery(_StoreQueryBase):
             Cells.analyses(analysis_indices),
             observed_only=observed_only,
             expect_spaces=self._reader.spaces,
+            n_members=self._kept_analyses,
         )
 
     def _phewas_read(self, identifier: str, *, observed_only: bool) -> Associations:
@@ -1189,7 +1385,8 @@ class RaggedStoreQuery(_StoreQueryBase):
         if index is None:
             return replace(self._empty(), misses=resolved.misses, aliases=resolved.aliases)
         read = self._reader.read(
-            Cells.variants([index]), observed_only=observed_only, expect_spaces=self._reader.spaces
+            Cells.variants([index]), observed_only=observed_only,
+            expect_spaces=self._reader.spaces, n_members=self._kept_analyses,
         )
         return replace(read, misses=resolved.misses, aliases=resolved.aliases)
 
@@ -1212,14 +1409,24 @@ class RaggedStoreQuery(_StoreQueryBase):
         """
         return _ragged_top_hits(
             self._top_hits,
-            self._reader,
+            self._hit_reader,
             self._csr,
             threshold,
             self._optional_analysis_index(analysis_id),
             observed_only=observed_only,
-            with_n=self._has_n,
             source=f"Top-Hit Index of {self.store.path}",
         )
+
+    def _with_n(self, found: Associations) -> Associations:
+        """A Top-Hit answer, read without `n` (`_ragged_top_hits`), given its plane's `n` for
+        the rows it returns, once they are chosen; every other read carries the plane's `n`
+        as it reads, and is as it is. A release without the plane has no `n` to give."""
+        if not self._has_n or found.n is not None:
+            return found
+        n = self._csr.n_pairs(
+            found.variant_index, found.analysis_index, expect_spaces=self._reader.spaces
+        )
+        return replace(found, n=n)
 
     @_stamped
     def lookup(
@@ -1243,6 +1450,7 @@ class RaggedStoreQuery(_StoreQueryBase):
             Cells.cross(wanted, analyses),
             observed_only=observed_only,
             expect_spaces=self._reader.spaces,
+            n_members=self._kept_analyses,
         )
         return replace(read, misses=resolved.misses, aliases=resolved.aliases)
 
@@ -1274,12 +1482,16 @@ class HybridStoreQuery(_StoreQueryBase):
         # The Overflow at store/data.zarr/ragged.
         # The Overflow is observed by construction (ADR 0026): it never carries an
         # imputed mask, even in a Reference-Completed release, so it reads without one.
+        # It reads no `n` plane: a Hybrid's `n` is `_with_n`'s, which gathers the plane at its
+        # flagged Analyses' rows alone (`_overflow_n`, through the sequence reader's
+        # `n_pairs`), so an unflagged one reads no N (#66).
         self._overflow = CsrReader.open(
             store.path,
             store.manifest.encoding,
             source=f"Ragged Overflow of {store.path}",
             requires_mask=False,
             _scope=scope,
+            read_n=False,
         )
         self._csr = self._overflow.structure
         self._analyses = AnalysesIndex(store.path, _scope=scope)  # shared analyses.tsv
@@ -1297,12 +1509,42 @@ class HybridStoreQuery(_StoreQueryBase):
             self._dense_store,
             variant_axis=PanelVariantAxis(shared, self._dense_to_shared),
             analyses=self._analyses,
+            _component=True,
         )
         self._overflow.open_variant_index(self._variant_axis.n_variants)
         _require_reader_spaces(self, self._overflow.spaces, f"Ragged Overflow of {store.path}")
         self._top_hits = store.top_hit_tiers()  # overflow's own tiers
         # The Dense Component's Rho Matrix, as its query opened it: read once (#496).
         self._rho_reader = self._dense.rho_reader()
+        # Per-variant N, one half per component (spec §6a): the Dense Component's grid and
+        # the root's Overflow plane, both declared or neither, and each only where it lives.
+        n_grid, n_plane = self._dense_store.manifest.encoding.n_grid, store.manifest.encoding.n
+        if store.manifest.encoding.n_grid is not None:
+            raise ValueError(
+                f"Hybrid Store Release {store.path}: its root declares an n grid "
+                "(encoding.n_grid), which only its Dense Component declares (spec §6a)"
+            )
+        if self._dense_store.manifest.encoding.n is not None:
+            raise ValueError(
+                f"Hybrid Store Release {store.path}: its Dense Component declares an n plane "
+                "(encoding.n), which only its root's Overflow declares (spec §6a)"
+            )
+        if (n_grid is None) != (n_plane is None):
+            raise ValueError(
+                f"Hybrid Store Release {store.path} declares "
+                f"{'an n grid in its Dense Component' if n_grid else 'an n plane at its root'} "
+                "and not the other half: a Hybrid keeps its N in both components or "
+                "neither (spec §6a, hybrid.plan)"
+            )
+        self._n_grid: DenseNGrid | None = None
+        if n_grid is None:
+            _refuse_flagged_without_n(self._analyses, store, f"Hybrid Store Release {store.path}")
+        else:
+            # The Overflow's plane was checked when its sequence opened (`RaggedCSRReader`).
+            self._n_grid = self._dense._open_n_grid()
+            self._variant_level = _variant_level(
+                self._analyses, n_grid, f"Hybrid Store Release {store.path}"
+            )
 
     @property
     def _scored(self) -> bool:
@@ -1365,11 +1607,32 @@ class HybridStoreQuery(_StoreQueryBase):
         return panel_rows(self._dense_to_shared, shared_indices)
 
     def _overflow_read(self, cells: Cells, *, observed_only: bool) -> Associations:
-        """The Overflow's rows for a region, without the `n` a Hybrid never reports."""
+        """The Overflow's rows for a region, without `n`: its reader reads no plane, and a
+        Hybrid's `n` is `_with_n`'s, for the merged rows."""
         found = self._overflow.read(
             cells, observed_only=observed_only, expect_spaces=self._overflow.spaces
         )
         return found.unscored_as_observed() if self._scored else found
+
+    def _stored_n(self, variant_index: np.ndarray, analysis_index: np.ndarray) -> np.ndarray:
+        """A panel row's from the Dense Component's grid, an Overflow row's from its plane:
+        a Dense row and an Overflow row answer by the one rule (`_with_n`)."""
+        assert self._n_grid is not None
+        on_panel, rows = self._panel_split(variant_index)
+        out = np.empty(len(variant_index), dtype=np.float64)
+        out[on_panel] = self._n_grid.read(rows[on_panel], analysis_index[on_panel])
+        off = np.flatnonzero(~on_panel)
+        if len(off):
+            out[off] = self._overflow_n(variant_index[off], analysis_index[off])
+        return out
+
+    def _overflow_n(self, variant_index: np.ndarray, analysis_index: np.ndarray) -> np.ndarray:
+        """The stored N of Overflow rows, gathered by the sequence's own reader. Every row an
+        answer holds is a pair the sequence holds (a missing one too), so the gather is
+        strict: a pair it does not hold is a damaged release, refused rather than given no N."""
+        return self._csr.n_pairs(
+            variant_index, analysis_index, expect_spaces=self._overflow.spaces, strict=True
+        )
 
     def _clump_tiers(self) -> tuple[TopHitTiers, ...]:
         return (self._dense._top_hits, self._top_hits)
@@ -1402,15 +1665,17 @@ class HybridStoreQuery(_StoreQueryBase):
         the order asked.
         """
         if not isinstance(analysis_id, str):
-            return self._joined(
-                self.analysis, analysis_id,
-                observed_only=observed_only, indexed_subset=indexed_subset,
+            return self._analyses_joined(
+                analysis_id, observed_only=observed_only, indexed_subset=indexed_subset
             )
         if indexed_subset is not None:
             try:
                 return self._remap_dense(
-                    self._dense.analysis(
-                        analysis_id, observed_only=observed_only, indexed_subset=indexed_subset
+                    self._dense.analysis.unscored(  # type: ignore[attr-defined]
+                        self._dense,
+                        analysis_id,
+                        observed_only=observed_only,
+                        indexed_subset=indexed_subset,
                     )
                 )
             except IndexedSubsetError as exc:
@@ -1422,7 +1687,13 @@ class HybridStoreQuery(_StoreQueryBase):
                     self.store.path, self._dense.store.path, exc
                 ) from exc
         index = self._analysis_index(analysis_id)
-        dense = self._remap_dense(self._dense.analysis(analysis_id, observed_only=observed_only))
+        # Unscored: `effective_n` is derived once, from the merged rows this facade returns
+        # (`_finished`), not first by the Dense Component, before a scope drops its rows.
+        dense = self._remap_dense(
+            self._dense.analysis.unscored(  # type: ignore[attr-defined]
+                self._dense, analysis_id, observed_only=observed_only
+            )
+        )
         overflow = self._overflow_read(Cells.analysis(index), observed_only=observed_only)
         return Associations.concat([dense, overflow])
 
@@ -1495,7 +1766,7 @@ class HybridStoreQuery(_StoreQueryBase):
         threshold: float = 5e-8,
         observed_only: bool = False,
     ) -> Associations:
-        """Genomic-order top hits of both components, from a stored tier only.
+        """Genomic-order top hits of both components, from their stored tiers.
 
         The Dense Component answers from its tightest tier at or above `threshold`, cut at
         it, and cannot scan, so a threshold looser than every tier raises
@@ -1519,7 +1790,6 @@ class HybridStoreQuery(_StoreQueryBase):
             threshold,
             analysis_index,
             observed_only=False,
-            with_n=False,
             source=f"Ragged Overflow Top-Hit Index of {self.store.path}",
         )
         if self._scored:

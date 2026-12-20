@@ -4,9 +4,10 @@
 opengwasdb builds the Store Reader contract bundle (its `tests/store_reader_contract/`,
 `generate.py`), because only it has the builders; ogquery reads it and never writes it.
 `tests/contract/SOURCE` names the opengwasdb commit the committed copy came from. The
-bundle's data -- `releases/`, `expected/`, `VERSION` and `.gitattributes` -- is that
-commit's, byte for byte. The rest of `tests/contract/` is ogquery's: `contract_reader.py`
-and the test import `ogquery`, and the README says where the bundle comes from.
+bundle's data -- `releases/`, `expected/`, `VERSION`, `.gitattributes` and the 0.4.0
+bundle in `0.4.0/` -- is that commit's, byte for byte. The rest of `tests/contract/` is
+ogquery's: `contract_reader.py` and the test import `ogquery`, and the README says where
+the bundle comes from.
 
     python scripts/contract_bundle.py check
     python scripts/contract_bundle.py refresh --commit <opengwasdb sha>
@@ -38,8 +39,10 @@ BUNDLE = ROOT / "tests" / "contract"
 SOURCE = BUNDLE / "SOURCE"
 #: Where the bundle lives in opengwasdb.
 UPSTREAM_PATH = "tests/store_reader_contract"
-#: The bundle's data: what opengwasdb's generator writes, and what ogquery never edits.
-DATA = ("releases", "expected", "VERSION", ".gitattributes")
+#: The bundle's data: what opengwasdb's generator writes, and what ogquery never edits. The
+#: 0.4.0 bundle is a directory of the 0.3.0 one's, `0.4.0/` (its own `releases`, `expected`,
+#: `VERSION`, and the Byte Genome and local LD it was built with), taken whole beside it.
+DATA = ("releases", "expected", "VERSION", ".gitattributes", "0.4.0")
 DEFAULT_REPOSITORY = "https://github.com/opengwas/opengwasdb.git"
 #: A commit as `SOURCE` records it: the full sha, which names one tree for ever.
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")

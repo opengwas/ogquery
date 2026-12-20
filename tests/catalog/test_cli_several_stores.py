@@ -28,7 +28,7 @@ pytestmark = pytest.mark.filterwarnings("ignore::ogquery.format.MixedCpraNormalF
 
 HEADER = (
     "store_id\tanalysis_id\tanalysis_label\trsid\tchromosome\tposition\tcpra\tref\talt\tz\tse\t"
-    "beta\tp\tlog10_p\teaf\tn\tr2_pred\teffective_n\tassociation_status"
+    "beta\tp\tlog10_p\teaf\tn\tn_basis\tr2_pred\teffective_n\tassociation_status"
 )
 #: Held by OGS-90001 and OGS-90002, not by OGS-90003.
 SHARED = "1:1000:A:G"

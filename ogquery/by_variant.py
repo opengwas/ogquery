@@ -15,7 +15,7 @@ import numpy as np
 
 from ogquery import arrays as store_arrays
 from ogquery.arrays import array_length
-from ogquery.csr import RAGGED_ZARR_PATH
+from ogquery.csr import RAGGED_ZARR_PATH, decode_n_of_members
 from ogquery.encoding.codec import (
     EAF_BASELINE,
     EAF_REFERENCE,
@@ -87,11 +87,14 @@ class ByVariantReader:
         encoding: StoreEncoding,
         n_axis: int | None,
         index_space: IndexSpace,
+        *,
+        read_n: bool = True,
     ) -> ByVariantReader:
         """Opened by a reader that has already learned its space from this release's
-        manifest (`CsrReader`), so the manifest is read once."""
+        manifest (`CsrReader`), so the manifest is read once. `read_n` False leaves the
+        copy's `n` unread, as a Hybrid's Overflow reader asks (`CsrReader`, ogquery#66)."""
         reader = cls.__new__(cls)
-        reader._open(store_path, encoding, n_axis, index_space)
+        reader._open(store_path, encoding, n_axis, index_space, read_n=read_n)
         return reader
 
     def _open(
@@ -100,6 +103,8 @@ class ByVariantReader:
         encoding: StoreEncoding,
         n_axis: int | None,
         index_space: IndexSpace,
+        *,
+        read_n: bool = True,
     ) -> None:
         self.index_space = index_space
         self._ragged = store_arrays.open_group(Path(store_path) / RAGGED_ZARR_PATH)
@@ -122,7 +127,18 @@ class ByVariantReader:
         self._imputed = None if mask is None else self._index[mask]
         #: The mask array holds `r2_pred` codes, not 0/1 flags (the component's own, below).
         self.scored = mask == SCORE_ARRAY
-        self._n = optional_array(self._index, "n")
+        copy = optional_array(self._index, "n")
+        if copy is not None:
+            # The copy is checked on opening whether or not it is read: a Hybrid's Overflow
+            # reads none, and its damage is refused all the same (ADR 0006 §6).
+            if copy.dtype != np.uint32:
+                raise ValueError(f"{self._index.name}/n is {copy.dtype}, not uint32 (ADR 0067)")
+            if tuple(copy.shape) != tuple(self._analysis_index.shape):
+                raise ValueError(
+                    f"{self._index.name}/n has shape {tuple(copy.shape)}, not "
+                    f"{tuple(self._analysis_index.shape)} (one code per row of the index)"
+                )
+        self._n = copy if read_n else None
         self._baseline = optional_array(self._ragged, EAF_BASELINE)
         self._reference = optional_array(self._ragged, EAF_REFERENCE)
         self._coefficients = optional_array(self._ragged, SE_COEFFICIENTS)
@@ -264,6 +280,7 @@ class ByVariantReader:
         end: int,
         *,
         expect_space: IndexSpace,
+        n_members: np.ndarray | None = None,
     ) -> dict[str, np.ndarray]:
         """Decode the index's rows `[start, end)`, whose variants span `[first, last]`.
 
@@ -273,7 +290,8 @@ class ByVariantReader:
         `scored`) -- and decoded `n` when the
         component carries per-association sample sizes (ADR 0067). `first_variant` and
         `last_variant` number the rows' variants, so they are read only in the space they
-        came from (`expect_space`).
+        came from (`expect_space`). With `n_members` (bool, by `analysis_index`) only a member
+        Analysis's `n` is decoded, every other row's NaN (`decode_n_of_members`).
         """
         require_space(self.index_space, expect_space, "a variant range")
         start, end = int(start), int(end)
@@ -306,7 +324,9 @@ class ByVariantReader:
             "imputed": imputed,
         }
         if self._n is not None:
-            block["n"] = self._codec.decode_n(np.asarray(self._n[start:end]))
+            block["n"] = decode_n_of_members(
+                self._codec.decode_n, np.asarray(self._n[start:end]), analysis_index, n_members
+            )
         return block
 
     def _row_variants(self, first: int, last: int, start: int, end: int) -> np.ndarray:
