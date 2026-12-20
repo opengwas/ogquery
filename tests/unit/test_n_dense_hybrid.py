@@ -276,6 +276,34 @@ def test_a_hybrid_merges_dense_and_overflow_rows_under_one_rule() -> None:
         assert len(empty["n"]) == 0 and len(empty["n_basis"]) == 0
 
 
+@pytest.mark.parametrize(
+    ("release", "stored_of"),
+    [(DENSE, _dense_stored), (HYBRID, _hybrid_stored)],
+    ids=["dense", "hybrid"],
+)
+def test_several_analyses_carry_n_once_on_every_row(
+    release: Path, stored_of: Callable[[], Callable[[int, int], float]]
+) -> None:
+    """`analysis` over several Analyses, and `top_hits` over several (`analysis_ids`), plain
+    and clumped, derive `n` and `n_basis` once, from the rows they return, as one Analysis's
+    answer does: by the one rule, the singles' rows joined in the order asked."""
+    with open_query(release) as q:
+        many = q.analysis(["b", "a"])
+        _expect(many, stored_of())
+        singles = [q.analysis("b"), q.analysis("a")]
+        assert many.count == sum(one.count for one in singles)
+        for key in ("variant_index", "analysis_index", "n", "n_basis"):
+            np.testing.assert_array_equal(
+                many[key], np.concatenate([one[key] for one in singles]), err_msg=key
+            )
+        hits = q.top_hits(analysis_ids=["b", "a"], threshold=5e-4)
+        assert set(hits["n_basis"].tolist()) == {"stored", "analysis_level"}
+        _expect(hits, stored_of())
+        clumped = q.top_hits(analysis_ids=["b", "a"], clump=True).associations
+        assert {0, 1} <= set(clumped["analysis_index"].tolist())
+        _expect(clumped, stored_of())
+
+
 def test_a_hybrid_s_overflow_row_of_a_flagged_analysis_returns_its_plane_s_n(
     tmp_path: Path, n_reads: list[str]
 ) -> None:
@@ -648,6 +676,166 @@ def test_a_by_variant_row_of_a_flagged_pair_the_sequence_lacks_is_refused(
             q.phewas(_ids(q, [variant])[0])
 
 
+def test_phewas_of_a_by_variant_row_the_sequence_lacks_exits_3_naming_the_pair(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The damage above, asked on the command line: a refusal of the release, not a bug.
+    Exit 3, one stderr line naming the pair the sequence lacks, nothing on stdout; it exited 70
+    (review of 0f0d653). The error is `UnheldSequencePair`, which the command line refuses by
+    name: no other `ValueError` is (`test_a_bug_after_opening_is_not_a_refusal`)."""
+    from ogquery.cli import main
+    from ogquery.csr import UnheldSequencePair
+
+    release = _copy(HYBRID, tmp_path)
+    _flag_d(release)
+    copy = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]["by_variant"]
+    analyses = np.asarray(copy["analysis_index"][:])
+    analyses[0] = 1
+    copy["analysis_index"][...] = analyses
+    offsets = np.asarray(copy["offsets"][:])
+    variant = int(np.searchsorted(offsets, 0, side="right") - 1)
+    with open_query(release) as q:
+        cpra = _ids(q, [variant])[0]
+        with pytest.raises(UnheldSequencePair):
+            q.phewas(cpra)
+    assert main(["phewas", "-s", str(release), cpra, "--format", "tsv"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.count("\n") == 1
+    assert f"does not hold (variant {variant}, Analysis 1)" in captured.err
+
+
+# ── the Overflow N gather's reads (review of 0f0d653) ─────────────────────
+
+
+def _rechunked_overflow(release: Path) -> dict[int, float]:
+    """`_flag_d` in the Hybrid copy at `release`, with its Overflow sequence's `variant_index`
+    rewritten in chunks of one row: `d`'s ten rows, the whole sequence, are ten chunks, one
+    store key each. Returns `_flag_d`'s oracle."""
+    want = _flag_d(release)
+    ragged = zarr.open_group(str(release / "data.zarr" / "ragged"), mode="r+")
+    values = np.asarray(ragged["variant_index"][:])
+    assert len(values) == 10
+    _replace_array(ragged, "variant_index", values, chunks=(1,), fill_value=0)
+    return want
+
+
+class _SequenceReads:
+    """The Overflow sequence's `variant_index` chunks a test's reads.chunks take, by store path: the
+    store hands `store_reads` a key relative to the array, so its path names the array."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._all = store_reads(monkeypatch, lambda key: True)
+
+    def clear(self) -> None:
+        self._all.clear()
+
+    @property
+    def chunks(self) -> list[str]:
+        return [path for path in self._all if "/ragged/variant_index/c/" in path]
+
+
+def _sequence_chunk_reads(monkeypatch: pytest.MonkeyPatch) -> _SequenceReads:
+    return _SequenceReads(monkeypatch)
+
+
+#: The most chunks a bounded search of a ten-chunk segment reads.chunks for one variant: the halving
+#: over ten chunks' tails, ceil(log2 10) = 4, and the chunk it lands in, each read once.
+_ONE_SEARCH = 5
+
+
+def test_a_sparse_overflow_n_gather_reads_a_bounded_search_not_the_segment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`n_pairs`, the strict gather a Hybrid's Overflow reads N through, read its Analysis's
+    whole `variant_index` segment to place one pair: ten chunks for one cell. A few pairs are
+    now placed by a bounded search of the segment, at most `_ONE_SEARCH` chunks each, every
+    chunk read once; a duplicate pair is one search, an empty request reads nothing, an absent
+    pair is NaN or, strict, refused by name, and an Analysis with no rows reads nothing. The
+    N are `_flag_d`'s literals."""
+    from ogquery.csr import UnheldSequencePair
+
+    release = _copy(HYBRID, tmp_path)
+    want = _rechunked_overflow(release)
+    held = sorted(want)
+    with open_query(release) as q:
+        csr = q._csr
+        reads = _sequence_chunk_reads(monkeypatch)
+
+        def gathered(vi: list[int], ai: list[int], **strict: bool) -> np.ndarray:
+            reads.clear()
+            return csr.n_pairs(
+                np.array(vi, dtype=np.int64), np.array(ai, dtype=np.int64),
+                expect_spaces=csr.spaces, **strict,
+            )  # fmt: skip
+
+        for v in held:
+            np.testing.assert_array_equal(gathered([v], [3], strict=True), [want[v]])
+            chunks = reads.chunks
+            assert 0 < len(chunks) <= _ONE_SEARCH and len(set(chunks)) == len(chunks), (v, chunks)
+        np.testing.assert_array_equal(
+            gathered([held[4], held[4]], [3, 3], strict=True), [want[held[4]]] * 2
+        )
+        chunks = reads.chunks
+        assert len(chunks) <= _ONE_SEARCH and len(set(chunks)) == len(chunks)
+        assert len(gathered([], [])) == 0 and reads.chunks == []
+        absent = held[4] + 1  # between two of `d`'s variants
+        assert np.isnan(gathered([absent], [3])).all() and len(reads.chunks) <= _ONE_SEARCH
+        # `a` holds no Overflow row: nothing to search.
+        assert np.isnan(gathered([held[0]], [0])).all() and reads.chunks == []
+        with pytest.raises(UnheldSequencePair, match=rf"\(variant {absent}, Analysis 3\)"):
+            gathered([held[2], absent], [3, 3], strict=True)
+
+
+def test_a_dense_overflow_n_gather_reads_each_chunk_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A gather of an Analysis's every Overflow row, as `analysis` asks, reads its segment as
+    one slice, each chunk once, and searches nothing: ten searches would issue a read per
+    chunk where the slice issues one read of them all."""
+    from ogquery.csr import RaggedCSRReader
+
+    release = _copy(HYBRID, tmp_path)
+    want = _rechunked_overflow(release)
+    held = np.array(sorted(want), dtype=np.int64)
+    searched: list[int] = []
+    first = RaggedCSRReader._first_position
+
+    def counted(self: Any, lo: int, hi: int, target: int, *rest: Any) -> int:
+        searched.append(target)
+        return first(self, lo, hi, target, *rest)
+
+    monkeypatch.setattr(RaggedCSRReader, "_first_position", counted)
+    with open_query(release) as q:
+        csr = q._csr
+        reads = _sequence_chunk_reads(monkeypatch)
+        got = csr.n_pairs(held[::-1], np.full(10, 3), expect_spaces=csr.spaces, strict=True)
+        np.testing.assert_array_equal(got, [want[int(v)] for v in held[::-1]])
+        assert len(reads.chunks) == len(set(reads.chunks)) == 10
+        assert searched == []
+        csr.n_pairs(held[:1], np.full(1, 3), expect_spaces=csr.spaces, strict=True)
+        assert searched == [int(held[0])]
+
+
+def test_a_phewas_of_an_overflow_variant_reads_a_bounded_search_for_its_n(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The reviewed path end to end: a PheWAS of one Overflow variant reads its rows from the
+    by-variant copy and their N through the strict gather, which read all ten chunks of `d`'s
+    segment; it reads at most `_ONE_SEARCH`, and the N is `_flag_d`'s literal (its first
+    variant, which stores none, answers `d`'s `sample_size`, so it is not asked)."""
+    release = _copy(HYBRID, tmp_path)
+    want = _rechunked_overflow(release)
+    held = [v for v in sorted(want) if np.isfinite(want[v])]
+    with open_query(release) as q:
+        identifiers = _ids(q, held)
+        reads = _sequence_chunk_reads(monkeypatch)
+        for v, cpra in zip(held, identifiers, strict=True):
+            reads.clear()
+            found = q.phewas(cpra)
+            np.testing.assert_array_equal(found["n"], [want[v]])
+            assert 0 < len(reads.chunks) <= _ONE_SEARCH, (v, reads.chunks)
+
+
 # ── resolved rows ─────────────────────────────────────────────────────────
 
 
@@ -697,58 +885,121 @@ def _top_hits_tsv(
     return header, [dict(zip(header, line.split("\t"), strict=True)) for line in out[1:]]
 
 
-@pytest.mark.parametrize("clump", [False, True], ids=["plain", "clumped"])
+@pytest.mark.parametrize("clump", [False, True], ids=["unclumped", "clumped"])
 @pytest.mark.parametrize("release", [DENSE, HYBRID], ids=["dense", "hybrid"])
 def test_the_top_hits_tsv_carries_n_and_its_basis(
     capsys: pytest.CaptureFixture[str], release: Path, clump: bool
 ) -> None:
-    """`ogquery top-hits` writes `n` and `n_basis` before `association_status`, as resolved,
-    with `--clump` too (the stored Clumps' rows), for an unflagged and a flagged Analysis."""
+    """`ogquery top-hits` writes `n` and, after it, `n_basis`, as resolved, for the stored
+    Clumps' answer (the default) and with `--unclumped`, for an unflagged and a flagged
+    Analysis."""
     for analysis in ("a", "b"):
         header, rows = _top_hits_tsv(
-            capsys, str(release), "--analysis", analysis,
-            *(["--clump"] if clump else ["--threshold", "5e-4"]),
+            capsys, "-s", str(release), analysis,
+            *([] if clump else ["--unclumped", "--threshold", "5e-4"]),
         )
-        at = header.index("association_status")
-        assert header[at - 2 : at] == ["n", "n_basis"], header
+        assert header[header.index("n") + 1] == "n_basis", header
         with open_query(release) as q:
-            if clump:
-                hits = q.top_hits(analysis_id=analysis, clump=True).associations
-            else:
-                hits = q.top_hits(analysis_id=analysis, threshold=5e-4)
-        assert rows and len(rows) == hits.count
-        want = [(float(n), str(basis)) for n, basis in zip(hits["n"], hits["n_basis"], strict=True)]
-        assert [(float(row["n"]), row["n_basis"]) for row in rows] == want
-        assert {basis for _, basis in want} == {"analysis_level" if analysis == "a" else "stored"}
+            hits = q.top_hits(analysis_id=analysis, threshold=5e-8 if clump else 5e-4)
+            want = {
+                str(r["cpra"]): (float(r["n"]), str(r["n_basis"])) for r in q.resolve(hits)
+            }
+        assert rows and (clump or len(rows) == hits.count)
+        assert {row["cpra"]: (float(row["n"]), row["n_basis"]) for row in rows} == {
+            row["cpra"]: want[row["cpra"]] for row in rows
+        }
+        bases = {row["n_basis"] for row in rows}
+        assert bases == {"analysis_level" if analysis == "a" else "stored"}
 
 
-def test_the_top_hits_tsv_of_a_ragged_n_plane_carries_n_without_a_basis(
+@pytest.mark.parametrize(
+    ("release", "stored_of"),
+    [(DENSE, _dense_stored), (HYBRID, _hybrid_stored)],
+    ids=["dense", "hybrid"],
+)
+def test_the_gwas_tsv_carries_n_and_its_basis(
+    capsys: pytest.CaptureFixture[str],
+    release: Path,
+    stored_of: Callable[[], Callable[[int, int], float]],
+) -> None:
+    """`ogquery gwas` of a flagged and an unflagged Analysis writes each row's `n` and
+    `n_basis` by the one rule, in the order asked."""
+    from ogquery.cli import main
+
+    assert main(["gwas", "-s", str(release), "b", "a", "--format", "tsv"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    header = out[0].split("\t")
+    rows = [dict(zip(header, line.split("\t"), strict=True)) for line in out[1:]]
+    stored = stored_of()
+    with open_query(release) as q:
+        index = {str(r["cpra"]): v for v, r in q.variants_table().items()}
+    sizes = {"a": SAMPLE_SIZE}
+    assert [row["analysis_id"] for row in rows] == sorted(
+        (row["analysis_id"] for row in rows), key=["b", "a"].index
+    )
+    seen = set()
+    for row in rows:
+        want_n = sizes.get(row["analysis_id"], stored(index[row["cpra"]], 1))
+        basis = "analysis_level" if row["analysis_id"] == "a" else (
+            "fallback" if np.isnan(want_n) else "stored"
+        )
+        if basis == "fallback":
+            want_n = SAMPLE_SIZE
+        assert (float(row["n"]), row["n_basis"]) == (want_n, basis), row
+        seen.add(basis)
+    assert seen == {"stored", "fallback", "analysis_level"}
+
+
+def test_gwas_on_a_stored_n_code_0_exits_3_printing_nothing(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A stored N code of 0 on a returned row is a refusal (spec §6a): exit 3, one stderr
+    line naming the code, nothing on stdout; an Analysis that reads no N array answers."""
+    from ogquery.cli import main
+
+    release = _copy(DENSE, tmp_path)
+    group = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    codes = np.asarray(group["n"][:])
+    codes[np.flatnonzero(codes[:, 0] != N_MISSING)[0], 0] = 0
+    group["n"][...] = codes
+    assert main(["gwas", "-s", str(release), "b", "--format", "tsv"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.count("\n") == 1
+    assert captured.err.startswith("ogquery: ") and "code 0" in captured.err
+    assert main(["gwas", "-s", str(release), "a", "--format", "tsv"]) == 0
+    assert capsys.readouterr().out.count("\tanalysis_level\t") > 0
+
+
+def test_the_top_hits_tsv_of_a_ragged_n_plane_carries_n_and_no_basis(
     capsys: pytest.CaptureFixture[str], built_0_4: Callable[[str], Path]
 ) -> None:
-    """The header a Ragged release with an `n` plane now writes (ADR 0005 decision 29):
-    `n` before `association_status`, and no `n_basis`; each observed row's `n` is the count
-    the fixture stored for its cell (`source_n`)."""
+    """A Ragged release with an `n` plane: `n` is the count the fixture stored for each
+    observed cell (`source_n`), and `n_basis`, which only a Dense or Hybrid release gives, is
+    NA (ADR 0005, decision 18)."""
     from format_0_4 import source_n
 
     release = built_0_4("ragged_completed")
-    header, rows = _top_hits_tsv(capsys, str(release), "--analysis", "a")
-    assert header == ["cpra", "z", "se", "p", "n", "association_status"]
+    _, rows = _top_hits_tsv(capsys, "-s", str(release), "a", "--unclumped")
     with open_query(release) as q:
         hits = q.top_hits(analysis_id="a")
+    assert len(rows) == hits.count
     observed = [
         (row["n"], str(source_n(int(v), 0)))
         for row, v in zip(rows, hits.variant_index, strict=True)
         if row["association_status"] == "observed"
     ]
     assert observed and all(got == want for got, want in observed)
+    assert {row["n_basis"] for row in rows} == {"NA"}
 
 
-def test_the_top_hits_tsv_of_a_release_without_n_is_unchanged(
+def test_the_top_hits_tsv_of_a_release_without_n_writes_na(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     release = _without_n("dense_completed", tmp_path)
-    header, _ = _top_hits_tsv(capsys, str(release), "--analysis", "a", "--threshold", "5e-4")
-    assert "n" not in header and "n_basis" not in header
+    _, rows = _top_hits_tsv(
+        capsys, "-s", str(release), "a", "--unclumped", "--threshold", "5e-4"
+    )
+    assert rows and {(row["n"], row["n_basis"]) for row in rows} == {("NA", "NA")}
 
 
 # ── helpers ───────────────────────────────────────────────────────────────

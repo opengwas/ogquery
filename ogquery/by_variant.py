@@ -15,7 +15,7 @@ import numpy as np
 
 from ogquery import arrays as store_arrays
 from ogquery.arrays import array_length
-from ogquery.csr import RAGGED_ZARR_PATH
+from ogquery.csr import RAGGED_ZARR_PATH, decode_n_of_members
 from ogquery.encoding.codec import (
     EAF_BASELINE,
     EAF_REFERENCE,
@@ -280,6 +280,7 @@ class ByVariantReader:
         end: int,
         *,
         expect_space: IndexSpace,
+        n_members: np.ndarray | None = None,
     ) -> dict[str, np.ndarray]:
         """Decode the index's rows `[start, end)`, whose variants span `[first, last]`.
 
@@ -289,7 +290,8 @@ class ByVariantReader:
         `scored`) -- and decoded `n` when the
         component carries per-association sample sizes (ADR 0067). `first_variant` and
         `last_variant` number the rows' variants, so they are read only in the space they
-        came from (`expect_space`).
+        came from (`expect_space`). With `n_members` (bool, by `analysis_index`) only a member
+        Analysis's `n` is decoded, every other row's NaN (`decode_n_of_members`).
         """
         require_space(self.index_space, expect_space, "a variant range")
         start, end = int(start), int(end)
@@ -322,7 +324,9 @@ class ByVariantReader:
             "imputed": imputed,
         }
         if self._n is not None:
-            block["n"] = self._codec.decode_n(np.asarray(self._n[start:end]))
+            block["n"] = decode_n_of_members(
+                self._codec.decode_n, np.asarray(self._n[start:end]), analysis_index, n_members
+            )
         return block
 
     def _row_variants(self, first: int, last: int, start: int, end: int) -> np.ndarray:

@@ -78,9 +78,9 @@ def threshold_key(threshold: float) -> str:
 
 def selects_clumps_tier(threshold: float) -> bool:
     """Whether a query at `threshold` reads the tier that can carry Clumps: the tier
-    `index_tier` chooses for it is `CLUMPS_THRESHOLD`'s. A threshold below that reads the tier
-    cut, and its stored Clumps answer only an Analysis whose rows the cut left whole: they are
-    the Clumps of every row of the tier (#59)."""
+    `index_tier` chooses for it is `CLUMPS_THRESHOLD`'s. A tighter threshold can filter the
+    stored Clumps after reading the whole tier (#50). With explicit LD options, an Analysis
+    whose rows the cut changed is clumped on the fly (#59)."""
     return index_tier(threshold) == CLUMPS_THRESHOLD
 
 

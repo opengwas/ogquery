@@ -26,6 +26,7 @@ table refuses every read (`NoVariantTable`, #474).
 
 from __future__ import annotations
 
+import json
 from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from ogquery.arrays import open_group
+from ogquery.encoding.plan import UnsupportedEncoding
 from ogquery.enums import CompletionState, PrimaryStorageLayout
 from ogquery.format import (
     LAST_0_2_FORMAT_VERSION,
@@ -52,6 +54,7 @@ from ogquery.guard import ReleaseIdUnknown
 from ogquery.hybrid import DENSE_SUBDIR, DENSE_TO_SHARED_FILENAME
 from ogquery.manifest import ReleaseScope, StoreManifest, release_scope_of
 from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
+from ogquery.rsid_index import MalformedRsidIndex
 from ogquery.rsid_integer_index import _rsid_paths, require_rsid_support_consistent
 from ogquery.top_hits import TopHitTiers
 from ogquery.variant_axis import (
@@ -168,6 +171,22 @@ class ReleasePaths:
     @property
     def variant_offsets_path(self) -> Path:
         return self._paths["variant_offsets"]
+
+
+#: What refuses `open_release`: a path the system cannot open (`OSError`, `MissingRsidIndex`
+#: among them), a manifest that is not JSON, a format this build cannot read
+#: (`UnsupportedFormatVersion`, and its `UnsupportedCpraNormalForm` and
+#: `MalformedDbsnpProvenance`), a manifest with no `encoding` block (`UnsupportedEncoding`), a
+#: release whose identity cannot be read (`ReleaseIdUnknown`) and a malformed rsid index
+#: (`MalformedRsidIndex`). Caught around `open_release` alone; anything else is a bug.
+OPENING_REFUSALS = (
+    OSError,
+    json.JSONDecodeError,
+    UnsupportedFormatVersion,
+    UnsupportedEncoding,
+    ReleaseIdUnknown,
+    MalformedRsidIndex,
+)
 
 
 @dataclass(frozen=True)

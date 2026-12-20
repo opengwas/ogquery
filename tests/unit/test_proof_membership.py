@@ -27,6 +27,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import zarr
 from contract_reader import BUNDLES, open_query
 from release_edits import copy_release, drop_column, set_analysis
 from test_digest_projection import swapped
@@ -261,3 +262,75 @@ def test_a_query_adapter_is_projected_as_it_answers(private: bool) -> None:
     got = digests.projected_arrays(RELEASES / layout, _reference(layout, without="b"), query=query)
     assert digests.array_differences(_want(layout), got) == []
     assert opened[0].asked > 0
+
+
+# ── a dropped Ragged Analysis's stored N (opengwas/ogquery#66 review) ─────────────────────
+
+
+def _zero_ragged_n(release: Path, plane: str) -> int:
+    """One of `b`'s stored N codes made 0, which no valid release holds (spec §6a): in the
+    by-variant copy, which PheWAS and range reads decode, or in the sequence's plane at one
+    of `b`'s Top Hits, which a top-hit read gathers. Returns the variant it is at."""
+    ragged = zarr.open_group(str(release / "data.zarr" / "ragged"), mode="r+")
+    if plane == "by_variant":
+        copy = ragged["by_variant"]
+        row = int(np.flatnonzero(np.asarray(copy["analysis_index"][:]) == 1)[0])
+        offsets = np.asarray(copy["offsets"][:])
+        variant = int(np.searchsorted(offsets, row, side="right")) - 1
+        codes = np.asarray(copy["n"][:])
+        codes[row] = 0
+        copy["n"][...] = codes
+        return variant
+    tier = zarr.open_group(str(release / "data.zarr" / "top_hits" / "p_5e_08"), mode="r")
+    hit = int(np.flatnonzero(np.asarray(tier["analysis_index"][:]) == 1)[0])
+    variant = int(tier["variant_index"][hit])
+    offsets = np.asarray(ragged["offsets"][:])
+    segment = np.asarray(ragged["variant_index"][int(offsets[1]) : int(offsets[2])])
+    position = int(offsets[1]) + int(np.searchsorted(segment, variant))
+    codes = np.asarray(ragged["n"][:])
+    codes[position] = 0
+    ragged["n"][...] = codes
+    return variant
+
+
+@cache
+def _ragged_oracle(
+    original: Path,
+) -> tuple[digests.Reference, digests.Reference, dict[str, dict[str, Any]]]:
+    """The 0.4.0 Ragged release's reference, it without `b`, and the unaltered release's
+    projection onto the latter: the oracle, walked once for both planes."""
+    with open_query(original) as q:
+        full = digests.reference_of(q)
+    without = replace(
+        full, analyses={a: i for a, i in full.analyses.items() if a != "b"},
+        ids=[a for a in full.ids if a != "b"],
+    )  # fmt: skip
+    return full, without, digests.projected_arrays(original, without)
+
+
+@pytest.mark.parametrize("plane", ["by_variant", "sequence"])
+def test_a_dropped_ragged_analysis_s_damaged_n_does_not_stop_the_proof(
+    plane: str, built_0_4: Any, tmp_path: Path
+) -> None:
+    """A Ragged release decodes its N as it reads: `b`, which the reference drops, holding a
+    stored N code of 0 in the by-variant copy (PheWAS, range) or in the sequence's plane at a
+    Top Hit (top-hit reads) stopped the proof, though every kept row was unchanged. The scope
+    now reaches the reader, which decodes no dropped Analysis's N: the answers equal the
+    unaltered release's. In scope, and in an ordinary read, the code is still refused."""
+    from ogquery.encoding.codec import InvalidSampleSizeCode
+
+    original = built_0_4("ragged_completed")
+    full, without, want = _ragged_oracle(original)
+    broken = copy_release(original, tmp_path)
+    variant = _zero_ragged_n(broken, plane)
+    got = digests.projected_arrays(broken, without)
+    assert digests.array_differences(want, got) == []
+    with pytest.raises(InvalidSampleSizeCode):
+        digests.projected_arrays(broken, full)
+    with open_query(broken) as q:
+        cpra = str(q.variants_table()[variant]["cpra"])
+        with pytest.raises(InvalidSampleSizeCode):
+            if plane == "by_variant":
+                q.phewas(cpra)
+            else:
+                q.top_hits(analysis_id="b")

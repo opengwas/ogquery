@@ -335,6 +335,11 @@ class NEncoding:
                 f"encoding.n is {json.dumps(data)}, not an n plan (a release without the plane "
                 "declares no n at all, spec §6a); this release cannot be read: rebuild it"
             )
+        if "kind" not in data:
+            raise UnsupportedEncoding(
+                f"encoding.n is {json.dumps(data)}, an n plan with no kind (spec §6a); this "
+                "release cannot be read: rebuild it"
+            )
         kind = str(data["kind"])
         if kind == "uint32":
             return cls(kind=kind)

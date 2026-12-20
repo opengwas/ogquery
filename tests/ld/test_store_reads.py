@@ -817,6 +817,62 @@ def test_a_read_of_strings_holds_at_most_the_bytes_in_flight(
     assert len(held.batches) > 4, "and the read took several"
 
 
+def test_a_batch_handed_back_is_not_held_while_zarr_s_loop_finishes_handing_it_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # zarr's `sync` hands a batch to the reader from its event loop's thread, which still holds
+    # the task that read it, and the task its result, until that thread has finished handing it
+    # over. Where the reader's thread is scheduled first, as Windows did (CI, Python 3.12:
+    # earlier [0, 141824, 0, 565760, 0]), it fetches the next batch with the last one alive. The
+    # loop's thread is held at that point until the next fetch is measured, so that order is
+    # the one every run takes (ogld#32).
+    names = np.array([text(i, 200) for i in range(16 * 512)], dtype=StringDType())
+    group = zarr.open_group(tmp_path / "g", mode="w")
+    alid = group.create_array(
+        "alid", shape=names.shape, dtype=str, chunks=(512,), shards=(2048,), fill_value=""
+    )
+    alid[:] = names
+    one = location._counted(names[:512])
+    monkeypatch.setattr(location, "_FETCH_BYTES", 4 * one)
+    held = Held()
+    gates: list[threading.Event] = []  # one a batch handed over, open once the next is measured
+    armed = threading.Event()  # the next hand-over is a batch's
+    handed = asyncio.futures._set_concurrent_future_state  # type: ignore[attr-defined]
+
+    def handing_over(concurrent: Any, source: Any) -> None:
+        if not (armed.is_set() and threading.current_thread().name == "zarr_io"):
+            handed(concurrent, source)
+            return
+        armed.clear()
+        gate = threading.Event()
+        gates.append(gate)  # before the reader can run on, so its next measure opens it
+        handed(concurrent, source)
+        assert gate.wait(timeout=60), "the next batch was never measured"
+
+    fetched = location._fetched
+
+    def recording(array: zarr.Array[Any], pieces: list[tuple[int, int]], size: int) -> Any:
+        held.earlier.append(held.still_held())
+        for gate in gates:
+            gate.set()
+        armed.set()
+        got = fetched(array, pieces, size)
+        held.batches.append(sum(location._counted(piece) for piece in got))
+        held.alive.extend(weakref.ref(piece) for piece in got)
+        return got
+
+    monkeypatch.setattr(asyncio.futures, "_set_concurrent_future_state", handing_over)
+    monkeypatch.setattr(location, "_fetched", recording)
+    cache = location.ChunkCache(1 << 28)
+    try:
+        np.testing.assert_array_equal(cache.take(alid, np.arange(len(names))), names)
+    finally:
+        for gate in gates:
+            gate.set()
+    assert len(held.batches) > 4 and max(held.batches) <= 4 * one
+    assert held.earlier == [0] * len(held.batches), "one batch held at a time"
+
+
 @pytest.fixture
 def served(small_chunks: Path) -> Iterator[Served]:
     """The re-sharded copy over HTTP."""

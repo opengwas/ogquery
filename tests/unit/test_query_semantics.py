@@ -222,6 +222,18 @@ def test_by_strength_the_limit_is_each_analysis_s(name, kept):
 
 
 @pytest.mark.parametrize("name", ["dense_observed", "hybrid_observed", "ragged_observed"])
+def test_named_analyses_are_ranked_and_limited_together(name):
+    with open_query(RELEASES / name) as q:
+        ids = [a["analysis_id"] for a in q.analyses_table().values()]
+        for rank, count in (("genome", 1), ("strength", 2)):
+            every = q.top_hits(rank=rank, limit=1)
+            named = q.top_hits(analysis_ids=ids[::-1], rank=rank, limit=1)
+            assert _pairs(named) == _pairs(every)
+            assert named.count == count
+            assert named.truncated
+
+
+@pytest.mark.parametrize("name", ["dense_observed", "hybrid_observed", "ragged_observed"])
 def test_in_genome_order_the_limit_is_the_answer_s_and_truncation_is_reported(name):
     with open_query(RELEASES / name) as q:
         every = q.top_hits(threshold=5e-8)
@@ -269,6 +281,13 @@ def test_phewas_cuts_an_association_weaker_than_the_threshold(name):
         identifier = _identifier(q, 0)
         assert _pairs(q.phewas(identifier, threshold=5e-8)) == [(0, 0)]
         assert _pairs(q.phewas(identifier, threshold=1e-10)) == []
+
+
+@pytest.mark.parametrize("name", RANGES)
+def test_phewas_filters_several_variants_in_request_order(name):
+    with open_query(RELEASES / name) as q:
+        variants = [_identifier(q, i) for i in (3, 0, 2)]
+        assert _pairs(q.phewas(variants, threshold=1e-10)) == [(0, 3), (0, 2)]
 
 
 def test_phewas_at_threshold_one_keeps_a_missing_association_and_any_lower_drops_it():
