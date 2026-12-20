@@ -90,7 +90,7 @@ import logging
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from typing import Any, Literal, NoReturn, Self, cast, overload
 
@@ -593,6 +593,15 @@ class _StoreQueryBase:
             parts, with_n=bool(parts) and all(part.n is not None for part in parts)
         )
 
+    def _analyses_joined(self, analysis_ids: Sequence[str], **options: Any) -> Associations:
+        """`analysis` over several Analyses: each one's rows read unscored and joined in the
+        order asked, so the caller's `_stamped` derives `effective_n` and `n` once, from the
+        joined rows, as it does for one Analysis (`_finished`). A part read through the
+        stamped method would carry `n` already, which `Associations.with_n` refuses to apply
+        twice (opengwas/ogquery#66)."""
+        read = type(self).analysis.unscored  # type: ignore[attr-defined]
+        return self._joined(partial(read, self), analysis_ids, **options)
+
     def variant_count(self) -> int:
         """The number of variants in the release (the Variant Axis's length)."""
         return int(self._variant_axis.n_variants)
@@ -1028,9 +1037,8 @@ class StoreQuery(_StoreQueryBase):
         Given several Analysis IDs, the answers joined in the order asked.
         """
         if not isinstance(analysis_id, str):
-            return self._joined(
-                self.analysis, analysis_id,
-                observed_only=observed_only, indexed_subset=indexed_subset,
+            return self._analyses_joined(
+                analysis_id, observed_only=observed_only, indexed_subset=indexed_subset
             )
         if indexed_subset is not None:
             return self._indexed_analysis(analysis_id, indexed_subset, observed_only=observed_only)
@@ -1293,9 +1301,8 @@ class RaggedStoreQuery(_StoreQueryBase):
         the answers joined in the order asked.
         """
         if not isinstance(analysis_id, str):
-            return self._joined(
-                self.analysis, analysis_id,
-                observed_only=observed_only, indexed_subset=indexed_subset,
+            return self._analyses_joined(
+                analysis_id, observed_only=observed_only, indexed_subset=indexed_subset
             )
         if indexed_subset is not None:
             _refuse_indexed_subset(self.store.path, "Ragged", indexed_subset)
@@ -1623,9 +1630,8 @@ class HybridStoreQuery(_StoreQueryBase):
         the order asked.
         """
         if not isinstance(analysis_id, str):
-            return self._joined(
-                self.analysis, analysis_id,
-                observed_only=observed_only, indexed_subset=indexed_subset,
+            return self._analyses_joined(
+                analysis_id, observed_only=observed_only, indexed_subset=indexed_subset
             )
         if indexed_subset is not None:
             try:

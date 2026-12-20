@@ -276,6 +276,34 @@ def test_a_hybrid_merges_dense_and_overflow_rows_under_one_rule() -> None:
         assert len(empty["n"]) == 0 and len(empty["n_basis"]) == 0
 
 
+@pytest.mark.parametrize(
+    ("release", "stored_of"),
+    [(DENSE, _dense_stored), (HYBRID, _hybrid_stored)],
+    ids=["dense", "hybrid"],
+)
+def test_several_analyses_carry_n_once_on_every_row(
+    release: Path, stored_of: Callable[[], Callable[[int, int], float]]
+) -> None:
+    """`analysis` over several Analyses, and `top_hits` over several (`analysis_ids`), plain
+    and clumped, derive `n` and `n_basis` once, from the rows they return, as one Analysis's
+    answer does: by the one rule, the singles' rows joined in the order asked."""
+    with open_query(release) as q:
+        many = q.analysis(["b", "a"])
+        _expect(many, stored_of())
+        singles = [q.analysis("b"), q.analysis("a")]
+        assert many.count == sum(one.count for one in singles)
+        for key in ("variant_index", "analysis_index", "n", "n_basis"):
+            np.testing.assert_array_equal(
+                many[key], np.concatenate([one[key] for one in singles]), err_msg=key
+            )
+        hits = q.top_hits(analysis_ids=["b", "a"], threshold=5e-4)
+        assert set(hits["n_basis"].tolist()) == {"stored", "analysis_level"}
+        _expect(hits, stored_of())
+        clumped = q.top_hits(analysis_ids=["b", "a"], clump=True).associations
+        assert {0, 1} <= set(clumped["analysis_index"].tolist())
+        _expect(clumped, stored_of())
+
+
 def test_a_hybrid_s_overflow_row_of_a_flagged_analysis_returns_its_plane_s_n(
     tmp_path: Path, n_reads: list[str]
 ) -> None:
@@ -722,6 +750,64 @@ def test_the_top_hits_tsv_carries_n_and_its_basis(
         }
         bases = {row["n_basis"] for row in rows}
         assert bases == {"analysis_level" if analysis == "a" else "stored"}
+
+
+@pytest.mark.parametrize(
+    ("release", "stored_of"),
+    [(DENSE, _dense_stored), (HYBRID, _hybrid_stored)],
+    ids=["dense", "hybrid"],
+)
+def test_the_gwas_tsv_carries_n_and_its_basis(
+    capsys: pytest.CaptureFixture[str],
+    release: Path,
+    stored_of: Callable[[], Callable[[int, int], float]],
+) -> None:
+    """`ogquery gwas` of a flagged and an unflagged Analysis writes each row's `n` and
+    `n_basis` by the one rule, in the order asked."""
+    from ogquery.cli import main
+
+    assert main(["gwas", "-s", str(release), "b", "a", "--format", "tsv"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    header = out[0].split("\t")
+    rows = [dict(zip(header, line.split("\t"), strict=True)) for line in out[1:]]
+    stored = stored_of()
+    with open_query(release) as q:
+        index = {str(r["cpra"]): v for v, r in q.variants_table().items()}
+    sizes = {"a": SAMPLE_SIZE}
+    assert [row["analysis_id"] for row in rows] == sorted(
+        (row["analysis_id"] for row in rows), key=["b", "a"].index
+    )
+    seen = set()
+    for row in rows:
+        want_n = sizes.get(row["analysis_id"], stored(index[row["cpra"]], 1))
+        basis = "analysis_level" if row["analysis_id"] == "a" else (
+            "fallback" if np.isnan(want_n) else "stored"
+        )
+        if basis == "fallback":
+            want_n = SAMPLE_SIZE
+        assert (float(row["n"]), row["n_basis"]) == (want_n, basis), row
+        seen.add(basis)
+    assert seen == {"stored", "fallback", "analysis_level"}
+
+
+def test_gwas_on_a_stored_n_code_0_exits_3_printing_nothing(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """A stored N code of 0 on a returned row is a refusal (spec §6a): exit 3, one stderr
+    line naming the code, nothing on stdout; an Analysis that reads no N array answers."""
+    from ogquery.cli import main
+
+    release = _copy(DENSE, tmp_path)
+    group = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    codes = np.asarray(group["n"][:])
+    codes[np.flatnonzero(codes[:, 0] != N_MISSING)[0], 0] = 0
+    group["n"][...] = codes
+    assert main(["gwas", "-s", str(release), "b", "--format", "tsv"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.count("\n") == 1
+    assert captured.err.startswith("ogquery: ") and "code 0" in captured.err
+    assert main(["gwas", "-s", str(release), "a", "--format", "tsv"]) == 0
+    assert capsys.readouterr().out.count("\tanalysis_level\t") > 0
 
 
 def test_the_top_hits_tsv_of_a_ragged_n_plane_carries_n_and_no_basis(

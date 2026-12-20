@@ -7,8 +7,10 @@
   release reads its plane as before. A missing `sample_size` is NaN. A
   Hybrid's Dense rows (its Dense Component's `n` grid) and Overflow rows (its `n` plane)
   follow the one rule. Resolved rows carry an `n_basis` column, and an `n` that is not a
-  whole count is no longer truncated. Every GWAS verb of the command line prints
-  them, a change to its header (`66-association-schema-n-basis`, breaking). A damaged release is refused, naming the fault, when it is opened:
+  whole count is no longer truncated. `analysis` over several Analyses and `top_hits`
+  over several (`analysis_ids`) derive them once, from the joined rows, as for one. Every
+  GWAS verb of the command line prints them, a change to its header
+  (`66-association-schema-n-basis`, breaking). A damaged release is refused, naming the fault, when it is opened:
   an `n` grid and scopes that disagree; a grid, plane or by-variant `n` copy that is absent
   or of the wrong shape or dtype; a grid whose `fill_value` is not `N_MISSING`; a Dense
   release declaring a Ragged-style `encoding.n`; a Ragged release declaring a Dense-style
