@@ -4,7 +4,7 @@ Stores under a directory, with or without the registry's values (ADR 0005, decis
 
 The schema is pinned against `artifact_root_schema.json`, a copy of the Artifact Root
 catalogue's `sqlite_master` (`/data/opengwasdb/stores-0.4.0/catalog/current/catalog.sqlite`,
-version 9d839832983a0a34). The Stores are contract-bundle releases placed under OGS IDs; the
+version 97f1fcdd64f82b49). The Stores are contract-bundle releases placed under OGS IDs; the
 registry's values are `catalog.sql`'s rows. `test_the_artifact_root_s_rows_are_reproduced` reads
 the Artifact Root itself, on an IEU host only.
 """
@@ -270,6 +270,44 @@ def test_with_the_registry_each_row_is_the_store_s_and_the_registry_s(
     assert [{key: row[key] for key in sorted(row)} for row in analyses] == [
         {key: row[key] for key in sorted(row)} for row in expected
     ]
+
+
+def test_with_the_registry_an_ld_resource_s_access_posture_is_the_registry_s(
+    tmp_path: Path, fixture_catalogue: sqlite3.Connection
+) -> None:
+    """`ld_resources.access_posture` is the registry's as given, and NULL where the registry
+    gives NULL: nothing infers it (opengwas/ogquery#66)."""
+    directory = _place(tmp_path / "root")
+    registry = _registry_of(fixture_catalogue, list(PLACED))
+    rows = [dict(row) for row in registry["ld_resources"]]
+    rows[0]["access_posture"] = "public"
+    rows[2]["access_posture"] = "a posture no reader knows"
+    for row in rows[1:2] + rows[3:]:
+        row["access_posture"] = None
+    registry["ld_resources"] = rows
+    with _connect(build_catalog(directory, registry)) as db:
+        written = _rows(db, "SELECT ld_id, access_posture FROM ld_resources ORDER BY ld_id")
+    assert written == [
+        {"ld_id": "OGL-90001", "access_posture": "public"},
+        {"ld_id": "OGL-90002", "access_posture": None},
+        {"ld_id": "OGL-90003", "access_posture": "a posture no reader knows"},
+        *({"ld_id": f"OGL-9000{n}", "access_posture": None} for n in range(4, 10)),
+    ]
+
+
+def test_a_registry_ld_resource_without_access_posture_is_refused(
+    tmp_path: Path, fixture_catalogue: sqlite3.Connection
+) -> None:
+    """A registry row must give every `ld_resources` column, `access_posture` too: one that
+    leaves it out is refused, not filled with NULL (opengwas/ogquery#66)."""
+    directory = _place(tmp_path / "root")
+    registry = _registry_of(fixture_catalogue, list(PLACED))
+    rows = [dict(row) for row in registry["ld_resources"]]
+    rows[0] = {key: value for key, value in rows[0].items() if key != "access_posture"}
+    registry["ld_resources"] = rows
+    with pytest.raises(CatalogRefusal, match=r"ld_resources row .*\['access_posture'\] missing"):
+        build_catalog(directory, registry)
+    assert not (directory / "catalog" / "current" / "catalog.sqlite").exists()
 
 
 def test_a_registry_that_misses_an_analysis_is_refused(

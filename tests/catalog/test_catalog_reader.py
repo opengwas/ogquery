@@ -84,6 +84,40 @@ def test_an_ld_resource_with_no_location_is_refused_by_name(tmp_path: Path) -> N
                 catalog.location(ld_id)
 
 
+def test_an_ld_resource_s_row_gives_its_access_posture_as_the_catalogue_holds_it(
+    tmp_path: Path,
+) -> None:
+    """`ld_resources.access_posture` is read as written, NULL as None (opengwas/ogquery#66)."""
+    root = catalog_fixture.build(tmp_path, registry=True)
+    db = sqlite3.connect(root / "catalog" / "current" / "catalog.sqlite")
+    db.execute("UPDATE ld_resources SET access_posture = 'public' WHERE ld_id = 'OGL-90001'")
+    db.commit()
+    db.close()
+    with Catalog(str(root)) as catalog:
+        assert catalog.row("OGL-90001")["access_posture"] == "public"
+        assert catalog.row("OGL-90003")["access_posture"] is None
+
+
+def test_a_catalogue_whose_ld_resources_have_no_access_posture_is_read_as_before(
+    tmp_path: Path,
+) -> None:
+    """A catalogue written before `ld_resources.access_posture` (opengwas/ogquery#66) still
+    reads: its rows, the listing and an LD Store's location."""
+    root = catalog_fixture.build(tmp_path, registry=True)
+    db = sqlite3.connect(root / "catalog" / "current" / "catalog.sqlite")
+    db.execute("ALTER TABLE ld_resources DROP COLUMN access_posture")
+    db.commit()
+    db.close()
+    with Catalog(str(root)) as catalog:
+        row = catalog.row("OGL-90002")
+        assert "access_posture" not in row
+        assert (row["label"], row["status"]) == ("test-AFR", "retired")
+        assert _ids(catalog.resources(kind="ld_store", status="served", ancestry="SAS")) == [
+            "OGL-90006", "OGL-90007",
+        ]  # fmt: skip
+        assert catalog.location("OGL-90003") == "/stores/ld/test-AMR-1.store"
+
+
 def test_the_store_a_path_names_is_found_only_at_its_exact_location(
     root: Path, tmp_path: Path
 ) -> None:
