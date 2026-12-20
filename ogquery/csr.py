@@ -35,6 +35,12 @@ from ogquery.manifest import StoreManifest, data_scope
 RAGGED_ZARR_PATH = "data.zarr/ragged"
 
 
+class UnheldSequencePair(ValueError):
+    """A (variant, Analysis) pair a Hybrid's by-variant index names that its Overflow
+    sequence does not hold, so the pair's N cannot be read (spec §11; ADR 0006 §6): a
+    damaged release, which the command line refuses (exit 3) naming the pairs."""
+
+
 def decode_n_of_members(
     decode: Callable[[np.ndarray], np.ndarray],
     codes: np.ndarray,
@@ -530,7 +536,7 @@ class RaggedCSRReader:
                 f"(variant {int(variant_index[i])}, Analysis {int(analysis_index[i])})"
                 for i in lost
             )
-            raise ValueError(
+            raise UnheldSequencePair(
                 f"{self._path}: the sequence does not hold {pairs}, which its by-variant "
                 "index names, so their N cannot be read (spec §11)"
             )

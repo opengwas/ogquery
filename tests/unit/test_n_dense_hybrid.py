@@ -676,6 +676,34 @@ def test_a_by_variant_row_of_a_flagged_pair_the_sequence_lacks_is_refused(
             q.phewas(_ids(q, [variant])[0])
 
 
+def test_phewas_of_a_by_variant_row_the_sequence_lacks_exits_3_naming_the_pair(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The damage above, asked on the command line: a refusal of the release, not a bug.
+    Exit 3, one stderr line naming the pair the sequence lacks, nothing on stdout; it exited 70
+    (review of 0f0d653). The error is `UnheldSequencePair`, which the command line refuses by
+    name: no other `ValueError` is (`test_a_bug_after_opening_is_not_a_refusal`)."""
+    from ogquery.cli import main
+    from ogquery.csr import UnheldSequencePair
+
+    release = _copy(HYBRID, tmp_path)
+    _flag_d(release)
+    copy = zarr.open_group(str(release / "data.zarr"), mode="r+")["ragged"]["by_variant"]
+    analyses = np.asarray(copy["analysis_index"][:])
+    analyses[0] = 1
+    copy["analysis_index"][...] = analyses
+    offsets = np.asarray(copy["offsets"][:])
+    variant = int(np.searchsorted(offsets, 0, side="right") - 1)
+    with open_query(release) as q:
+        cpra = _ids(q, [variant])[0]
+        with pytest.raises(UnheldSequencePair):
+            q.phewas(cpra)
+    assert main(["phewas", "-s", str(release), cpra, "--format", "tsv"]) == 3
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.count("\n") == 1
+    assert f"does not hold (variant {variant}, Analysis 1)" in captured.err
+
+
 # ── resolved rows ─────────────────────────────────────────────────────────
 
 

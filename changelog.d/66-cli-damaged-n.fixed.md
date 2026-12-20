@@ -14,3 +14,8 @@ prints, the Clump Leads and the hits no clump holds, once it has chosen them
 `n_in_clump` and not printed, no longer refuses the whole answer with its stored N code of 0.
 A printed row's code 0 is still refused, and `--unclumped`, which prints the members, refuses
 theirs.
+
+A Hybrid release whose by-variant index names an Overflow pair its sequence does not hold
+raises `ogquery.csr.UnheldSequencePair`, a `ValueError`, naming the pairs, where it raised a
+bare `ValueError`: `ogquery phewas` and every verb reading that row exit 3 with the pairs on
+one stderr line, and print nothing, where they exited 70 as a bug.
