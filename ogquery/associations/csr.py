@@ -244,18 +244,30 @@ class CsrReader:
         return z
 
     def read(
-        self, cells: Cells, *, observed_only: bool = False, expect_spaces: CellSpaces
+        self,
+        cells: Cells,
+        *,
+        observed_only: bool = False,
+        expect_spaces: CellSpaces,
+        n_members: np.ndarray | None = None,
     ) -> Associations:
-        """The region's rows; raises `InvalidAssociations` on a §15-invalid one."""
+        """The region's rows; raises `InvalidAssociations` on a §15-invalid one. With
+        `n_members` (bool, by `analysis_index`) only a member Analysis's `n` is decoded
+        (`ogquery.csr.decode_n_of_members`): a facade answering only some Analyses
+        (`_answering_only`) drops the rest before deriving anything from them."""
         require_cells(self.spaces, expect_spaces, "the cells")
-        found = self.inspect(cells, expect_spaces=expect_spaces).associations(self._source)
+        found = self.inspect(cells, expect_spaces=expect_spaces, n_members=n_members).associations(
+            self._source
+        )
         return replace(
             found.observed_only(observed_only),
             variant_space=self.spaces.variant,
             analysis_space=self.spaces.analysis,
         )
 
-    def inspect(self, cells: Cells, *, expect_spaces: CellSpaces) -> Inspection:
+    def inspect(
+        self, cells: Cells, *, expect_spaces: CellSpaces, n_members: np.ndarray | None = None
+    ) -> Inspection:
         """Every row of the region, decoded and classified; never raises on one.
 
         A region naming an index outside its axis is refused (`require_within`).
@@ -280,7 +292,7 @@ class CsrReader:
         }.get(cells.kind)
         if decode is None:
             raise TypeError(f"a CSR cannot read a {cells.kind!r} region")
-        return decode(cells)
+        return decode(cells, n_members)
 
     # ── decoding ────────────────────────────────────────────────────────────
 
@@ -296,35 +308,38 @@ class CsrReader:
         bounds = [span] if span is not None else [(int(a), int(a) + 1) for a in cells.ai]
         return [(int(offsets[first]), int(offsets[stop])) for first, stop in bounds]
 
-    def _analyses(self, cells: Cells) -> Inspection:
+    def _analyses(self, cells: Cells, members: np.ndarray | None = None) -> Inspection:
         assert cells.ai is not None
         span = cells.span
         if span is not None and span[1] - span[0] > 1:
             [(start, stop)] = self._runs(cells)
-            return self._rows(start, stop)
-        found = [self._analysis(int(a)) for a in cells.ai]
+            return self._rows(start, stop, members)
+        found = [self._analysis(int(a), members) for a in cells.ai]
         if len(found) == 1:
             return found[0]
         return Inspection.concat(found, with_n=self.carries_n, scored=self.scored)
 
-    def _rows(self, start: int, stop: int) -> Inspection:
+    def _rows(self, start: int, stop: int, members: np.ndarray | None = None) -> Inspection:
         """The rows of the flat run `[start, stop)`, each plane read as one slice."""
         if start == stop:
             return self._empty()
         csr = self.structure
         eaf = csr.eaf_slice_read(start, stop, want_imputed=True)
+        analyses = _run_analyses(csr.offsets, start, stop)
         return Inspection.of(
             csr.variant_index(start, stop),
-            _run_analyses(csr.offsets, start, stop),
+            analyses,
             csr.z_slice(start, stop),
             csr.se_slice(start, stop, eaf=eaf.values),
             eaf.values,
             eaf.imputed,
-            csr.n_slice(start, stop) if self.carries_n else None,
+            csr.n_slice(start, stop, analysis_index=analyses, members=members)
+            if self.carries_n
+            else None,
             scored=self.scored,
         )
 
-    def _analysis(self, analysis_index: int) -> Inspection:
+    def _analysis(self, analysis_index: int, members: np.ndarray | None = None) -> Inspection:
         csr = self.structure
         start, end = csr.span(analysis_index, expect_space=csr.spaces.analysis)
         if start == end:
@@ -345,11 +360,13 @@ class CsrReader:
             ),
             eaf.values,
             eaf.imputed,
-            csr.n_slice(start, end) if self.carries_n else None,
+            csr.n_slice(start, end, analysis_index=analysis_index, members=members)
+            if self.carries_n
+            else None,
             scored=self.scored,
         )
 
-    def _variants(self, cells: Cells) -> Inspection:
+    def _variants(self, cells: Cells, members: np.ndarray | None = None) -> Inspection:
         """The by-variant index's rows for the region's variants: the block spanning
         the least and greatest, less the rows of variants between them it did not name."""
         wanted = cells.vi
@@ -368,7 +385,7 @@ class CsrReader:
         if first == last:
             return self._empty()
         block = self._by_variant.decode(
-            low, high, first, last, expect_space=self._by_variant.index_space
+            low, high, first, last, expect_space=self._by_variant.index_space, n_members=members
         )
         vi, ai, z, se, eaf, flags = _block_columns(block)
         found = Inspection.of(vi, ai, z, se, eaf, flags, block.get("n"), scored=self.scored)
@@ -376,18 +393,18 @@ class CsrReader:
             return found
         return found.take(np.isin(found.variant_index, wanted))
 
-    def _cross(self, cells: Cells) -> Inspection:
+    def _cross(self, cells: Cells, members: np.ndarray | None = None) -> Inspection:
         assert cells.vi is not None and cells.ai is not None
-        return self._at(self._cross_positions(cells.vi, cells.ai))
+        return self._at(self._cross_positions(cells.vi, cells.ai), members)
 
-    def _pairs(self, cells: Cells) -> Inspection:
+    def _pairs(self, cells: Cells, members: np.ndarray | None = None) -> Inspection:
         assert cells.vi is not None and cells.ai is not None
-        return self._at(self._pair_positions(cells.vi, cells.ai))
+        return self._at(self._pair_positions(cells.vi, cells.ai), members)
 
-    def _positions(self, cells: Cells) -> Inspection:
+    def _positions(self, cells: Cells, members: np.ndarray | None = None) -> Inspection:
         assert cells.pos is not None
         run = self._rows_of(cells)
-        return self._at(cells.pos) if run is None else self._rows(*run)
+        return self._at(cells.pos, members) if run is None else self._rows(*run, members)
 
     def _rows_of(self, cells: Cells) -> tuple[int, int] | None:
         """A `positions` region's run, when it is one, its positions checked against
@@ -424,7 +441,7 @@ class CsrReader:
         out[slots] = positions
         return out
 
-    def _at(self, positions: np.ndarray) -> Inspection:
+    def _at(self, positions: np.ndarray, members: np.ndarray | None = None) -> Inspection:
         """The rows at flat positions, in the order given; a repeat reads once."""
         positions = np.asarray(positions, dtype=np.int64)
         if len(positions) == 0:
@@ -432,15 +449,18 @@ class CsrReader:
         unique, back = np.unique(positions, return_inverse=True)
         csr = self.structure
         variants = csr.variant_index_at(unique)
+        analyses = csr.analysis_index_at(unique)
         eaf = csr.eaf_at_read(unique, want_imputed=True)
         found = Inspection.of(
             variants,
-            csr.analysis_index_at(unique),
+            analyses,
             csr.z_at(unique),
             csr.se_at(unique, eaf=eaf.values),
             eaf.values,
             eaf.imputed,
-            csr.n_at(unique) if self.carries_n else None,
+            csr.n_at(unique, analysis_index=analyses, members=members)
+            if self.carries_n
+            else None,
             scored=self.scored,
         )
         return found if np.array_equal(unique, positions) else found.take(back)

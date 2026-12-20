@@ -157,6 +157,7 @@ def _ragged_tier_record(
     *,
     with_n: bool,
     source: str,
+    n_members: np.ndarray | None = None,
 ) -> Associations:
     """A Ragged top-hit tier's rows (all of it, or one Analysis's slice) as a record.
 
@@ -182,7 +183,7 @@ def _ragged_tier_record(
         rows.se,
         eaf,
         imputed,
-        csr.n_pairs(vi, ai, expect_spaces=csr.spaces) if with_n else None,
+        csr.n_pairs(vi, ai, expect_spaces=csr.spaces, members=n_members) if with_n else None,
         source=source,
         scored=csr.scored,
     )
@@ -381,6 +382,7 @@ def _ragged_top_hits(
     observed_only: bool,
     with_n: bool,
     source: str,
+    n_members: np.ndarray | None = None,
 ) -> Associations:
     """A Ragged component's hits clearing `threshold` -- every Analysis's, with None --
     in genomic order: the rows of its tightest stored tier at or above `threshold`, cut at it
@@ -391,14 +393,17 @@ def _ragged_top_hits(
     chosen = tiers.at_or_above(threshold)
     if chosen is not None:
         stored, tier = chosen
-        record = _ragged_tier_record(tier, analysis_index, csr, with_n=with_n, source=source)
+        record = _ragged_tier_record(
+            tier, analysis_index, csr, with_n=with_n, source=source, n_members=n_members
+        )
         return _at_threshold(record, threshold, stored).observed_only(observed_only)
     region = None if analysis_index is None else Cells.analysis(analysis_index)
     positions = _scan_csr_hits(reader, region, threshold)
     if len(positions) == 0:
         return Associations.empty(with_n=with_n)
     return reader.read(
-        Cells.positions(positions), observed_only=observed_only, expect_spaces=reader.spaces
+        Cells.positions(positions), observed_only=observed_only, expect_spaces=reader.spaces,
+        n_members=n_members,
     )
 
 
@@ -1308,7 +1313,8 @@ class RaggedStoreQuery(_StoreQueryBase):
             _refuse_indexed_subset(self.store.path, "Ragged", indexed_subset)
         idx = self._analysis_index(analysis_id)
         return self._reader.read(
-            Cells.analysis(idx), observed_only=observed_only, expect_spaces=self._reader.spaces
+            Cells.analysis(idx), observed_only=observed_only, expect_spaces=self._reader.spaces,
+            n_members=self._kept_analyses,
         )
 
     @_stamped
@@ -1327,6 +1333,7 @@ class RaggedStoreQuery(_StoreQueryBase):
             Cells.variants(variant_indices),
             observed_only=observed_only,
             expect_spaces=self._reader.spaces,
+            n_members=self._kept_analyses,
         )
 
     def _analysis_indices_in_range(self, chromosome: str, start: int, end: int) -> list[int]:
@@ -1354,6 +1361,7 @@ class RaggedStoreQuery(_StoreQueryBase):
             Cells.analyses(analysis_indices),
             observed_only=observed_only,
             expect_spaces=self._reader.spaces,
+            n_members=self._kept_analyses,
         )
 
     def _phewas_read(self, identifier: str, *, observed_only: bool) -> Associations:
@@ -1362,7 +1370,8 @@ class RaggedStoreQuery(_StoreQueryBase):
         if index is None:
             return replace(self._empty(), misses=resolved.misses, aliases=resolved.aliases)
         read = self._reader.read(
-            Cells.variants([index]), observed_only=observed_only, expect_spaces=self._reader.spaces
+            Cells.variants([index]), observed_only=observed_only,
+            expect_spaces=self._reader.spaces, n_members=self._kept_analyses,
         )
         return replace(read, misses=resolved.misses, aliases=resolved.aliases)
 
@@ -1392,6 +1401,7 @@ class RaggedStoreQuery(_StoreQueryBase):
             observed_only=observed_only,
             with_n=self._has_n,
             source=f"Top-Hit Index of {self.store.path}",
+            n_members=self._kept_analyses,
         )
 
     @_stamped
@@ -1416,6 +1426,7 @@ class RaggedStoreQuery(_StoreQueryBase):
             Cells.cross(wanted, analyses),
             observed_only=observed_only,
             expect_spaces=self._reader.spaces,
+            n_members=self._kept_analyses,
         )
         return replace(read, misses=resolved.misses, aliases=resolved.aliases)
 

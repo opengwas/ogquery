@@ -7,6 +7,7 @@ one is `opengwasdb.layouts.ragged.zarr_csr`'s.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +33,30 @@ from ogquery.guard import (
 from ogquery.manifest import StoreManifest, data_scope
 
 RAGGED_ZARR_PATH = "data.zarr/ragged"
+
+
+def decode_n_of_members(
+    decode: Callable[[np.ndarray], np.ndarray],
+    codes: np.ndarray,
+    analysis_index: np.ndarray | int,
+    members: np.ndarray | None,
+) -> np.ndarray:
+    """Stored N codes decoded (`decode`), each row's by its Analysis (`analysis_index`, per row
+    or one for all). With `members` (bool, by `analysis_index`) only a member Analysis's rows
+    are decoded and every other row is NaN: an answer proof that keeps some Analyses
+    (`_StoreQueryBase._answering_only`) drops the rest before deriving anything from them, so
+    their codes are never read as N, and a damaged one cannot refuse the kept rows' answer
+    (opengwasdb ADR 0112 §8b). A member's code is decoded, and refused, as it always is."""
+    codes = np.asarray(codes)
+    if members is None:
+        return decode(codes)
+    keep = np.broadcast_to(
+        np.asarray(members, dtype=bool)[np.asarray(analysis_index, dtype=np.int64)], codes.shape
+    )
+    out = np.full(codes.shape, np.nan, dtype=np.float64)
+    if keep.any():
+        out[keep] = decode(codes[keep])
+    return out
 
 #: Association-array chunks one scan window spans. A window of a single chunk
 #: makes a whole-store scan issue one zarr read per chunk, which measured ~5x
@@ -439,17 +464,41 @@ class RaggedCSRReader:
             )
         return self._n
 
-    def n_slice(self, start: int, end: int) -> np.ndarray:
-        """Decoded `n[start:end]`, NaN where the build was given no N for the pair."""
-        return self._codec.decode_n(np.asarray(self._require_n()[int(start) : int(end)]))
+    def n_slice(
+        self,
+        start: int,
+        end: int,
+        *,
+        analysis_index: np.ndarray | int | None = None,
+        members: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Decoded `n[start:end]`, NaN where the build was given no N for the pair. With
+        `members`, only the rows of a member Analysis (`analysis_index`) are decoded
+        (`decode_n_of_members`)."""
+        codes = np.asarray(self._require_n()[int(start) : int(end)])
+        if members is None:
+            return self._codec.decode_n(codes)
+        assert analysis_index is not None
+        return decode_n_of_members(self._codec.decode_n, codes, analysis_index, members)
 
-    def n_at(self, positions: np.ndarray) -> np.ndarray:
-        """Decoded `n` at arbitrary flat CSR positions, read through `oindex`."""
+    def n_at(
+        self,
+        positions: np.ndarray,
+        *,
+        analysis_index: np.ndarray | None = None,
+        members: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Decoded `n` at arbitrary flat CSR positions, read through `oindex`; with
+        `members`, a member Analysis's rows alone (`decode_n_of_members`)."""
         plane = self._require_n()
         positions = np.asarray(positions, dtype=np.int64)
         if len(positions) == 0:
             return np.empty(0, dtype=np.float64)
-        return self._codec.decode_n(np.asarray(plane.oindex[positions]))
+        codes = np.asarray(plane.oindex[positions])
+        if members is None:
+            return self._codec.decode_n(codes)
+        assert analysis_index is not None
+        return decode_n_of_members(self._codec.decode_n, codes, analysis_index, members)
 
     def n_pairs(
         self,
@@ -458,8 +507,10 @@ class RaggedCSRReader:
         *,
         expect_spaces: CellSpaces,
         strict: bool = False,
+        members: np.ndarray | None = None,
     ) -> np.ndarray:
-        """`n` for elementwise (variant, analysis) pairs, gathered as `eaf_pairs` is.
+        """`n` for elementwise (variant, analysis) pairs, gathered as `eaf_pairs` is; with
+        `members`, a member Analysis's pairs alone are decoded (`decode_n_of_members`).
 
         The top-hit tiers carry no `n` (ADR 0067), so an indexed top-hit query
         resolves each hit back to its CSR cell. A pair the component does not
@@ -484,7 +535,9 @@ class RaggedCSRReader:
                 "index names, so their N cannot be read (spec §11)"
             )
         if len(slots):
-            out[slots] = self.n_at(positions)
+            out[slots] = self.n_at(
+                positions, analysis_index=np.asarray(analysis_index)[slots], members=members
+            )
         return out
 
     def pair_positions(
