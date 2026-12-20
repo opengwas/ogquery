@@ -66,7 +66,7 @@ from ogquery.catalog import (
 from ogquery.ld.store.reader import PartnerRowsMissing
 from ogquery.release import OPENING_REFUSALS, StoreRelease, open_release
 
-#: The Artifact Root's DDL, verbatim (`sqlite_master` of catalogue version 9d839832983a0a34):
+#: The Artifact Root's DDL, verbatim (`sqlite_master` of catalogue version 97f1fcdd64f82b49):
 #: its tables, then the search index over the rows, then its indexes and the listing view.
 TABLES = (
     """CREATE TABLE stores (
@@ -166,7 +166,8 @@ TABLES = (
     "record" TEXT,
     "issue" TEXT,
     "notes" TEXT,
-    "default" INTEGER CHECK ("default" IN (1))
+    "default" INTEGER CHECK ("default" IN (1)),
+    "access_posture" TEXT
 ) WITHOUT ROWID""",
     """CREATE TABLE selection (
     "store_id" TEXT PRIMARY KEY,
