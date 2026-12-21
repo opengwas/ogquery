@@ -50,6 +50,31 @@ def test_clump_none_uses_each_masked_chromosome_s_own_t_far(masked: Any) -> None
     assert actual.r2_by_chromosome == {"X": masked.t_far_of("X"), "Y": Y_T_FAR}
 
 
+def _assert_proxies_equal(actual: Any, expected_parts: tuple[Any, ...]) -> None:
+    for column, values in actual.columns().items():
+        np.testing.assert_array_equal(
+            values, np.concatenate([getattr(part, column) for part in expected_parts]), err_msg=column
+        )
+    assert actual.absent == tuple(key for part in expected_parts for key in part.absent)
+
+
+@pytest.mark.genotype
+def test_proxies_none_uses_each_masked_chromosome_s_own_t_far(masked: Any) -> None:
+    x = [f"X:{p}:A:C" for p in X_POSITIONS]
+    y = [f"Y:{p}:A:C" for p in Y_POSITIONS]
+    expected = (
+        masked.proxies(x, r2=masked.t_far_of("X"), kb=5000),
+        masked.proxies(y, r2=Y_T_FAR, kb=5000),
+    )
+
+    actual = masked.proxies([*x, *y], r2=None, kb=5000)
+
+    _assert_proxies_equal(actual, expected)
+    assert actual.r2_min is None
+    assert actual.r2_by_chromosome == {"X": masked.t_far_of("X"), "Y": Y_T_FAR}
+    assert actual.t_far == max(masked.t_far_of("X"), Y_T_FAR)
+
+
 def test_clump_none_equals_the_test_store_s_explicit_t_far() -> None:
     store = ogquery.ld.open(TEST_STORE)
     rows = np.arange(1056, dtype=np.int64)[::7]

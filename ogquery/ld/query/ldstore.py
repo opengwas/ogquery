@@ -148,7 +148,7 @@ class LDStore:
         self,
         alids: Sequence[str],
         *,
-        r2: float = 0.8,
+        r2: float | None = 0.8,
         kb: float = 10_000,
         release: FormHolder | None = None,
     ) -> Proxies:
