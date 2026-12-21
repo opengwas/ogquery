@@ -152,7 +152,9 @@ class LDStore:
         kb: float = 10_000,
         release: FormHolder | None = None,
     ) -> Proxies:
-        """Each key's proxies at r̂² ≥ r2 within kb × 1,000 bp, with signed r. Given the
+        """Each key's proxies at r̂² ≥ r2 within kb × 1,000 bp, with signed r. `r2=None`
+        uses each named chromosome's own `t_far_of`; the default remains 0.8. The result reports
+        the request scalar in `r2_min` and every threshold in `r2_by_chromosome`. Given the
         `release` the keys come from, the join guard runs first (`_joined`)."""
         self._joined(release)
         with self._reader.request():
@@ -171,6 +173,8 @@ class LDStore:
         release: FormHolder | None = None,
     ) -> Clumps:
         """Clump `alids` by `score`: join at r̂² > r2, within kb × 1,000 bp, as plink2 does.
+        The required `r2` may be None to use each named chromosome's own `t_far_of`; the result
+        reports the request scalar in `r2` and every threshold in `r2_by_chromosome`.
         Given `p` (one p-value per ALID) with `p1` and `p2`, as plink2's `--clump-p1` and
         `--clump-p2`: only a hit with p < p1 may lead, one with p < p2 may join, and one with
         p >= p2 is named in `Clumps.above_p2`; the three are given together or not at all.

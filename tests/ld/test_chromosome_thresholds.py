@@ -7,11 +7,13 @@ from typing import Any
 import numpy as np
 import pytest
 from store_copies import TEST_STORE
-from test_genotype_masks import X_POSITIONS, Y_POSITIONS, Y_T_FAR, masked
+from test_genotype_masks import X_POSITIONS, Y_POSITIONS, Y_T_FAR
 from test_partner_row_reads import counted_reads
 
 import ogquery.ld
 from ogquery.ld.store import StoreReader
+
+pytest_plugins = ("test_genotype_masks",)
 
 
 def _assert_clumps_equal(actual: Any, expected_parts: tuple[Any, ...]) -> None:
@@ -55,7 +57,9 @@ def test_clump_none_uses_each_masked_chromosome_s_own_t_far(masked: Any) -> None
 def _assert_proxies_equal(actual: Any, expected_parts: tuple[Any, ...]) -> None:
     for column, values in actual.columns().items():
         np.testing.assert_array_equal(
-            values, np.concatenate([getattr(part, column) for part in expected_parts]), err_msg=column
+            values,
+            np.concatenate([getattr(part, column) for part in expected_parts]),
+            err_msg=column,
         )
     assert actual.absent == tuple(key for part in expected_parts for key in part.absent)
 

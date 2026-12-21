@@ -62,7 +62,11 @@ def proxies(reader: Reader, alids: Sequence[str], *, r2: float | None, kb: float
         query_r2 = None
 
     owner, partner, r = _partner_rows(reader, queries, chrom)
-    minimum = r2 if query_r2 is None else query_r2[owner]
+    if query_r2 is None:
+        assert r2 is not None
+        minimum: float | npt.NDArray[np.float64] = r2
+    else:
+        minimum = query_r2[owner]
     keep = (r * r >= minimum) & (partner != queries[owner])
     owner, partner, r = owner[keep], partner[keep], r[keep]
     distance = np.abs(reader.loci_of(partner)[1] - query_position[owner])
