@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 import support
+from test_genotype_masks import Y_POSITIONS, masked
 
 import ogquery.ld
 
@@ -79,3 +80,21 @@ def test_region_over_far_carries_the_limit(store: Any) -> None:
     assert error.limit_value == store.provenance["far_bp"]
     assert error.requested == 10_000_002
     assert error.chromosome is None
+
+
+@pytest.mark.genotype
+@pytest.mark.parametrize("query", ["clump", "proxies"])
+def test_masked_chromosome_refusal_carries_its_own_limit(masked: Any, query: str) -> None:
+    names = [f"Y:{position}:A:C" for position in Y_POSITIONS]
+    with pytest.raises(ogquery.ld.Refusal) as refused:
+        if query == "clump":
+            masked.clump(names, np.ones(len(names)), r2=0.05, kb=5000)
+        else:
+            masked.proxies(names, r2=0.05, kb=5000)
+
+    error = refused.value
+    assert error.reason is ogquery.ld.RefusalReason.THRESHOLD_BELOW_T_FAR
+    assert error.limit == "t_far"
+    assert error.limit_value == masked.provenance["chromosomes"]["Y"]["t_far"] == 0.2
+    assert error.requested == 0.05
+    assert error.chromosome == "Y"
