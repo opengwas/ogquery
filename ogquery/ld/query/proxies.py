@@ -13,14 +13,16 @@ from ogquery.ld.query.reader import Reader
 from ogquery.ld.query.requests import (
     absent_chromosomes,
     judge_chromosomes,
+    own_r2_by_chromosome,
     published_t_far,
+    r2_by_chromosome,
     window_before_lookup,
     window_of,
 )
 from ogquery.ld.query.results import Proxies
 
 
-def proxies(reader: Reader, alids: Sequence[str], *, r2: float, kb: float) -> Proxies:
+def proxies(reader: Reader, alids: Sequence[str], *, r2: float | None, kb: float) -> Proxies:
     """Every partner of each present ALID within kb × 1,000 bp with r̂² ≥ r2 (ogld#6).
 
     Judged by `ogquery.ld.query.requests.window_of` before a key is looked up
@@ -36,7 +38,11 @@ def proxies(reader: Reader, alids: Sequence[str], *, r2: float, kb: float) -> Pr
     §8.3). A row asked for twice is answered twice, and the reader filters on the positions it
     keeps, so the only string read is the ALIDs of the proxies kept.
     """
-    early = window_before_lookup(reader, r2=r2, kb=kb)
+    if r2 is None:
+        reader.require_partner_rows()
+        early = None
+    else:
+        early = window_before_lookup(reader, r2=r2, kb=kb)
     found = reader.rows_of(alids)
     absent = tuple(alid for alid, row in zip(alids, found, strict=True) if row < 0)
     present = [alid for alid, row in zip(alids, found, strict=True) if row >= 0]
@@ -46,11 +52,24 @@ def proxies(reader: Reader, alids: Sequence[str], *, r2: float, kb: float) -> Pr
     # masked Store first, so a request a masked chromosome refuses is refused naming that
     # chromosome's t_far, as a Store of it alone names it, though the Store's own would refuse it.
     named = [*chrom.tolist(), *absent_chromosomes(reader, absent)]
-    judge_chromosomes(reader, named, r2=r2, kb=kb)
-    window = window_of(reader, r2=r2, kb=kb) if early is None else early
+    if r2 is None:
+        thresholds, window = own_r2_by_chromosome(reader, named, kb=kb)
+        names, inverse = np.unique(chrom, return_inverse=True)
+        distinct_r2 = np.array([thresholds[str(c)] for c in names], dtype=np.float64)
+        query_r2 = distinct_r2[inverse]
+    else:
+        judge_chromosomes(reader, named, r2=r2, kb=kb)
+        window = window_of(reader, r2=r2, kb=kb) if early is None else early
+        thresholds = r2_by_chromosome(reader, named, r2)
+        query_r2 = None
 
     owner, partner, r = _partner_rows(reader, queries, chrom)
-    keep = (r * r >= r2) & (partner != queries[owner])
+    if query_r2 is None:
+        assert r2 is not None
+        minimum: float | npt.NDArray[np.float64] = r2
+    else:
+        minimum = query_r2[owner]
+    keep = (r * r >= minimum) & (partner != queries[owner])
     owner, partner, r = owner[keep], partner[keep], r[keep]
     distance = np.abs(reader.loci_of(partner)[1] - query_position[owner])
     keep = distance <= window
@@ -72,6 +91,7 @@ def proxies(reader: Reader, alids: Sequence[str], *, r2: float, kb: float) -> Pr
         r2_min=r2,
         window_bp=window,
         t_far=published_t_far(reader, named),
+        r2_by_chromosome=thresholds,
     )
 
 

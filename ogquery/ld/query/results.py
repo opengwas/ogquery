@@ -88,8 +88,10 @@ class LDMatrixByChromosome(LDMatrix):
 class Proxies:
     """Every proxy of each query variant: one row per (query, proxy) pair (ld-store §9).
 
-    A proxy is another Variant Set variant within the window with r̂² ≥ `r2_min`; a
-    variant is never its own proxy. Rows are grouped by query in request order, then by
+    A proxy is another Variant Set variant within the window whose r̂² reaches the query
+    chromosome's threshold in `r2_by_chromosome`; a variant is never its own proxy. `r2_min` is
+    the requested scalar, or None when each chromosome's own t_far was requested. Rows are grouped
+    by query in request order, then by
     r² descending, distance ascending and proxy key. `r` is signed for each variant's ALT in a
     CPRA store (format 0.3.0) and for its A1 in a sorted one (ld-store §3); `distance` is
     |position difference| in bp.
@@ -101,9 +103,10 @@ class Proxies:
     r2: npt.NDArray[np.float64]
     distance: npt.NDArray[np.int64]
     absent: tuple[str, ...]
-    r2_min: float
+    r2_min: float | None
     window_bp: float
     t_far: float
+    r2_by_chromosome: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         check_columns(self)
@@ -122,7 +125,9 @@ class Clumps:
     In request order. `lead` is the ALID of the clump the variant joined (its own for a
     lead) and `r` its signed r with that lead (1 for a lead). Clumping is strongest
     score first, ties by genomic order then ALID, and a variant joins the strongest lead
-    it reaches at r̂² > `r2` and distance < `window_bp`, as plink2 does.
+    it reaches at r̂² above its chromosome's threshold in `r2_by_chromosome` and distance
+    < `window_bp`, as plink2 does. `r2` is the requested scalar, or None when each chromosome's
+    own t_far was requested.
 
     Given p-values (`LDStore.clump`'s `p`, `p1`, `p2`) a variant has a row only if it clumped.
     `above_p2` names the requested variants with p >= p2, which plink2 leaves out, and `unled`
@@ -137,10 +142,11 @@ class Clumps:
     lead: npt.NDArray[np.str_]
     r: npt.NDArray[np.float64]
     absent: tuple[str, ...]
-    r2: float
+    r2: float | None
     window_bp: float
     above_p2: tuple[str, ...] = ()
     unled: tuple[str, ...] = ()
+    r2_by_chromosome: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         check_columns(self)

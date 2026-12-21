@@ -127,14 +127,30 @@ class RefusalReason(StrEnum):
 class Refusal(Exception):
     """A request the LD Store declines rather than answer approximately (ld-store §9).
 
-    It carries its `reason`. It is never replaced by a partial or approximate answer:
-    that is the wrong answer that looks like a right one (ADR 0087).
+    It carries its `reason`; for a limit refusal, `limit` names the recorded limit crossed,
+    `limit_value` its value, `requested` the request's value in the same unit, and `chromosome`
+    the restricted chromosome whose own limit applied. All four are None for an invalid request.
+    It is never replaced by a partial or approximate answer: that is the wrong answer that looks
+    like a right one (ADR 0087).
     """
 
-    def __init__(self, reason: RefusalReason, detail: str) -> None:
+    def __init__(
+        self,
+        reason: RefusalReason,
+        detail: str,
+        *,
+        limit: str | None = None,
+        limit_value: float | int | None = None,
+        requested: float | int | None = None,
+        chromosome: str | None = None,
+    ) -> None:
         super().__init__(f"refused ({reason.value}): {detail}")
         self.reason = reason
         self.detail = detail
+        self.limit = limit
+        self.limit_value = limit_value
+        self.requested = requested
+        self.chromosome = chromosome
 
 
 class InputError(ValueError):
@@ -156,6 +172,10 @@ class Decision:
     refusal: RefusalReason | None
     detail: str
     window_bp: float
+    limit: str | None = None
+    limit_value: float | int | None = None
+    requested: float | int | None = None
+    chromosome: str | None = None
 
     @property
     def answered(self) -> bool:
@@ -164,7 +184,14 @@ class Decision:
     def raise_if_refused(self) -> None:
         """Raise the `Refusal` this decision names; return quietly when it is answered."""
         if self.refusal is not None:
-            raise Refusal(self.refusal, self.detail)
+            raise Refusal(
+                self.refusal,
+                self.detail,
+                limit=self.limit,
+                limit_value=self.limit_value,
+                requested=self.requested,
+                chromosome=self.chromosome,
+            )
 
 
 def judge_request(*, r2: float, kb: float, t_far: float, near_bp: int, far_bp: int) -> Decision:
@@ -264,7 +291,14 @@ def _judged_window(
         detail = (
             f"a {window:,.0f} bp window reaches past {far_bp:,} bp, where pairs are Not Measured"
         )
-        return Decision(RefusalReason.WINDOW_OVER_FAR, detail, window)
+        return Decision(
+            RefusalReason.WINDOW_OVER_FAR,
+            detail,
+            window,
+            limit="far_bp",
+            limit_value=far_bp,
+            requested=window,
+        )
     return _threshold(
         r2=r2, window=window, t_far=t_far, near_bp=near_bp, t_partner=t_partner, store=store
     )
@@ -289,7 +323,14 @@ def _threshold(
             f"r2={r2} is below t_far={t_far}: beyond {near_bp:,} bp the store holds only the Bound "
             f"r² < t_far for unstored pairs, which does not decide r̂² ≥ r2"
         )
-        return Decision(RefusalReason.THRESHOLD_BELOW_T_FAR, detail, window)
+        return Decision(
+            RefusalReason.THRESHOLD_BELOW_T_FAR,
+            detail,
+            window,
+            limit="t_far",
+            limit_value=t_far,
+            requested=r2,
+        )
     if t_partner is not None and window <= near_bp and r2 < t_partner:
         detail = (
             f"r2={r2} is below the t_partner={t_partner} {store} records, over a window within "
@@ -298,7 +339,14 @@ def _threshold(
             f"{t_partner}, or read a store derived at a lower Partner Threshold "
             "(ld-store §9; partner-rows §8.1)"
         )
-        return Decision(RefusalReason.THRESHOLD_BELOW_T_PARTNER, detail, window)
+        return Decision(
+            RefusalReason.THRESHOLD_BELOW_T_PARTNER,
+            detail,
+            window,
+            limit="t_partner",
+            limit_value=t_partner,
+            requested=r2,
+        )
     return Decision(None, "answered", window)
 
 
@@ -316,5 +364,12 @@ def judge_region(*, radius: int, far_bp: int) -> Decision:
     width = 2 * radius
     if width > far_bp:
         detail = f"a region {width:,} bp wide is wider than the {far_bp:,} bp the store measured"
-        return Decision(RefusalReason.REGION_OVER_FAR, detail, width)
+        return Decision(
+            RefusalReason.REGION_OVER_FAR,
+            detail,
+            width,
+            limit="far_bp",
+            limit_value=far_bp,
+            requested=width,
+        )
     return Decision(None, "answered", width)

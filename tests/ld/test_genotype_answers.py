@@ -25,13 +25,16 @@ pytestmark = pytest.mark.genotype
 
 EXPECTED_ARRAYS, EXPECTED_VALUES = genotype_answers.load()
 EMPTY_SINCE_964AC1B2 = {"above_p2", "unled"}
+ABSENT_SINCE_964AC1B2 = {"r2_by_chromosome"}
 
 
 def _equal(name: str, found: tuple[dict[str, Any], dict[str, Any]]) -> None:
     arrays, values = found
     # `Clumps.above_p2` and `unled` (opengwas/ogquery#41) did not exist at `964ac1b2`; empty, as
-    # they are without p-values, they add nothing to its answer.
+    # they are without p-values, they add nothing to its answer. Nor did the threshold report
+    # (opengwas/ogquery#60); its addition does not alter the arrays or the explicit scalar.
     values = {k: v for k, v in values.items() if k not in EMPTY_SINCE_964AC1B2 or v != []}
+    values = {k: v for k, v in values.items() if k not in ABSENT_SINCE_964AC1B2}
     assert values == EXPECTED_VALUES[name]
     expected = {
         key.removeprefix(name + "/"): array
