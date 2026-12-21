@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 import support
-from test_genotype_masks import Y_POSITIONS, masked
+from test_genotype_masks import Y_POSITIONS, masked  # noqa: F401 -- fixture, used by name
 
 import ogquery.ld
 
@@ -84,7 +84,9 @@ def test_region_over_far_carries_the_limit(store: Any) -> None:
 
 @pytest.mark.genotype
 @pytest.mark.parametrize("query", ["clump", "proxies"])
-def test_masked_chromosome_refusal_carries_its_own_limit(masked: Any, query: str) -> None:
+def test_masked_chromosome_refusal_carries_its_own_limit(
+    masked: Any, query: str  # noqa: F811 -- imported fixture
+) -> None:
     names = [f"Y:{position}:A:C" for position in Y_POSITIONS]
     with pytest.raises(ogquery.ld.Refusal) as refused:
         if query == "clump":

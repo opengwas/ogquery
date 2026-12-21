@@ -127,8 +127,11 @@ class RefusalReason(StrEnum):
 class Refusal(Exception):
     """A request the LD Store declines rather than answer approximately (ld-store §9).
 
-    It carries its `reason`. It is never replaced by a partial or approximate answer:
-    that is the wrong answer that looks like a right one (ADR 0087).
+    It carries its `reason`; for a limit refusal, `limit` names the recorded limit crossed,
+    `limit_value` its value, `requested` the request's value in the same unit, and `chromosome`
+    the restricted chromosome whose own limit applied. All four are None for an invalid request.
+    It is never replaced by a partial or approximate answer: that is the wrong answer that looks
+    like a right one (ADR 0087).
     """
 
     def __init__(
