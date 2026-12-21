@@ -329,7 +329,14 @@ def _threshold(
             f"{t_partner}, or read a store derived at a lower Partner Threshold "
             "(ld-store §9; partner-rows §8.1)"
         )
-        return Decision(RefusalReason.THRESHOLD_BELOW_T_PARTNER, detail, window)
+        return Decision(
+            RefusalReason.THRESHOLD_BELOW_T_PARTNER,
+            detail,
+            window,
+            limit="t_partner",
+            limit_value=t_partner,
+            requested=r2,
+        )
     return Decision(None, "answered", window)
 
 

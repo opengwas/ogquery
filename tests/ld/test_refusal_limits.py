@@ -33,3 +33,20 @@ def test_threshold_below_t_far_carries_the_limit(store: Any, query: str) -> None
     assert error.limit_value == store.provenance["t_far"]
     assert error.requested == 0.01
     assert error.chromosome is None
+
+
+@pytest.mark.parametrize("query", ["clump", "proxies"])
+def test_threshold_below_t_partner_carries_the_limit(store: Any, query: str) -> None:
+    names = support.alids(support.passing_rows()[:1])
+    with pytest.raises(ogquery.ld.Refusal) as refused:
+        if query == "clump":
+            store.clump(names, [1.0], r2=0.001, kb=3000)
+        else:
+            store.proxies(names, r2=0.001, kb=3000)
+
+    error = refused.value
+    assert error.reason is ogquery.ld.RefusalReason.THRESHOLD_BELOW_T_PARTNER
+    assert error.limit == "t_partner"
+    assert error.limit_value == store.provenance["t_partner"]
+    assert error.requested == 0.001
+    assert error.chromosome is None
