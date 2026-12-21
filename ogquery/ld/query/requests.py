@@ -100,6 +100,10 @@ def judge_chromosomes(reader: Reader, chromosomes: Iterable[str], *, r2: float, 
                 decision.refusal,
                 f"chromosome {chrom}, read from its own sample mask: {decision.detail}",
                 decision.window_bp,
+                limit=decision.limit,
+                limit_value=decision.limit_value,
+                requested=decision.requested,
+                chromosome=chrom if decision.limit == "t_far" else None,
             ).raise_if_refused()
 
 
