@@ -90,7 +90,9 @@ SURFACE: dict[str, tuple[Callable[..., Any], str]] = {
     ),
     "ogquery.ld.Refusal": (
         ogquery.ld.Refusal,
-        "(reason: 'RefusalReason', detail: 'str') -> 'None'",
+        "(reason: 'RefusalReason', detail: 'str', *, limit: 'str | None' = None, "
+        "limit_value: 'float | int | None' = None, requested: 'float | int | None' = None, "
+        "chromosome: 'str | None' = None) -> 'None'",
     ),
     "ogquery.identity.normalise_chromosome": (
         identity.normalise_chromosome,
