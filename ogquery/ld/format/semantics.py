@@ -361,5 +361,12 @@ def judge_region(*, radius: int, far_bp: int) -> Decision:
     width = 2 * radius
     if width > far_bp:
         detail = f"a region {width:,} bp wide is wider than the {far_bp:,} bp the store measured"
-        return Decision(RefusalReason.REGION_OVER_FAR, detail, width)
+        return Decision(
+            RefusalReason.REGION_OVER_FAR,
+            detail,
+            width,
+            limit="far_bp",
+            limit_value=far_bp,
+            requested=width,
+        )
     return Decision(None, "answered", width)

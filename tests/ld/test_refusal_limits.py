@@ -67,3 +67,15 @@ def test_window_over_far_carries_the_limit(store: Any, query: str) -> None:
     assert error.limit_value == store.provenance["far_bp"]
     assert error.requested == 10_001_000
     assert error.chromosome is None
+
+
+def test_region_over_far_carries_the_limit(store: Any) -> None:
+    with pytest.raises(ogquery.ld.Refusal) as refused:
+        store.region("22", 30_000_000, 5_000_001)
+
+    error = refused.value
+    assert error.reason is ogquery.ld.RefusalReason.REGION_OVER_FAR
+    assert error.limit == "far_bp"
+    assert error.limit_value == store.provenance["far_bp"]
+    assert error.requested == 10_000_002
+    assert error.chromosome is None
