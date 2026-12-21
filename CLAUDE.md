@@ -26,6 +26,14 @@ than degrade quietly, and never substitute a default for missing data.
   `tests/contract/README.md` says how to refresh it from opengwasdb. The LD test data
   (`tests/ld/data/`, `tests/ld/testdata.py`) is the same: `tests/ld/README.md`.
 
+## Performance is the product
+
+ogquery exists to make large GWAS summary data fast to read: **correct but slow is a
+defect.** Batch reads and never make a round trip per Analysis or per variant; open each
+array once and read each plane once, in bands; vectorise with numpy; parallel by default.
+Small fixtures prove logic, not speed: state a budget and measure it on the largest real
+Store. See [opengwasdb's rule](https://github.com/opengwas/opengwasdb/blob/main/CONTRIBUTING.md#performance-is-the-product).
+
 ## Environment
 
 ```bash
