@@ -75,6 +75,41 @@ def test_proxies_none_uses_each_masked_chromosome_s_own_t_far(masked: Any) -> No
     assert actual.t_far == max(masked.t_far_of("X"), Y_T_FAR)
 
 
+def test_proxies_none_equals_the_test_store_s_explicit_t_far() -> None:
+    store = ogquery.ld.open(TEST_STORE)
+    rows = np.arange(1056, dtype=np.int64)[::11]
+    alids = store._reader.alids_of(rows).tolist()
+    expected = store.proxies(alids, r2=store.t_far, kb=3000)
+
+    actual = store.proxies(alids, r2=None, kb=3000)
+
+    _assert_proxies_equal(actual, (expected,))
+    assert actual.r2_min is None
+    assert actual.r2_by_chromosome == {"21": store.t_far, "22": store.t_far}
+    assert actual.t_far == expected.t_far
+
+
+@pytest.mark.genotype
+@pytest.mark.parametrize("query", ["clump", "proxies"])
+@pytest.mark.parametrize("requested", [None, 0.8])
+def test_the_report_names_present_and_absent_chromosomes_at_the_requested_r2(
+    masked: Any, query: str, requested: float | None
+) -> None:
+    alids = [f"X:{X_POSITIONS[0]}:A:C", "Y:1:A:C"]
+    if query == "clump":
+        actual = masked.clump(alids, [2.0, 1.0], r2=requested, kb=5000)
+        assert actual.r2 is requested
+    else:
+        actual = masked.proxies(alids, r2=requested, kb=5000)
+        assert actual.r2_min is requested
+    expected = 0.8 if requested is not None else None
+    assert actual.r2_by_chromosome == {
+        "X": masked.t_far_of("X") if expected is None else expected,
+        "Y": Y_T_FAR if expected is None else expected,
+    }
+    assert actual.absent == ("Y:1:A:C",)
+
+
 def test_clump_none_equals_the_test_store_s_explicit_t_far() -> None:
     store = ogquery.ld.open(TEST_STORE)
     rows = np.arange(1056, dtype=np.int64)[::7]
