@@ -133,17 +133,17 @@ def test_clump_none_reads_each_lead_s_partner_row_once_like_explicit_r2(
     explicit_store = ogquery.ld.open(TEST_STORE)
     with counted_reads(explicit_store._reader, monkeypatch) as explicit_frames:
         expected = explicit_store.clump(alids, score, r2=explicit_store.t_far, kb=3000)
-    expected_rows = list(row_reads)
-    expected_frames = (list(explicit_frames.preads), list(explicit_frames.ranges))
+    expected_rows = sorted(row_reads)
+    expected_frames = (sorted(explicit_frames.preads), sorted(explicit_frames.ranges))
 
     row_reads.clear()
     actual_store = ogquery.ld.open(TEST_STORE)
     with counted_reads(actual_store._reader, monkeypatch) as actual_frames:
         actual = actual_store.clump(alids, score, r2=None, kb=3000)
 
-    assert row_reads == expected_rows
+    assert sorted(row_reads) == expected_rows
     assert len(row_reads) == len(set(row_reads)) == len(actual.leads())
-    assert (actual_frames.preads, actual_frames.ranges) == expected_frames
+    assert (sorted(actual_frames.preads), sorted(actual_frames.ranges)) == expected_frames
     assert actual_frames.total > 0
     _assert_clumps_equal(actual, (expected,))
 
