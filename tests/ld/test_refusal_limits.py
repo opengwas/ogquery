@@ -1,0 +1,35 @@
+"""A Refusal carries the recorded limit a request crossed (ogquery#61)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import numpy as np
+import pytest
+import support
+
+import ogquery.ld
+
+
+@pytest.fixture(scope="module")
+def store() -> Iterator[Any]:
+    with ogquery.ld.open(support.TEST_STORE) as opened:
+        yield opened
+
+
+@pytest.mark.parametrize("query", ["clump", "proxies"])
+def test_threshold_below_t_far_carries_the_limit(store: Any, query: str) -> None:
+    names = support.alids(support.passing_rows()[:1])
+    with pytest.raises(ogquery.ld.Refusal) as refused:
+        if query == "clump":
+            store.clump(names, [1.0], r2=0.01, kb=5000)
+        else:
+            store.proxies(names, r2=0.01, kb=5000)
+
+    error = refused.value
+    assert error.reason is ogquery.ld.RefusalReason.THRESHOLD_BELOW_T_FAR
+    assert error.limit == "t_far"
+    assert error.limit_value == store.provenance["t_far"]
+    assert error.requested == 0.01
+    assert error.chromosome is None
