@@ -98,7 +98,7 @@ Declared = Literal["a1", "a2"] | None
 def align(
     genome: AlignGenome,
     chrom: Sequence[str] | npt.NDArray[np.object_],
-    pos: npt.ArrayLike,
+    pos: npt.ArrayLike | Sequence[int | None],
     a1: Sequence[str] | npt.NDArray[np.object_],
     a2: Sequence[str] | npt.NDArray[np.object_],
     ref: Sequence[str | None] | npt.NDArray[np.object_] | None = None,
@@ -149,7 +149,9 @@ def align(
     return out.alignment()
 
 
-def _positions(pos: npt.ArrayLike) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_]]:
+def _positions(
+    pos: npt.ArrayLike | Sequence[int | None],
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_]]:
     """``pos`` as int64 and a mask of the rows whose position is missing (0 stands in there).
     Integers; floats that are whole or NaN; a masked array; ints and None. Else `TypeError`."""
     masked: npt.NDArray[np.bool_] | None = None
@@ -167,11 +169,12 @@ def _positions(pos: npt.ArrayLike) -> tuple[npt.NDArray[np.int64], npt.NDArray[n
             raise TypeError("pos must be whole numbers (or NaN for missing), not fractions")
         values = np.where(missing, 0, values)
     elif kind == "O":
-        missing = np.asarray([v is None for v in values.tolist()], dtype=bool)
-        if not all(isinstance(v, (int, np.integer)) and not isinstance(v, bool)
-                   for v in values[~missing].tolist()):
+        missing = np.asarray(values == None, dtype=bool)  # noqa: E711 (elementwise)
+        held = np.asarray(values[~missing].tolist())  # one conversion, in C
+        if held.dtype.kind not in "iu" and held.size:
             raise TypeError("pos must hold integers or None")
-        values = np.where(missing, 0, values)
+        values = np.zeros(len(values), dtype=np.int64)
+        values[~missing] = held
     else:
         raise TypeError(f"pos must be integers, not {values.dtype}")
     if masked is not None:

@@ -239,7 +239,9 @@ def test_a_missing_position_wins_over_a_bad_allele(genome: ByteGenome) -> None:
 
 
 def test_a_non_whole_position_is_a_type_error(genome: ByteGenome) -> None:
-    for pos in ([1.5, np.nan], [1, "2"], np.array([1.0, np.inf])):
+    bad = ([1.5, np.nan], [1, "2"], [True, None], [1, "2", None], [1, 2.0, None],
+           np.array([1.0, np.inf]))
+    for pos in bad:
         with pytest.raises(TypeError):
             align(genome, ["1", "1"], pos, ["G", "G"], ["A", "A"])
     assert _one(genome, "1", 1, "G", "A") == ("ok", "1:1:G:A", "G", "A", False)
