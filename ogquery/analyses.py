@@ -217,6 +217,10 @@ class AnalysesIndex:
             self._reference_ns[stores_n] = sizes
         return self._reference_ns[stores_n]
 
+    def analysis_id_of(self, index: int) -> str:
+        """Analysis `index`'s id."""
+        return self._by_index[index]["analysis_id"]
+
     def describe_reference_n(self, index: int, *, stores_n: bool) -> str:
         """Analysis `index`'s id and what its reference N is read from, for a refusal."""
         row = self._by_index[index]

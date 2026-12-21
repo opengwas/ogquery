@@ -384,7 +384,18 @@ class MissingSampleSize(ValueError):
     at the row's score is past a float64, so its `effective_n` cannot be stated. Completion
     refuses such an Analysis, so a Store holding one is damaged; the read stops rather than
     return NaN or infinity where a number was owed, or a reference N the completion did not
-    apply (opengwasdb#556, #579)."""
+    apply (opengwasdb#556, #579).
+
+    `analysis_ids` is every such Analysis, in the order the read met them (the message
+    abbreviates; this does not); `fields` is what a reader of the contract compares."""
+
+    def __init__(self, message: str, analysis_ids: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.analysis_ids = tuple(analysis_ids)
+
+    @property
+    def fields(self) -> dict[str, object]:
+        return {"analysis_ids": list(self.analysis_ids)}
 
 
 class InvalidAssociations(ValueError):
@@ -639,11 +650,15 @@ class Associations(Mapping[str, np.ndarray]):
         return replace(self, r2_code=np.full(self.count, R2_NONE, dtype=np.uint8))
 
     def with_sample_sizes(
-        self, sample_sizes: np.ndarray, analysis_id: Callable[[int], str] | None = None
+        self,
+        sample_sizes: np.ndarray,
+        analysis_id: Callable[[int], str] | None = None,
+        analysis_name: Callable[[int], str] | None = None,
     ) -> Associations:
         """The same rows with each Analysis's reference N (indexed by `analysis_index`, NaN
         where it records none positive; `AnalysesIndex.reference_ns`), so `effective_n` can be
-        read. `analysis_id` names an Analysis in a refusal.
+        read. `analysis_id` describes an Analysis in a refusal's message; `analysis_name` gives
+        its bare id for `MissingSampleSize.analysis_ids` (its index, as text, where absent).
 
         Refuses, by name, an imputed row whose Analysis has no positive reference N, or whose
         `effective_n` at the row's own score (`effective_n_of`) is past a float64: never
@@ -670,7 +685,8 @@ class Associations(Mapping[str, np.ndarray]):
                 "else sample_size), or one whose effective_n at a returned row's score is past "
                 f"a float64, so their effective_n cannot be stated (analysis_index "
                 f"(analysis_id): {named}); a Reference-Completed Store never completes such "
-                "an Analysis"
+                "an Analysis",
+                tuple(analysis_name(a) if analysis_name is not None else str(a) for a in which),
             )
         return replace(self, sample_sizes=sizes)
 
