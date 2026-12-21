@@ -101,9 +101,10 @@ class Proxies:
     r2: npt.NDArray[np.float64]
     distance: npt.NDArray[np.int64]
     absent: tuple[str, ...]
-    r2_min: float
+    r2_min: float | None
     window_bp: float
     t_far: float
+    r2_by_chromosome: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         check_columns(self)
@@ -137,8 +138,9 @@ class Clumps:
     lead: npt.NDArray[np.str_]
     r: npt.NDArray[np.float64]
     absent: tuple[str, ...]
-    r2: float
+    r2: float | None
     window_bp: float
+    r2_by_chromosome: Mapping[str, float] = field(default_factory=dict)
     above_p2: tuple[str, ...] = ()
     unled: tuple[str, ...] = ()
 

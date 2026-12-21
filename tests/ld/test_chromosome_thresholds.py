@@ -1,0 +1,50 @@
+"""Each chromosome's own Far Threshold for a threshold-free clump or proxies request (#60)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pytest
+from test_genotype_masks import X_POSITIONS, Y_POSITIONS, Y_T_FAR, masked
+
+import ogquery.ld
+
+pytestmark = pytest.mark.genotype
+
+
+def _assert_clumps_equal(actual: Any, expected_parts: tuple[Any, ...]) -> None:
+    """Rows equal the independent explicit calls, without depending on part concatenation order."""
+    expected = {
+        str(alid): (chrom, position, score, lead, r)
+        for part in expected_parts
+        for alid, chrom, position, score, lead, r in zip(
+            part.alid, part.chrom, part.position, part.score, part.lead, part.r, strict=True
+        )
+    }
+    assert len(actual) == len(expected)
+    for alid, chrom, position, score, lead, r in zip(
+        actual.alid, actual.chrom, actual.position, actual.score, actual.lead, actual.r, strict=True
+    ):
+        want = expected[str(alid)]
+        assert (str(chrom), int(position), float(score), str(lead)) == (
+            str(want[0]), int(want[1]), float(want[2]), str(want[3])
+        )
+        np.testing.assert_array_equal(r, want[4])
+
+
+def test_clump_none_uses_each_masked_chromosome_s_own_t_far(masked: Any) -> None:
+    x = [f"X:{p}:A:C" for p in X_POSITIONS]
+    y = [f"Y:{p}:A:C" for p in Y_POSITIONS]
+    alids = [*x, *y]
+    score = np.arange(len(alids), 0, -1.0)
+    expected = (
+        masked.clump(x, score[: len(x)], r2=masked.t_far_of("X"), kb=5000),
+        masked.clump(y, score[len(x) :], r2=Y_T_FAR, kb=5000),
+    )
+
+    actual = masked.clump(alids, score, r2=None, kb=5000)
+
+    _assert_clumps_equal(actual, expected)
+    assert actual.r2 is None
+    assert actual.r2_by_chromosome == {"X": masked.t_far_of("X"), "Y": Y_T_FAR}

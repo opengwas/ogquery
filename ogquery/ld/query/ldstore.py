@@ -163,7 +163,7 @@ class LDStore:
         alids: Sequence[str],
         score: npt.ArrayLike,
         *,
-        r2: float,
+        r2: float | None,
         kb: float,
         p: npt.ArrayLike | None = None,
         p1: float | None = None,

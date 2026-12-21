@@ -103,6 +103,48 @@ def judge_chromosomes(reader: Reader, chromosomes: Iterable[str], *, r2: float, 
             ).raise_if_refused()
 
 
+def own_r2_by_chromosome(
+    reader: Reader, chromosomes: Iterable[str], *, kb: float
+) -> tuple[Mapping[str, float], float]:
+    """Each named chromosome's own t_far, judged for this request, and its window.
+
+    The mapping follows the store's chromosome order. Every chromosome is judged once by the
+    ordinary Partner Rows rule at its own threshold; an empty request is judged at the store's.
+    """
+    named = {str(c) for c in chromosomes}
+    held = [c for c in reader.chromosomes if c in named]
+    if not held:
+        return {}, window_of(reader, r2=float(reader.provenance["t_far"]), kb=kb)
+    t_partner = reader.require_partner_rows()
+    p = reader.provenance
+    thresholds: dict[str, float] = {}
+    window: float | None = None
+    for chrom in held:
+        r2 = reader.t_far_of(chrom)
+        decision = judge_partner_request(
+            r2=r2,
+            kb=kb,
+            t_far=r2,
+            near_bp=p["near_bp"],
+            far_bp=p["far_bp"],
+            t_partner=t_partner,
+            store=f"{reader.location}, chromosome {chrom}",
+        )
+        decision.raise_if_refused()
+        thresholds[chrom] = r2
+        window = decision.window_bp
+    assert window is not None
+    return thresholds, window
+
+
+def r2_by_chromosome(
+    reader: Reader, chromosomes: Iterable[str], r2: float
+) -> Mapping[str, float]:
+    """The explicit r² for every chromosome the request names, in store order."""
+    named = {str(c) for c in chromosomes}
+    return {chrom: r2 for chrom in reader.chromosomes if chrom in named}
+
+
 def published_t_far(reader: Reader, chromosomes: Iterable[str]) -> float:
     """The t_far a result over `chromosomes` publishes: the largest of theirs, which bounds every
     unstored pair of each, or the store's own when there are none (opengwasdb#538)."""

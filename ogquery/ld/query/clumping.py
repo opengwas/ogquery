@@ -10,7 +10,7 @@ reader's bounded pool, and the answer is the same at any number of them (§9.2).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -23,6 +23,8 @@ from ogquery.ld.query.reader import Reader
 from ogquery.ld.query.requests import (
     absent_chromosomes,
     judge_chromosomes,
+    own_r2_by_chromosome,
+    r2_by_chromosome,
     window_before_lookup,
     window_of,
 )
@@ -34,7 +36,7 @@ def clump(
     alids: Sequence[str],
     score: npt.ArrayLike,
     *,
-    r2: float,
+    r2: float | None,
     kb: float,
     p: npt.ArrayLike | None = None,
     p1: float | None = None,
@@ -67,7 +69,11 @@ def clump(
     more than once must give the same p each time. Given none of the three, nothing here differs
     from a clump that never heard of p.
     """
-    early = window_before_lookup(reader, r2=r2, kb=kb)
+    if r2 is None:
+        reader.require_partner_rows()
+        early = None
+    else:
+        early = window_before_lookup(reader, r2=r2, kb=kb)
     scores = _checked_score(score, len(alids))
     with_p = not (p is None and p1 is None and p2 is None)
     p_values = _checked_p_values(p, p1, p2, len(alids)) if with_p else None
@@ -92,15 +98,22 @@ def clump(
     # Judged by every chromosome the request names, its Absent keys' too; in a masked Store before
     # the Store's own t_far, so a masked chromosome's refusal names its t_far (opengwasdb#538).
     # Before any p filter: a hit the p filter drops still names its chromosome.
-    judge_chromosomes(reader, [*chrom.tolist(), *absent_chromosomes(reader, absent)], r2=r2, kb=kb)
-    window = window_of(reader, r2=r2, kb=kb) if early is None else early
+    named = [*chrom.tolist(), *absent_chromosomes(reader, absent)]
+    if r2 is None:
+        thresholds, window = own_r2_by_chromosome(reader, named, kb=kb)
+    else:
+        judge_chromosomes(reader, named, r2=r2, kb=kb)
+        window = window_of(reader, r2=r2, kb=kb) if early is None else early
+        thresholds = r2_by_chromosome(reader, named, r2)
     if p_values is not None:
         assert p1 is not None and p2 is not None
         return _clump_with_p(
             reader, names, scores, p_values[present], absent, hits, first, back, strength,
-            chrom, position, p1=p1, p2=p2, r2=r2, window=window,
+            chrom, position, p1=p1, p2=p2, r2=r2, thresholds=thresholds, window=window,
         )  # fmt: skip
-    lead, r_lead = _components(reader, hits, strength, chrom, position, r2=r2, window=window)
+    lead, r_lead = _components(
+        reader, hits, strength, chrom, position, thresholds=thresholds, window=window
+    )
     return Clumps(
         alid=names,
         chrom=chrom[back],
@@ -111,6 +124,7 @@ def clump(
         absent=absent,
         r2=r2,
         window_bp=window,
+        r2_by_chromosome=thresholds,
     )
 
 
@@ -129,7 +143,8 @@ def _clump_with_p(
     *,
     p1: float,
     p2: float,
-    r2: float,
+    r2: float | None,
+    thresholds: Mapping[str, float],
     window: float,
 ) -> Clumps:
     """`clump` given p-values: each hit has one p, only p < p1 may lead, p < p2 may join, p >= p2
@@ -144,7 +159,7 @@ def _clump_with_p(
         strength[kept],
         chrom[kept],
         position[kept],
-        r2=r2,
+        thresholds=thresholds,
         window=window,
         may_lead=hit_p[kept] < p1,
     )
@@ -165,6 +180,7 @@ def _clump_with_p(
         absent=absent,
         r2=r2,
         window_bp=window,
+        r2_by_chromosome=thresholds,
         above_p2=above_p2,
         unled=unled,
     )
@@ -188,6 +204,7 @@ class _Component:
     local: npt.NDArray[np.int64]
     position: npt.NDArray[np.int64]
     score: npt.NDArray[np.float64]
+    r2: float
     may_lead: npt.NDArray[np.bool_] | None = None
 
 
@@ -198,7 +215,7 @@ def _components(
     chrom: npt.NDArray[np.str_],
     position: npt.NDArray[np.int64],
     *,
-    r2: float,
+    thresholds: Mapping[str, float],
     window: float,
     may_lead: npt.NDArray[np.bool_] | None = None,
 ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64]]:
@@ -229,15 +246,16 @@ def _components(
                 local_rows(rows[part], start),
                 position[part],
                 scores[part],
+                thresholds[str(name)],
                 None if may_lead is None else may_lead[part],
             )
             for part in np.split(members, cuts)
         )
     workers = reader._query_workers
     if workers == 1 or len(tasks) <= 1:
-        results = [_component(reader, task, r2=r2, window=window) for task in tasks]
+        results = [_component(reader, task, window=window) for task in tasks]
     else:
-        results = _pooled(reader, tasks, workers, r2=r2, window=window)
+        results = _pooled(reader, tasks, workers, window=window)
     for part, local, values in results:
         # With may_lead, a hit may be left with no lead (-1), which indexes nothing.
         lead[part] = part[local] if may_lead is None else np.where(local >= 0, part[local], -1)
@@ -250,7 +268,6 @@ def _pooled(
     tasks: list[_Component],
     workers: int,
     *,
-    r2: float,
     window: float,
 ) -> list[tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64]]]:
     """The tasks on `workers` threads, in task order (partner-rows §9.2).
@@ -260,7 +277,7 @@ def _pooled(
     finished (§8.2).
     """
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ogld_clump") as pool:
-        futures = [pool.submit(_component, reader, task, r2=r2, window=window) for task in tasks]
+        futures = [pool.submit(_component, reader, task, window=window) for task in tasks]
         try:
             return [future.result() for future in futures]
         except BaseException:
@@ -270,7 +287,7 @@ def _pooled(
 
 
 def _component(
-    reader: Reader, task: _Component, *, r2: float, window: float
+    reader: Reader, task: _Component, *, window: float
 ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64]]:
     """One component's greedy: each hit's lead, as an index into `task.rows`, and its signed r.
 
@@ -304,7 +321,7 @@ def _component(
             at, r = at[exists], r[exists]
             joins = (
                 (lead[at] < 0)
-                & (r * r > r2)
+                & (r * r > task.r2)
                 & (np.abs(task.position[at] - task.position[i]) < window)
             )
             at, r = at[joins], r[joins]
