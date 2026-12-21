@@ -103,6 +103,26 @@ def test_masked_chromosome_refusal_carries_its_own_limit(
 
 
 @pytest.mark.genotype
+@pytest.mark.parametrize("query", ["clump", "proxies"])
+@pytest.mark.parametrize(
+    ("r2", "kb", "limit"),
+    [(0.8, 10001, "far_bp"), (0.001, 1000, "t_partner")],
+)
+def test_masked_store_limit_refusal_has_no_chromosome(
+    masked: Any, query: str, r2: float, kb: int, limit: str  # noqa: F811 -- imported fixture
+) -> None:
+    names = [f"Y:{position}:A:C" for position in Y_POSITIONS]
+    with pytest.raises(ogquery.ld.Refusal) as refused:
+        if query == "clump":
+            masked.clump(names, np.ones(len(names)), r2=r2, kb=kb)
+        else:
+            masked.proxies(names, r2=r2, kb=kb)
+
+    assert refused.value.limit == limit
+    assert refused.value.chromosome is None
+
+
+@pytest.mark.genotype
 def test_masked_invalid_refusal_carries_no_chromosome(masked: Any) -> None:  # noqa: F811
     names = [f"Y:{position}:A:C" for position in Y_POSITIONS]
     with pytest.raises(ogquery.ld.Refusal) as refused:
