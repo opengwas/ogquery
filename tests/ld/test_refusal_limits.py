@@ -98,3 +98,18 @@ def test_masked_chromosome_refusal_carries_its_own_limit(masked: Any, query: str
     assert error.limit_value == masked.provenance["chromosomes"]["Y"]["t_far"] == 0.2
     assert error.requested == 0.05
     assert error.chromosome == "Y"
+
+
+def test_invalid_refusals_carry_no_limit(store: Any) -> None:
+    with pytest.raises(ogquery.ld.Refusal) as refused:
+        store.proxies(support.alids(support.passing_rows()[:1]), r2=1.5, kb=1000)
+
+    for error in (
+        refused.value,
+        ogquery.ld.Refusal(ogquery.ld.RefusalReason.INVALID, "invalid request"),
+    ):
+        assert error.reason is ogquery.ld.RefusalReason.INVALID
+        assert error.limit is None
+        assert error.limit_value is None
+        assert error.requested is None
+        assert error.chromosome is None
