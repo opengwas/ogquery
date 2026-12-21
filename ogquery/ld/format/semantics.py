@@ -288,7 +288,14 @@ def _judged_window(
         detail = (
             f"a {window:,.0f} bp window reaches past {far_bp:,} bp, where pairs are Not Measured"
         )
-        return Decision(RefusalReason.WINDOW_OVER_FAR, detail, window)
+        return Decision(
+            RefusalReason.WINDOW_OVER_FAR,
+            detail,
+            window,
+            limit="far_bp",
+            limit_value=far_bp,
+            requested=window,
+        )
     return _threshold(
         r2=r2, window=window, t_far=t_far, near_bp=near_bp, t_partner=t_partner, store=store
     )
