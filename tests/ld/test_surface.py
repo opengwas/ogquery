@@ -77,9 +77,9 @@ SURFACE: dict[str, tuple[Callable[..., Any], str]] = {
         "(alid: 'npt.NDArray[np.str_]', chrom: 'npt.NDArray[np.str_]', "
         "position: 'npt.NDArray[np.int64]', score: 'npt.NDArray[np.float64]', "
         "lead: 'npt.NDArray[np.str_]', r: 'npt.NDArray[np.float64]', absent: 'tuple[str, ...]', "
-        "r2: 'float | None', window_bp: 'float', "
-        "r2_by_chromosome: 'Mapping[str, float]' = <factory>, above_p2: 'tuple[str, ...]' = (), "
-        "unled: 'tuple[str, ...]' = ()) -> None",
+        "r2: 'float | None', window_bp: 'float', above_p2: 'tuple[str, ...]' = (), "
+        "unled: 'tuple[str, ...]' = (), "
+        "r2_by_chromosome: 'Mapping[str, float]' = <factory>) -> None",
     ),
     "ogquery.ld.Clumps.leads": (ogquery.ld.Clumps.leads, "(self) -> 'npt.NDArray[np.str_]'"),
     "ogquery.ld.Variants": (

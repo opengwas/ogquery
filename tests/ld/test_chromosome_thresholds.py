@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 from store_copies import TEST_STORE
-from test_genotype_masks import X_POSITIONS, Y_POSITIONS, Y_T_FAR
+from test_genotype_masks import X_POSITIONS, Y_POSITIONS, Y_T_FAR, _write_variants, write_store
 from test_partner_row_reads import counted_reads
 
 import ogquery.ld
@@ -161,6 +163,46 @@ def test_clump_none_has_the_same_answer_at_one_and_two_workers() -> None:
         np.testing.assert_array_equal(answers[1].columns()[column], values, err_msg=column)
     assert answers[0].r2_by_chromosome == answers[1].r2_by_chromosome
     assert answers[0].leads().tolist() == answers[1].leads().tolist()
+
+
+@pytest.mark.genotype
+@pytest.mark.parametrize("query", ["clump", "proxies"])
+def test_a_near_y_pair_between_the_store_and_y_thresholds_is_not_answered(
+    tmp_path: Path, query: str
+) -> None:
+    """Y's b/d r² is 1/9: the Store-wide filter wrongly keeps this Near Band pair."""
+    store_path = write_store(tmp_path)
+    y_positions = [15_000_000, 15_100_000, 15_200_000, 15_300_000]
+    x = [f"X:{p}:A:C" for p in X_POSITIONS]
+    y = [f"Y:{p}:A:C" for p in y_positions]
+    shutil.rmtree(store_path / "variants")
+    _write_variants(store_path, [*x, *y], [*X_POSITIONS, *y_positions])
+    b, d = y[1], y[3]
+    pair_r2 = (170 / 511) ** 2
+    with ogquery.ld.open(store_path) as masked:
+        assert y_positions[3] - y_positions[1] < masked.near_bp
+        assert masked.t_far < pair_r2 < Y_T_FAR
+        stored = masked.matrix([b, d])
+        np.testing.assert_allclose(stored.r, [[1.0, -170 / 511], [-170 / 511, 1.0]])
+        if query == "clump":
+            actual = masked.clump([b, d], [2.0, 1.0], r2=None, kb=5000)
+            assert actual.lead.tolist() == [b, d]
+            np.testing.assert_array_equal(actual.r, [1.0, 1.0])
+        else:
+            actual = masked.proxies([b], r2=None, kb=5000)
+            assert actual.proxy.tolist() == [y[0], y[2]]
+        assert actual.r2_by_chromosome == {"Y": Y_T_FAR}
+
+
+def test_clumps_positional_p_fields_keep_their_old_meaning() -> None:
+    alid = np.array(["22:1:A:C"])
+    actual = ogquery.ld.Clumps(
+        alid, np.array(["22"]), np.array([1]), np.array([1.0]), alid, np.ones(1),
+        (), 0.1, 1000.0, ("above",), ("unled",),
+    )
+    assert actual.r2_by_chromosome == {}
+    assert actual.above_p2 == ("above",)
+    assert actual.unled == ("unled",)
 
 
 def test_clump_none_equals_the_test_store_s_explicit_t_far() -> None:

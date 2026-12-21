@@ -144,9 +144,9 @@ class Clumps:
     absent: tuple[str, ...]
     r2: float | None
     window_bp: float
-    r2_by_chromosome: Mapping[str, float] = field(default_factory=dict)
     above_p2: tuple[str, ...] = ()
     unled: tuple[str, ...] = ()
+    r2_by_chromosome: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         check_columns(self)

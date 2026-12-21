@@ -54,7 +54,9 @@ def proxies(reader: Reader, alids: Sequence[str], *, r2: float | None, kb: float
     named = [*chrom.tolist(), *absent_chromosomes(reader, absent)]
     if r2 is None:
         thresholds, window = own_r2_by_chromosome(reader, named, kb=kb)
-        query_r2 = np.array([thresholds[str(c)] for c in chrom], dtype=np.float64)
+        names, inverse = np.unique(chrom, return_inverse=True)
+        distinct_r2 = np.array([thresholds[str(c)] for c in names], dtype=np.float64)
+        query_r2 = distinct_r2[inverse]
     else:
         judge_chromosomes(reader, named, r2=r2, kb=kb)
         window = window_of(reader, r2=r2, kb=kb) if early is None else early
