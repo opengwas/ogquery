@@ -88,7 +88,8 @@ opengwasdb #518's alignment tool, which adds `lift_failed` for its own lift. Mal
 `a2`, optionally a REF column) spelt as a Store spells them: its `cpra`, `ref`, `alt`,
 `effect_is_alt` (whether `a1` is ALT) and `status`, GRCh38, by `to_cpra` row for row. It adds to
 the **CPRA Status**' five `contig_not_primary` and `invalid_allele`, which `to_cpra` raises for
-as the caller's bug but a user's table is not. opengwasdb's `to-cpra` adds `lift_failed` for a
+as the caller's bug but a user's table is not, and `position_missing` for a row with no position
+(NaN, masked or None), which wins over every other status. opengwasdb's `to-cpra` adds `lift_failed` for a
 GRCh37 table's lift.
 _Avoid_: harmonisation (it is not allele harmonising: nothing is complemented or guessed).
 
