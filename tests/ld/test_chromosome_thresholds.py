@@ -6,11 +6,10 @@ from typing import Any
 
 import numpy as np
 import pytest
+from store_copies import TEST_STORE
 from test_genotype_masks import X_POSITIONS, Y_POSITIONS, Y_T_FAR, masked
 
 import ogquery.ld
-
-pytestmark = pytest.mark.genotype
 
 
 def _assert_clumps_equal(actual: Any, expected_parts: tuple[Any, ...]) -> None:
@@ -33,6 +32,7 @@ def _assert_clumps_equal(actual: Any, expected_parts: tuple[Any, ...]) -> None:
         np.testing.assert_array_equal(r, want[4])
 
 
+@pytest.mark.genotype
 def test_clump_none_uses_each_masked_chromosome_s_own_t_far(masked: Any) -> None:
     x = [f"X:{p}:A:C" for p in X_POSITIONS]
     y = [f"Y:{p}:A:C" for p in Y_POSITIONS]
@@ -48,3 +48,18 @@ def test_clump_none_uses_each_masked_chromosome_s_own_t_far(masked: Any) -> None
     _assert_clumps_equal(actual, expected)
     assert actual.r2 is None
     assert actual.r2_by_chromosome == {"X": masked.t_far_of("X"), "Y": Y_T_FAR}
+
+
+def test_clump_none_equals_the_test_store_s_explicit_t_far() -> None:
+    store = ogquery.ld.open(TEST_STORE)
+    rows = np.arange(1056, dtype=np.int64)[::7]
+    alids = store._reader.alids_of(rows).tolist()
+    score = np.abs(np.linspace(1.0, 6.0, len(alids)))
+    expected = store.clump(alids, score, r2=store.t_far, kb=3000)
+
+    actual = store.clump(alids, score, r2=None, kb=3000)
+
+    _assert_clumps_equal(actual, (expected,))
+    assert actual.absent == expected.absent
+    assert actual.r2 is None
+    assert actual.r2_by_chromosome == {"21": store.t_far, "22": store.t_far}
