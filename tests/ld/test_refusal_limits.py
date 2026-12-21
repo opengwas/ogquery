@@ -102,6 +102,20 @@ def test_masked_chromosome_refusal_carries_its_own_limit(
     assert error.chromosome == "Y"
 
 
+@pytest.mark.genotype
+def test_masked_invalid_refusal_carries_no_chromosome(masked: Any) -> None:  # noqa: F811
+    names = [f"Y:{position}:A:C" for position in Y_POSITIONS]
+    with pytest.raises(ogquery.ld.Refusal) as refused:
+        masked.proxies(names, r2=1.5, kb=5000)
+
+    error = refused.value
+    assert error.reason is ogquery.ld.RefusalReason.INVALID
+    assert error.limit is None
+    assert error.limit_value is None
+    assert error.requested is None
+    assert error.chromosome is None
+
+
 def test_invalid_refusals_carry_no_limit(store: Any) -> None:
     with pytest.raises(ogquery.ld.Refusal) as refused:
         store.proxies(support.alids(support.passing_rows()[:1]), r2=1.5, kb=1000)

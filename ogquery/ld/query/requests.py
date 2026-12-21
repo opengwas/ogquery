@@ -103,7 +103,7 @@ def judge_chromosomes(reader: Reader, chromosomes: Iterable[str], *, r2: float, 
                 limit=decision.limit,
                 limit_value=decision.limit_value,
                 requested=decision.requested,
-                chromosome=chrom,
+                chromosome=chrom if decision.limit is not None else None,
             ).raise_if_refused()
 
 
