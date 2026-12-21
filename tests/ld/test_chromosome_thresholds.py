@@ -8,8 +8,10 @@ import numpy as np
 import pytest
 from store_copies import TEST_STORE
 from test_genotype_masks import X_POSITIONS, Y_POSITIONS, Y_T_FAR, masked
+from test_partner_row_reads import counted_reads
 
 import ogquery.ld
+from ogquery.ld.store import StoreReader
 
 
 def _assert_clumps_equal(actual: Any, expected_parts: tuple[Any, ...]) -> None:
@@ -108,6 +110,53 @@ def test_the_report_names_present_and_absent_chromosomes_at_the_requested_r2(
         "Y": Y_T_FAR if expected is None else expected,
     }
     assert actual.absent == ("Y:1:A:C",)
+
+
+def test_clump_none_reads_each_lead_s_partner_row_once_like_explicit_r2(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = np.arange(1056, dtype=np.int64)[::7]
+    alids = ogquery.ld.open(TEST_STORE)._reader.alids_of(rows).tolist()
+    score = np.abs(np.linspace(1.0, 6.0, len(alids)))
+    row_reads: list[tuple[str, int]] = []
+    original = StoreReader.partner_row
+
+    def counted(self: StoreReader, chrom: str, local_row: int) -> Any:
+        row_reads.append((chrom, local_row))
+        return original(self, chrom, local_row)
+
+    monkeypatch.setattr(StoreReader, "partner_row", counted)
+    explicit_store = ogquery.ld.open(TEST_STORE)
+    with counted_reads(explicit_store._reader, monkeypatch) as explicit_frames:
+        expected = explicit_store.clump(alids, score, r2=explicit_store.t_far, kb=3000)
+    expected_rows = list(row_reads)
+    expected_frames = (list(explicit_frames.preads), list(explicit_frames.ranges))
+
+    row_reads.clear()
+    actual_store = ogquery.ld.open(TEST_STORE)
+    with counted_reads(actual_store._reader, monkeypatch) as actual_frames:
+        actual = actual_store.clump(alids, score, r2=None, kb=3000)
+
+    assert row_reads == expected_rows
+    assert len(row_reads) == len(set(row_reads)) == len(actual.leads())
+    assert (actual_frames.preads, actual_frames.ranges) == expected_frames
+    assert actual_frames.total > 0
+    _assert_clumps_equal(actual, (expected,))
+
+
+def test_clump_none_has_the_same_answer_at_one_and_two_workers() -> None:
+    rows = np.arange(1056, dtype=np.int64)[::7]
+    alids = ogquery.ld.open(TEST_STORE)._reader.alids_of(rows).tolist()
+    score = np.abs(np.linspace(1.0, 6.0, len(alids)))
+    answers = []
+    for workers in (1, 2):
+        store = ogquery.ld.open(TEST_STORE)
+        store._reader._set_query_workers(workers)
+        answers.append(store.clump(alids, score, r2=None, kb=100))
+    for column, values in answers[0].columns().items():
+        np.testing.assert_array_equal(answers[1].columns()[column], values, err_msg=column)
+    assert answers[0].r2_by_chromosome == answers[1].r2_by_chromosome
+    assert answers[0].leads().tolist() == answers[1].leads().tolist()
 
 
 def test_clump_none_equals_the_test_store_s_explicit_t_far() -> None:
