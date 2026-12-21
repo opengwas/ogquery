@@ -5,6 +5,11 @@ Read [CONTRIBUTING.md](./CONTRIBUTING.md) before making changes, and
 environment, and the checks before finishing. This file exists so that a session looking
 for `AGENTS.md` finds the same instruction rather than concluding there is none.
 
+## Performance is the product
+
+Correct but slow is a defect here: batch reads, open arrays once, parallel by default, and a budget
+measured on a real Store ([rule](https://github.com/opengwas/opengwasdb/blob/main/CONTRIBUTING.md#performance-is-the-product)). CLAUDE.md has the short form.
+
 ## How work moves
 
 Work on a feature branch and open a pull request against **`main`**. **Every pull
