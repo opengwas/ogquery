@@ -1,0 +1,1 @@
+A user's table can have a row with no position (NaN, a masked value or None). `align` now answers such a row with the new `AlignStatus.POSITION_MISSING` (`position_missing`) and no CPRA, instead of raising a `TypeError`; it takes whole-number float, masked-integer and int-or-None positions. Adding an `AlignStatus` member is breaking for code that matches on every status. (#68)

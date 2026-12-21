@@ -11,8 +11,9 @@ It never guesses and never complements. A row it cannot align gets an `AlignStat
 CPRA, ``ref``, ``alt`` or ``effect_is_alt`` (None, not False: a missing answer must not read
 as "A1 is not ALT"). A user's table is not the caller's bug, so a malformed allele or a
 contig no primary assembly holds is a status here, where `to_cpra` raises: `invalid_allele`
-and `contig_not_primary`. A primary contig the genome itself lacks, and a sequence that
-answers short, are the genome's fault, not the table's, and still raise.
+and `contig_not_primary`, and a missing position is `position_missing`. A primary contig
+the genome itself lacks, and a sequence that answers short, are the genome's fault, not the
+table's, and still raise.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ from ogquery.identity import (
 
 
 class AlignStatus(StrEnum):
-    """Whether `align` aligned a row, and if not, why. `CpraStatus`' five, and two of a
+    """Whether `align` aligned a row, and if not, why. `CpraStatus`' five, and three of a
     table's own."""
 
     OK = CpraStatus.OK.value
@@ -57,6 +58,8 @@ class AlignStatus(StrEnum):
     #: An allele is empty or not A/C/G/T, the two alleles are alike (ignoring case), or the
     #: declared reference is neither of them.
     INVALID_ALLELE = "invalid_allele"
+    #: The row's position is missing (NaN, masked or None): nothing about it can be judged.
+    POSITION_MISSING = "position_missing"
 
 
 class AlignGenome(ReferenceSequence, SnvGenome, Protocol):
@@ -103,8 +106,9 @@ def align(
     """Align a table of variants to ``genome`` (GRCh38): one `Alignment` row per input row.
 
     ``chrom`` holds each row's chromosome as spelt (``chr1``, ``1``, ``23``, ``MT``),
-    ``pos`` its 1-based position (integers; anything else is a `TypeError`: a column of the
-    wrong type is the caller's bug), ``a1`` its effect allele and ``a2`` its other allele.
+    ``pos`` its 1-based position (integers; or whole-number floats, a masked array or ints and None,
+    where a missing one is `POSITION_MISSING`; anything else is a `TypeError`: a column of the wrong
+    type is the caller's bug), ``a1`` its effect allele and ``a2`` its other allele.
     ``ref`` is the table's own REF column, or None where it has none: each row's entry is the
     allele the table declares the reference (upper- or lower-case), and None or the empty
     string where that row declares none. An entry that equals neither ``a1`` nor ``a2`` is
@@ -116,10 +120,7 @@ def align(
     raise. A primary contig ``genome`` does not hold raises `ContigNotHeld`.
     """
     n = len(chrom)
-    positions = np.asarray(pos)
-    if positions.dtype.kind not in "iu":
-        raise TypeError(f"pos must be integers, not {positions.dtype}")
-    positions = positions.astype(np.int64, copy=False)
+    positions, missing = _positions(pos)
     columns = {"pos": positions, "a1": a1, "a2": a2}
     if ref is not None:
         columns["ref"] = ref  # type: ignore[assignment]
@@ -130,6 +131,8 @@ def align(
     labels = _labels(chrom)
     primary = np.asarray([label is not None for label in labels], dtype=bool)
     out.fail(~primary, AlignStatus.CONTIG_NOT_PRIMARY)
+    out.fail(missing, AlignStatus.POSITION_MISSING)  # wins: no site, no judging the alleles
+    primary &= ~missing
     first, second, declared = _alleles(a1, a2, ref, n)
     clean = _clean_snvs(first, second, declared)
     fast = primary & clean
@@ -144,6 +147,36 @@ def align(
         out.one(i, _align_one(genome, str(labels[i]), int(positions[i]),
                               str(a1[i]), str(a2[i]), None if ref is None else ref[i]))
     return out.alignment()
+
+
+def _positions(pos: npt.ArrayLike) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_]]:
+    """``pos`` as int64 and a mask of the rows whose position is missing (0 stands in there).
+    Integers; floats that are whole or NaN; a masked array; ints and None. Else `TypeError`."""
+    masked: npt.NDArray[np.bool_] | None = None
+    if isinstance(pos, np.ma.MaskedArray):
+        masked = np.ma.getmaskarray(pos)
+        pos = pos.data
+    values = np.asarray(pos)
+    kind = values.dtype.kind
+    if kind in "iu":
+        missing = np.zeros(len(values), dtype=bool)
+    elif kind == "f":
+        missing = np.isnan(values)
+        held = values[~missing]
+        if not (np.isfinite(held).all() and (held == np.floor(held)).all()):
+            raise TypeError("pos must be whole numbers (or NaN for missing), not fractions")
+        values = np.where(missing, 0, values)
+    elif kind == "O":
+        missing = np.asarray([v is None for v in values.tolist()], dtype=bool)
+        if not all(isinstance(v, (int, np.integer)) and not isinstance(v, bool)
+                   for v in values[~missing].tolist()):
+            raise TypeError("pos must hold integers or None")
+        values = np.where(missing, 0, values)
+    else:
+        raise TypeError(f"pos must be integers, not {values.dtype}")
+    if masked is not None:
+        missing = missing | masked
+    return values.astype(np.int64), missing
 
 
 def _ascii(alleles: npt.NDArray[np.str_]) -> npt.NDArray[np.uint8]:
