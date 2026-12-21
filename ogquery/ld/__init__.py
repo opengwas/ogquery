@@ -7,8 +7,8 @@ surface (opengwasdb's `docs/spec/ld-store.md` §8, §9):
     store = ogquery.ld.open(path_or_url, cache_bytes=None)  # LDStore; keeps 4 GiB of chunks
     store.matrix(alids, fill=None)                  # LDMatrix: signed r, NaN where unstored
     store.region(chrom, centre, radius, fill=None)  # LDMatrix; radius ≤ far_bp / 2
-    store.proxies(alids, r2=0.8, kb=10_000)         # Proxies
-    store.clump(alids, score, r2=..., kb=...)       # Clumps
+    store.proxies(alids, r2=0.8, kb=10_000)         # Proxies; r2=None uses each chromosome's
+    store.clump(alids, score, r2=..., kb=...)       # Clumps; own t_far, reported per chromosome
     store.variants_in(chrom, start, stop)           # Variants; count_in is its length
     store.has(alids)                                # bool per ALID
 

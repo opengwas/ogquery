@@ -45,13 +45,14 @@ SURFACE: dict[str, tuple[Callable[..., Any], str]] = {
     ),
     "ogquery.ld.LDStore.proxies": (
         ogquery.ld.LDStore.proxies,
-        "(self, alids: 'Sequence[str]', *, r2: 'float' = 0.8, kb: 'float' = 10000, "
+        "(self, alids: 'Sequence[str]', *, r2: 'float | None' = 0.8, kb: 'float' = 10000, "
         "release: 'FormHolder | None' = None) -> 'Proxies'",
     ),
     "ogquery.ld.LDStore.clump": (
         ogquery.ld.LDStore.clump,
-        "(self, alids: 'Sequence[str]', score: 'npt.ArrayLike', *, r2: 'float', kb: 'float', "
-        "p: 'npt.ArrayLike | None' = None, p1: 'float | None' = None, p2: 'float | None' = None, "
+        "(self, alids: 'Sequence[str]', score: 'npt.ArrayLike', *, r2: 'float | None', "
+        "kb: 'float', p: 'npt.ArrayLike | None' = None, p1: 'float | None' = None, "
+        "p2: 'float | None' = None, "
         "release: 'FormHolder | None' = None) -> 'Clumps'",
     ),
     "ogquery.ld.LDMatrix": (
@@ -68,15 +69,17 @@ SURFACE: dict[str, tuple[Callable[..., Any], str]] = {
         "(query: 'npt.NDArray[np.str_]', proxy: 'npt.NDArray[np.str_]', "
         "r: 'npt.NDArray[np.float64]', r2: 'npt.NDArray[np.float64]', "
         "distance: 'npt.NDArray[np.int64]', "
-        "absent: 'tuple[str, ...]', r2_min: 'float', window_bp: 'float', t_far: 'float') -> None",
+        "absent: 'tuple[str, ...]', r2_min: 'float | None', window_bp: 'float', t_far: 'float', "
+        "r2_by_chromosome: 'Mapping[str, float]' = <factory>) -> None",
     ),
     "ogquery.ld.Clumps": (
         ogquery.ld.Clumps,
         "(alid: 'npt.NDArray[np.str_]', chrom: 'npt.NDArray[np.str_]', "
         "position: 'npt.NDArray[np.int64]', score: 'npt.NDArray[np.float64]', "
         "lead: 'npt.NDArray[np.str_]', r: 'npt.NDArray[np.float64]', absent: 'tuple[str, ...]', "
-        "r2: 'float', window_bp: 'float', above_p2: 'tuple[str, ...]' = (), "
-        "unled: 'tuple[str, ...]' = ()) -> None",
+        "r2: 'float | None', window_bp: 'float', above_p2: 'tuple[str, ...]' = (), "
+        "unled: 'tuple[str, ...]' = (), "
+        "r2_by_chromosome: 'Mapping[str, float]' = <factory>) -> None",
     ),
     "ogquery.ld.Clumps.leads": (ogquery.ld.Clumps.leads, "(self) -> 'npt.NDArray[np.str_]'"),
     "ogquery.ld.Variants": (
