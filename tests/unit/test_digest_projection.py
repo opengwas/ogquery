@@ -590,3 +590,45 @@ def test_effective_n_follows_the_projected_analysis_index(
             for a, c in zip((own_ids[int(i)] for i in own.analysis_index), own.r2_code, strict=True)
         ],
     )
+
+
+# ── an adapter's rows are projected before their fields are collected ────────
+
+
+def _with_a_pruned_note(path: Path) -> Any:
+    """The release at `path` read through an adapter whose variant table holds one more row,
+    a variant no reference holds, the only row with an optional `note` field."""
+    q = digests.open_query(path)
+    base = type(q)
+
+    def variants_table(self: Any) -> dict[int, dict[str, Any]]:
+        table = dict(base.variants_table(self))
+        last = max(table)
+        extra = dict(table[last])
+        key = "cpra" if "cpra" in extra else "alid"
+        extra[key] = "22:1:A:C"
+        extra["note"] = "only on a pruned variant"
+        table[last + 1] = extra
+        return table
+
+    q.__class__ = type("Noted", (base,), {"variants_table": variants_table})
+    return q
+
+
+@pytest.mark.parametrize("name", ["dense_completed", "hybrid_completed"])
+def test_a_pruned_variant_s_optional_field_adds_no_column(name: str) -> None:
+    """The adapter's extra row is not the reference's, so it is pruned: its `note` must not
+    become a column of None on every row the reference keeps, which the base lacks."""
+    path = RELEASES / name
+    reference = reference_for(path)
+    projected = []
+    for q in (digests.open_query(path), _with_a_pruned_note(path)):
+        with q:
+            variants, analyses = digests.variant_columns(q), q.analyses_table()
+            table, _ = digests._Projector(reference, variants, analyses).tables(
+                variants, analyses
+            )
+        projected.append(table)
+    base, noted = projected
+    assert "note" not in noted.columns
+    assert list(noted.columns) == list(base.columns) and len(noted) == len(base)

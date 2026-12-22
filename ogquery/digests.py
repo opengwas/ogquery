@@ -639,7 +639,11 @@ class _Projector:
 
     def columns(self, table: VariantColumns) -> VariantColumns:
         """`rows` of a variant table's columns: the rows the reference holds, at its index,
-        ascending; of two rows at one index the later, as `rows` keeps it."""
+        ascending; of two rows at one index the later, as `rows` keeps it. A table made from
+        an adapter's rows (`VariantColumns.of_table`) is projected as rows, and its columns
+        collected from the rows kept: a field only a pruned row holds is no column."""
+        if table._rows is not None:
+            return VariantColumns.of_table(self.rows(table._rows, self.variants, "variant_index"))
         at = self.variants[table.index]
         kept = np.flatnonzero(at >= 0)
         order = kept[np.argsort(at[kept], kind="stable")]
