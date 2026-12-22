@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 import numpy as np
+import pytest
 from forking import needs_fork
 
 from ogquery import banded
@@ -73,4 +74,48 @@ def test_a_worker_lost_mid_read_fails_the_read() -> None:
     assert time.monotonic() - started < 30
     assert len(raised) == 1 and isinstance(raised[0], banded.WorkerLost), raised
     assert "rows" in str(raised[0]) and "exited" in str(raised[0])
+    assert not [p for p in multiprocessing.active_children() if p.is_alive()]
+
+
+@needs_fork
+def test_a_worker_killed_holding_the_result_lock_fails_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker killed as it sends its band -- the result queue's lock taken, never let go
+    -- fails the read within a bound: the cleanup kills the other workers and never waits
+    on that lock, as `Pool.terminate` would, for ever."""
+    import multiprocessing.pool
+    import os
+    import signal
+    import threading
+
+    held: dict[str, Any] = {}
+    real = multiprocessing.pool.worker
+
+    def worker(inqueue: Any, outqueue: Any, *args: Any, **kwargs: Any) -> Any:
+        held["outqueue"] = outqueue
+        return real(inqueue, outqueue, *args, **kwargs)
+
+    monkeypatch.setattr(multiprocessing.pool, "worker", worker)
+
+    def read(band: tuple[int, int]) -> np.ndarray:
+        if band[0] == 3:
+            held["outqueue"]._wlock.acquire()
+            os.kill(os.getpid(), signal.SIGKILL)
+        time.sleep(0.05)
+        return np.full(4, band[0])
+
+    raised: list[BaseException] = []
+
+    def walk() -> None:
+        try:
+            list(banded.pooled(read, [(i, i + 1) for i in range(12)], 2))
+        except BaseException as error:  # the assertion below names it
+            raised.append(error)
+
+    thread = threading.Thread(target=walk, daemon=True)
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive(), "the cleanup waits on the lock the lost worker held"
+    assert len(raised) == 1 and isinstance(raised[0], banded.WorkerLost), raised
     assert not [p for p in multiprocessing.active_children() if p.is_alive()]

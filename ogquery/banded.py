@@ -26,6 +26,7 @@ from __future__ import annotations
 import multiprocessing
 import operator
 import os
+import signal
 import warnings
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -172,6 +173,39 @@ def _awaited(band: Band, result: Any, workers: list[Any]) -> Any:
     return result.get()
 
 
+#: Seconds a killed worker is given to be reaped (`_abandon`).
+REAP_WAIT = 5.0
+
+
+def _abandon(pool: Any, workers: list[Any]) -> None:
+    """End `pool` after one of `workers` was lost, taking none of its queues' locks: a
+    worker killed while it sent a band holds the result queue's for ever, and
+    `Pool.terminate` puts to that queue. The pool's threads are told to stop, so that none
+    starts a worker in place of those killed; every worker is killed by its process id and
+    reaped; and the pool's own cleanup, which would take that lock, is cancelled. Its
+    threads, blocked on the queues, end with the process (they are daemons)."""
+    from multiprocessing.pool import TERMINATE
+
+    pool._state = TERMINATE
+    pool._worker_handler._state = TERMINATE
+    pool._task_handler._state = TERMINATE
+    pool._result_handler._state = TERMINATE
+    pool._terminate.cancel()
+    for worker in workers:
+        if worker.is_alive() and worker.pid is not None:
+            try:
+                os.kill(worker.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    for worker in workers:
+        worker.join(REAP_WAIT)
+    # The worker handler may have started one in place of a lost worker before it stopped.
+    for worker in list(pool._pool):
+        if worker not in workers:
+            worker.kill()
+            worker.join(REAP_WAIT)
+
+
 #: Bands a pool's workers may hold read and not yet taken, per worker (`window`).
 WINDOW_PER_WORKER = 2
 
@@ -222,15 +256,20 @@ def pooled(
                 pending.append((following, pool.apply_async(_run, (following,))))
             yield band, found
             found = None
+    except WorkerLost:
+        # A lost worker may have died holding the result queue's lock, on which
+        # `terminate` would wait for ever: the pool is dismantled without it.
+        _abandon(pool, started)
+        raise
     except BaseException:
         # A worker's error, or a caller that stopped early: the rest is not read.
         pool.terminate()
+        pool.join()
         raise
     else:
         # Every band read: the workers end on their own, where `terminate` waits on the
         # task queue's lock for each (seconds a pool, opengwas/opengwasdb#599).
         pool.close()
-    finally:
         pool.join()
 
 
