@@ -608,7 +608,7 @@ class RaggedCSRReader:
         slots: list[np.ndarray] = []
         found: list[np.ndarray] = []
         bands = _group_bands(groups, len(variant_index))
-        for _, (placed, positions) in pooled(place, bands, banded.DEFAULT_WORKERS):
+        for _, (placed, positions) in pooled(place, bands):
             slots.extend(placed)
             found.extend(positions)
         if not slots:
@@ -653,7 +653,7 @@ def _group_bands(groups: list[tuple[int, int, np.ndarray]], cells: int) -> list[
     if cells < banded.BANDED_CELLS or len(groups) == 1:
         return [(0, len(groups))]
     sizes = np.cumsum([end - start for start, end, _ in groups])
-    n_bands = min(len(groups), 4 * banded.DEFAULT_WORKERS)
+    n_bands = min(len(groups), 4 * banded.worker_count())
     cuts = np.searchsorted(sizes, sizes[-1] * np.arange(1, n_bands) / n_bands, side="right")
     edges = sorted({0, *cuts.tolist(), len(groups)})
     return list(zip(edges[:-1], edges[1:], strict=True))

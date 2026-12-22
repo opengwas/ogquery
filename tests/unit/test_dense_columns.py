@@ -15,6 +15,9 @@ The oracle is each Analysis read alone through the column reads the facade used 
 
 from __future__ import annotations
 
+import multiprocessing
+import os
+import threading
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -25,6 +28,7 @@ import numpy as np
 import pytest
 import zarr
 from contract_reader import BUNDLES, open_query
+from forking import FORK, WORKERS, needs_fork
 from release_edits import copy_release
 from store_reads import store_reads
 
@@ -53,8 +57,8 @@ def _rewrite(group: Any, name: str, values: np.ndarray, chunks: tuple[int, ...])
     made[...] = values
 
 
-def _regrouped(tmp_path: Path) -> Path:
-    release = copy_release(HYBRID, tmp_path)
+def _regrouped(tmp_path: Path, source: Path = HYBRID) -> Path:
+    release = copy_release(source, tmp_path)
     group = zarr.open_group(str(release / "dense" / "data.zarr"), mode="r+")
     z, eaf = np.asarray(group["z"][:]), np.asarray(group["eaf"][:])
     n_analyses = z.shape[1]
@@ -70,7 +74,7 @@ def _regrouped(tmp_path: Path) -> Path:
                     z[row, col] = Z_OVERFLOW
                     z_at.append(row * n_analyses + col)
     assert len(eaf_at) >= 6 and z_at, "the fixture holds associations at the edges"
-    for name in PLANES:
+    for name in (plane for plane in PLANES if plane in group):
         values = {"z": z, "eaf": eaf}.get(name)
         values = np.asarray(group[name][:]) if values is None else values
         _rewrite(group, name, values, (ROWS, min(COLS, values.shape[1])))
@@ -124,11 +128,12 @@ def test_the_fixture_has_two_column_groups_the_last_partial(regrouped: Path) -> 
         found = [q.analysis(a) for a in _ids(q)]
         on_panel = [q._panel_split(f.variant_index.astype(np.int64))[0] for f in found]
     assert all(f.count for f in found)
-    assert dense_columns.reads_in_parallel(q._dense._grid, 2), "several bands"
+    grid = q._dense._grid
+    assert len(banded.bands_of(grid.n_variants, banded.row_unit(grid._z.array))) > 1, "bands"
     assert any((~at).any() for at in on_panel), "an Analysis has Overflow rows"
 
 
-@pytest.mark.parametrize("workers", [1, 2], ids=["in-process", "forked"])
+@pytest.mark.parametrize("workers", WORKERS)
 @pytest.mark.parametrize(
     "cols", [[0, 1, 2, 3], [0, 2], [1], [2, 3]], ids=["all", "edges", "one", "across"]
 )
@@ -160,6 +165,7 @@ def test_the_exceptions_on_the_edges_are_read(regrouped: Path, serial: None) -> 
     assert all(np.nanmax(np.abs(np.asarray(f["z"]))) >= 70.0 for f in found)
 
 
+@needs_fork
 def test_one_analysis_read_on_forked_bands_answers_as_read_alone(
     regrouped: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -290,7 +296,7 @@ def test_the_variant_columns_are_the_variant_table() -> None:
 # ── n, scattered ─────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("workers", [1, 2], ids=["in-process", "forked"])
+@pytest.mark.parametrize("workers", WORKERS)
 def test_scattered_n_cells_read_by_band_are_the_coordinate_read(
     tmp_path: Path, workers: int
 ) -> None:
@@ -310,7 +316,7 @@ def test_scattered_n_cells_read_by_band_are_the_coordinate_read(
     assert _same(got, want)
 
 
-@pytest.mark.parametrize("workers", [1, 2], ids=["in-process", "forked"])
+@pytest.mark.parametrize("workers", WORKERS)
 @pytest.mark.parametrize("bounds", [(0, 1000), (7, 993), (0, 0), (40, 80)])
 def test_a_slice_read_by_band_is_the_slice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int, bounds: tuple[int, int]
@@ -363,3 +369,127 @@ def test_a_projected_walk_holds_one_answer_at_a_time(monkeypatch: pytest.MonkeyP
             asked += 1
         del arrays
     assert asked > 20
+
+
+# ── two releases read at once (opengwas/opengwasdb#599 round 4) ──────────────
+
+
+@needs_fork
+def test_two_releases_read_at_once_each_answer_their_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two threads each read a whole Analysis of its own release on forked bands, their pools
+    started together: each answer is its own release's, never the other's. Each pool's
+    workers are given their read; none is published where another read could take it."""
+    releases = [
+        _regrouped(tmp_path / "completed"),
+        _regrouped(tmp_path / "observed", BUNDLES["0.4.0"] / "releases" / "hybrid_observed"),
+    ]
+    monkeypatch.setattr(banded, "DEFAULT_WORKERS", 1)
+    alone = []
+    for release in releases:
+        with open_query(release) as q:
+            alone.append(dict(q.analysis(_ids(q)[0])))
+    assert not _same(alone[0]["z"], alone[1]["z"]), "the releases answer differently"
+
+    monkeypatch.setattr(banded, "DEFAULT_WORKERS", 2)
+    real = multiprocessing.get_context
+    together = threading.Barrier(2, timeout=60)
+
+    def meeting(method: str | None = None) -> Any:
+        if method == "fork":
+            together.wait()  # both reads have started; neither has forked
+        return real(method)
+
+    monkeypatch.setattr(multiprocessing, "get_context", meeting)
+    found: list[Any] = [None, None]
+
+    def read(k: int) -> None:
+        with open_query(releases[k]) as q:
+            assert dense_columns.reads_in_parallel(q._dense._grid)
+            try:
+                found[k] = dict(q.analysis(_ids(q)[0]))
+            except BaseException as error:  # the assertion below names it
+                found[k] = error
+
+    threads = [threading.Thread(target=read, args=(k,)) for k in (0, 1)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(120)
+    for k in (0, 1):
+        assert isinstance(found[k], dict), found[k]
+        for name, values in alone[k].items():
+            assert _same(values, found[k][name]), (releases[k].name, name)
+
+
+# ── the walk's worker budget (opengwas/opengwasdb#599 round 4) ───────────────
+
+
+def _tiers_rechunked(release: Path) -> Path:
+    """`release` with every top-hit tier array of both components cut into chunks of two
+    rows: a whole tier is several bands (`banded.read_slice`), as OGS-00011's are."""
+    for root in (release / "data.zarr", release / "dense" / "data.zarr"):
+        tiers = zarr.open_group(str(root), mode="r+")["top_hits"]
+        for _, tier in tiers.groups():
+            for name in [n for n, _ in tier.arrays() if n != "analysis_offsets"]:
+                values = np.asarray(tier[name][:])
+                _rewrite(tier, name, values, (2,))
+    return release
+
+
+@pytest.fixture
+def banded_everywhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every read that can be banded is: a whole tier, a scatter of `n` cells, the
+    Overflow's pair placement, each on several workers unless a budget says otherwise."""
+    monkeypatch.setattr(banded, "DEFAULT_WORKERS", 4)
+    monkeypatch.setattr(banded, "BANDED_SLICE", 1)
+    monkeypatch.setattr(banded, "BANDED_CELLS", 1)
+
+
+@pytest.fixture
+def forks(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Each fork this process makes from now on."""
+    made: list[int] = []
+    real = os.fork
+
+    def counted() -> int:
+        made.append(1)
+        return real()
+
+    monkeypatch.setattr(os, "fork", counted)
+    return made
+
+
+def test_a_walk_with_one_worker_forks_nothing(
+    tmp_path: Path, banded_everywhere: None, forks: list[int]
+) -> None:
+    """`workers=1` bounds every banded read of the walk -- the whole Analyses, each whole
+    top-hit tier of both components, `n`, the Overflow's placement -- to this process, on a
+    Hybrid whose grid and tiers are several bands each; given two, the same walk forks."""
+    release = _tiers_rechunked(_regrouped(tmp_path))
+    with open_query(release) as q:
+        reference = digests.reference_of(q)
+    forks.clear()
+    for _ in digests.projected_answers(release, reference, workers=1):
+        pass
+    digests.release_digests(release, workers=1)
+    assert forks == []
+    if FORK:
+        for _ in digests.projected_answers(release, reference, workers=2):
+            pass
+        assert forks, "the fixture's reads are banded"
+
+
+@pytest.mark.parametrize("workers", [0, -2, 1.5, True, "2"])
+def test_a_walk_refuses_a_worker_count_that_is_none(workers: Any) -> None:
+    """A worker count is a positive int: anything else is refused when the walk is asked
+    for, before the release is opened, never rounded or defaulted."""
+    with open_query(HYBRID) as q:
+        reference = digests.reference_of(q)
+    for walk in (
+        lambda: digests.projected_answers(HYBRID, reference, workers=workers),
+        lambda: digests.release_digests(HYBRID, workers=workers),
+    ):
+        with pytest.raises(ValueError, match="workers must be a positive int"):
+            walk()

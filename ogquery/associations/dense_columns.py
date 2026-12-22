@@ -20,7 +20,7 @@ component's `n` grid columns by band, as raw codes, which `DenseNGrid.read` deco
 it decodes the codes it reads itself.
 
 **Parallel by default.** The bands are independent, and decoding is CPU-bound: they are read
-on `banded.DEFAULT_WORKERS` forked processes (`ogquery.banded`), each band's columns sent back
+on `banded.worker_count()` forked processes (`ogquery.banded`), each band's columns sent back
 and put in place, so the result does not depend on the order the bands finish in.
 """
 
@@ -61,7 +61,7 @@ def chunk_groups(cols: Sequence[int], width: int) -> list[tuple[int, int, list[i
 def reads_in_parallel(reader: DenseGridReader, workers: int | None = None) -> bool:
     """Whether `read_columns` reads `reader`'s bands on several processes."""
     n_bands = -(-reader.n_variants // row_unit(reader._z.array))
-    return forkable(banded.DEFAULT_WORKERS if workers is None else workers, n_bands)
+    return forkable(banded.worker_count(workers), n_bands)
 
 
 # ── Z, EAF, SE and the mask ──────────────────────────────────────────────────
@@ -102,7 +102,7 @@ def read_columns(
     reader: DenseGridReader, cols: Sequence[int], *, workers: int | None = None
 ) -> dict[int, Column]:
     """Each of `cols`, every row, decoded: by band and chunk column group (module docstring),
-    each chunk of each plane read once, on `workers` processes (`banded.DEFAULT_WORKERS`)."""
+    each chunk of each plane read once, on `banded.worker_count(workers)` processes."""
     wanted = sorted({int(c) for c in cols})
     if not wanted:
         return {}
@@ -112,7 +112,7 @@ def read_columns(
     bands = bands_of(n_rows, row_unit(reader._z.array))
     parts: dict[int, list[Column]] = {col: [] for col in wanted}
     read = _bound(_band_columns, reader, groups)
-    for _, found in pooled(read, bands, banded.DEFAULT_WORKERS if workers is None else workers):
+    for _, found in pooled(read, bands, workers):
         for col, part in found.items():
             parts[col].append(part)
     return {col: _joined(pieces, n_rows) for col, pieces in parts.items()}
@@ -171,7 +171,7 @@ def read_n_columns(
     bands = bands_of(int(array.shape[0]), row_unit(array))
     parts: dict[int, list[np.ndarray]] = {col: [] for col in wanted}
     read = _bound(_band_n, array, groups)
-    for _, found in pooled(read, bands, banded.DEFAULT_WORKERS if workers is None else workers):
+    for _, found in pooled(read, bands, workers):
         for col, codes in found.items():
             parts[col].append(codes)
     return {col: np.concatenate(pieces) for col, pieces in parts.items()}
@@ -203,7 +203,7 @@ def read_n_cells(
 ) -> np.ndarray:
     """The raw codes of the `n` grid's cells ``(rows[i], cols[i])`` (its own column numbers),
     in their order: by band, each chunk column group of a band holding a cell read once, the
-    bands on `workers` processes (`banded.DEFAULT_WORKERS`). For a wide scatter of many cells -- a
+    bands on `banded.worker_count(workers)` processes. For a wide scatter of many cells -- a
     whole-release top-hit answer's -- in place of a coordinate read."""
     array = n_grid._array
     rows = np.asarray(rows, dtype=np.int64)
@@ -219,7 +219,7 @@ def read_n_cells(
         return _band_cells(array, sorted_rows, sorted_cols, width, band)
 
     out = np.empty(len(rows), dtype=array.dtype)
-    for band, codes in pooled(read, bands, banded.DEFAULT_WORKERS if workers is None else workers):
+    for band, codes in pooled(read, bands, workers):
         lo, hi = np.searchsorted(sorted_rows, list(band), side="left")
         out[order[lo:hi]] = codes
     return out

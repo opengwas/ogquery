@@ -83,6 +83,7 @@ from typing import Any, NamedTuple, cast
 
 import numpy as np
 
+from ogquery import banded
 from ogquery.analyses import UnknownAnalysisError
 from ogquery.associations import Associations
 from ogquery.associations.dense_columns import holding_analyses
@@ -1161,19 +1162,23 @@ def _walk(
         scope = getattr(type(q), "_answering_only", None)
         if scope is not None:
             q = scope(q, projector.analyses >= 0)
-    asked = list(questions(q, variants, path, reference))
+    with banded.budget(workers):
+        asked = list(questions(q, variants, path, reference))
     whole = [k for k, question in enumerate(asked) if _whole_analysis(question) is not None]
     with ExitStack() as held:
         for k, question in enumerate(asked):
-            if whole and k == whole[0]:
-                ids = [_whole_analysis(asked[at]) for at in whole]
-                held.enter_context(
-                    holding_analyses(q, [a for a in ids if a is not None], workers=workers)
-                )
-            try:
-                answer = question.ask()
-            except question.refusals as refused:
-                answer = refused
+            # Every read of the question within the walk's worker budget (`banded.budget`),
+            # set and reset around it: the budget is never left set while the caller runs.
+            with banded.budget(workers):
+                if whole and k == whole[0]:
+                    ids = [_whole_analysis(asked[at]) for at in whole]
+                    held.enter_context(
+                        holding_analyses(q, [a for a in ids if a is not None], workers=workers)
+                    )
+                try:
+                    answer = question.ask()
+                except question.refusals as refused:
+                    answer = refused
             if whole and k == whole[-1]:
                 held.close()
             if projector is None:
@@ -1268,6 +1273,8 @@ def release_answers(
     answer in canonical order, limited. Every digest the projection produces is stamped with
     the reference's index spaces, never the release's own. `workers` and `reference_ns` are
     `projected_answers`'."""
+    if workers is not None:
+        banded.checked_workers(workers)
     with _open(path, query, reference_ns) as q:
         own_variants = variant_columns(q)
         variants, analyses = own_variants, q.analyses_table()
@@ -1425,10 +1432,12 @@ def projected_answers(
     ask whole are read together, each chunk once (`dense_columns.holding_analyses`).
 
     **`workers`.** Every banded read of the walk -- the whole Analyses, a wide scatter of
-    `n` cells, a whole top-hit tier, the Overflow's pair placement -- runs on `workers`
-    forked processes (`banded.DEFAULT_WORKERS`, at most 16, unless given). A caller that
-    already runs several walks at once, on a pool of its own, gives each its share: 1 reads
-    in this process. The reads fall back to this process, in band order, by themselves
+    `n` cells, a whole top-hit tier, the Overflow's pair placement -- runs on at most
+    `workers` forked processes (`banded.budget`; `banded.DEFAULT_WORKERS`, at most 16,
+    unless given). A caller that already runs several walks at once, on a pool of its own,
+    gives each its share: 1 reads in this process, and forks nothing. `workers` is a
+    positive int; anything else is refused (`ValueError`) when the walk is asked for, before
+    the release is opened. The reads fall back to this process, in band order, by themselves
     where they cannot fork: on a platform without `fork`, and in a daemonic process (a
     `multiprocessing.Pool` worker, which cannot have children). Either way the answers are
     the same, byte for byte (`ogquery.banded`). The default is the module's at the moment
@@ -1438,6 +1447,18 @@ def projected_answers(
     applied, for a release that records none (`facade.query_release`): a release completed
     before `completion_reference_n` was written, whose rule the caller can state. A stated N
     the release contradicts is refused, and no other Analysis is given one."""
+    if workers is not None:
+        banded.checked_workers(workers)
+    return _projected_answers(path, reference, query, workers, reference_ns)
+
+
+def _projected_answers(
+    path: str | Path,
+    reference: Reference,
+    query: QueryOpener | None,
+    workers: int | None,
+    reference_ns: Mapping[str, float] | None,
+) -> Iterator[ProjectedAnswer]:
     with _open(path, query, reference_ns) as q:
         own_variants: Mapping[int, Mapping[str, Any]] = variant_columns(q)
         own_analyses = q.analyses_table()

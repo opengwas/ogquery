@@ -299,7 +299,7 @@ class DenseGridReader:
 
     def _analysis(self, cells: Cells) -> _Grid:
         """One column, every variant, in variant order: held (`hold`); read by band, the bands
-        on `banded.DEFAULT_WORKERS` processes, where they can be (`reads_in_parallel`); else read
+        on `banded.worker_count()` processes, where they can be (`reads_in_parallel`); else read
         as one column, which is faster than its bands read one after another."""
         col = int(cells.analysis_index)
         column = self._held.get(col)
