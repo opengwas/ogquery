@@ -15,10 +15,12 @@ import csv
 from collections.abc import ItemsView, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 from ogquery.encoding.plan import N_MAX
+from ogquery.error_pickling import reduce_error
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, ReleaseIdUnknown
 from ogquery.manifest import ReleaseScope, release_identity, release_scope_of
 
@@ -38,6 +40,10 @@ class UnknownAnalysisError(ValueError):
     @property
     def fields(self) -> dict[str, object]:
         return {"analysis_id": self.analysis_id}
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its args and attributes, not its __init__'s (`ogquery.error_pickling`).
+        return reduce_error(self)
 
 
 @dataclass(frozen=True)

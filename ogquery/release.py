@@ -36,6 +36,7 @@ import numpy as np
 from ogquery.arrays import open_group
 from ogquery.encoding.plan import UnsupportedEncoding
 from ogquery.enums import CompletionState, PrimaryStorageLayout
+from ogquery.error_pickling import reduce_error
 from ogquery.format import (
     LAST_0_2_FORMAT_VERSION,
     CpraNormalForm,
@@ -109,6 +110,10 @@ class VariantTableReaderRequired(ValueError):
             f"Store Variant Table. {remedy}, or pass open_release(..., legacy=...), as "
             "opengwasdb's open_store does"
         )
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its args and attributes, not its __init__'s (`ogquery.error_pickling`).
+        return reduce_error(self)
 
 
 def release_paths(path: Path) -> dict[str, Path]:

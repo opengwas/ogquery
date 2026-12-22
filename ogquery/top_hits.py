@@ -18,6 +18,7 @@ import zarr
 
 from ogquery.banded import read_slice
 from ogquery.encoding.plan import SCORE_ARRAY, mask_array_name
+from ogquery.error_pickling import reduce_error
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, require_space
 from ogquery.manifest import ReleaseScope, group_identity
 
@@ -56,6 +57,10 @@ class UnstoredThresholdError(ValueError):
     @property
     def fields(self) -> dict[str, object]:
         return {"threshold": self.threshold, "stored": self.stored}
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its args and attributes, not its __init__'s (`ogquery.error_pickling`).
+        return reduce_error(self)
 
 
 def index_tier(threshold: float, stored: Iterable[float] = TOP_HIT_THRESHOLDS) -> float | None:

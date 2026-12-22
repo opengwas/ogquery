@@ -28,6 +28,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Self
 
+from ogquery.error_pickling import reduce_error
+
 #: The axes an index numbers. A Hybrid's shared variant axis is `VARIANT`; the rows of its
 #: Dense Component's panel are `PANEL`, a different numbering of the same release.
 VARIANT = "variant"
@@ -114,6 +116,10 @@ class ReleaseMismatchError(ValueError):
                 else f"{what} is {expected} but this is {owner}"
             ) + "; an index cached from another space names a different Analysis or variant here"
         super().__init__(text)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its args and attributes, not its __init__'s (`ogquery.error_pickling`).
+        return reduce_error(self)
 
 
 def require_space(owner: IndexSpace, expected: IndexSpace | None, what: str) -> None:
