@@ -167,3 +167,23 @@ def test_info_refuses_a_release_whose_root_metadata_is_damaged(release: Path) ->
     """Refused (exit 3), as any release that cannot be opened is, not an internal error."""
     _truncate(release / "data.zarr/zarr.json")
     assert main(["info", "-s", str(release)]) == 3
+
+
+def test_a_truncated_variant_sidecar_is_unreadable(release: Path) -> None:
+    """A release's `.npy` file one byte short: numpy cannot map it."""
+    sidecar = release / "variant_cpra_keys.npy"
+    sidecar.write_bytes(sidecar.read_bytes()[:-1])
+    with pytest.raises(UnreadableRelease) as raised:
+        open_query(release)
+    assert isinstance(raised.value.__cause__, ValueError)
+    assert _posix(raised.value).endswith("variant_cpra_keys.npy")
+
+
+def test_a_manifest_that_is_not_utf_8_is_unreadable(release: Path) -> None:
+    manifest = release / "manifest.json"
+    manifest.write_bytes(b"\xff" + manifest.read_bytes())
+    with pytest.raises(UnreadableRelease) as raised:
+        open_query(release)
+    assert isinstance(raised.value.__cause__, UnicodeDecodeError)
+    assert _posix(raised.value).endswith("manifest.json")
+    assert main(["info", "-s", str(release)]) == 3
