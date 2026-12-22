@@ -91,6 +91,7 @@ from ogquery.encoding import codec
 from ogquery.guard import IndexSpace, ReleaseIdentity
 from ogquery.identity import VariantNormalisationError
 from ogquery.indexed import list_indexed_subsets
+from ogquery.opening import reading_release
 from ogquery.rho import OverflowOnlyAnalysisError
 from ogquery.top_hits import SharedTiers, UnstoredThresholdError, sharing
 from ogquery.variant_columns import VariantColumns
@@ -1196,9 +1197,14 @@ def _walk(
                 with banded.budget(workers), sharing(tiers):
                     if whole and k == whole[0]:
                         ids = [_whole_analysis(asked[at]) for at in whole]
-                        held.enter_context(
-                            holding_analyses(q, [a for a in ids if a is not None], workers=workers)
-                        )
+                        # The grouped read is the release's, as a question's is: its damage
+                        # is `UnreadableRelease`, read here or on workers (`banded._run`).
+                        with reading_release(path):
+                            held.enter_context(
+                                holding_analyses(
+                                    q, [a for a in ids if a is not None], workers=workers
+                                )
+                            )
                     try:
                         answer = question.ask()
                     except question.refusals as refused:
