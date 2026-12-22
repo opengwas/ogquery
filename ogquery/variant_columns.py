@@ -14,7 +14,7 @@ form; the values are the same objects' equals, column by column (`row`).
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 import numpy as np
@@ -32,9 +32,18 @@ class VariantColumns(Mapping[int, dict[str, Any]]):
     A row (`self[variant_index]`) is the dict `variants_table()` holds for it, made on demand.
     """
 
-    def __init__(self, index: np.ndarray, columns: dict[str, np.ndarray]) -> None:
+    def __init__(
+        self,
+        index: np.ndarray,
+        columns: dict[str, np.ndarray],
+        *,
+        text: Iterable[str] = (),
+    ) -> None:
         self.index = np.asarray(index, dtype=np.int64)
         self.columns = dict(columns)
+        #: The columns whose every value is a `str`, as their maker knows: a reader takes
+        #: them as they are, with no pass over the rows to check or convert them.
+        self.text = frozenset(name for name in text if name in self.columns)
         for name, values in self.columns.items():
             if len(values) != len(self.index):
                 raise ValueError(

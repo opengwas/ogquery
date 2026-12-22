@@ -968,7 +968,9 @@ class VariantAxis:
             )
             for name, pieces in parts.items()
         }
-        return VariantColumns(np.arange(self.n_variants, dtype=np.int64), columns)
+        # The identity fields an ALID or CPRA spells are `str` (`_identity_of`), every row.
+        text = [name for name in fields[1:] if name in IDENTITY_TEXT]
+        return VariantColumns(np.arange(self.n_variants, dtype=np.int64), columns, text=text)
 
     def rows_by_indices(
         self,
@@ -1417,6 +1419,12 @@ def _split_keys(
         return empty, np.empty(0, dtype="int64"), empty, empty
     parts = np.array([key.split(":") for key in keys], dtype=object)
     return parts[:, 0], parts[:, 1].astype("int64"), parts[:, 2], parts[:, 3]
+
+
+#: The fields `_identity_of` spells as `str`, every row.
+IDENTITY_TEXT = frozenset(
+    {"chromosome", "ref", "alt", "cpra", "effect_allele", "other_allele", "alid"}
+)
 
 
 def _identity_of(alids: np.ndarray, *, cpra: bool = False) -> dict[str, np.ndarray]:

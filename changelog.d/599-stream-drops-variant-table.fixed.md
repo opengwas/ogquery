@@ -1,0 +1,1 @@
+**A streamed walk lets go of the variant table (opengwas/opengwasdb#599).** `projected_answers` kept the table's first row, to tell a 0.4.0 table, as one-row views of every column, which kept every column of the whole table alive through the walk (3 GB on OGS-00011). The row is now copied.

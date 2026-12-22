@@ -67,3 +67,49 @@ def test_probed_keys_are_measured_together() -> None:
     assert digests._probed_columns(keys) == want
     wide = np.asarray(["1:5:A:é", "1:5:A:CC", "1:7:G:T"], dtype=object)
     assert np.array_equal(VariantKeys(wide, [0, 1, 2]).byte_lengths(), [8, 8, 7])
+
+
+def test_the_stream_keeps_no_view_of_the_variant_table() -> None:
+    """The first row the streamed walk keeps (`_first_rows`, as `_is_cpra` reads it) is a
+    copy: once the table is dropped, its arrays are freed, every one."""
+    import gc
+    import weakref
+
+    from ogquery.variant_columns import VariantColumns
+
+    columns = {
+        "cpra": np.asarray(["1:5:A:C", "1:6:G:T", "2:7:C:A"], dtype=object),
+        "chromosome": np.asarray(["1", "1", "2"], dtype=object),
+        "position": np.asarray([5, 6, 7], dtype=np.int64),
+    }
+    table = VariantColumns(np.arange(3, dtype=np.int64), columns)
+    backing = [weakref.ref(values) for values in [table.index, *table.columns.values()]]
+    first = digests._first_rows(table)
+    del table, columns
+    gc.collect()
+    alive = [k for k, ref in enumerate(backing) if ref() is not None]
+    assert alive == [], f"arrays {alive} of the dropped table are still held"
+    assert digests._is_cpra(first) and first[0]["cpra"] == "1:5:A:C"
+
+
+@pytest.mark.parametrize("release", RELEASES, ids=[r.name for r in RELEASES])
+def test_the_reference_reads_the_axis_s_typed_columns_as_they_are(release: Any) -> None:
+    """The keys and chromosomes `reference_of` reads are the axis's own `str` columns, taken
+    as they are, with no pass over every row to copy them (47 M rows on OGS-00011)."""
+    with open_query(release) as q:
+        variants = digests.variant_columns(q)
+    key = "cpra" if "cpra" in variants.columns else "alid"
+    assert digests._key_column(variants) is variants.columns[key]
+    assert digests._sites(variants)[0] is variants.columns["chromosome"]
+
+
+def test_an_adapter_s_untyped_columns_are_still_made_text() -> None:
+    """A table from rows (`VariantColumns.of_table`, an adapter's) is converted as before."""
+    from ogquery.variant_columns import VariantColumns
+
+    table = VariantColumns.of_table(
+        {0: {"alid": "1:5:A:C", "chromosome": 1, "position": 5},
+         1: {"alid": "1:6:G:T", "chromosome": 1, "position": 6}}
+    )
+    assert digests._sites(table)[0].tolist() == ["1", "1"]
+    assert digests._key_column(table).tolist() == ["1:5:A:C", "1:6:G:T"]

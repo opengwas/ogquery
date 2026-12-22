@@ -152,12 +152,20 @@ def _is_cpra(variants: Mapping[int, Mapping[str, Any]]) -> bool:
     return any("cpra" in row for row in variants.values())
 
 
+def _text_column(variants: VariantColumns, name: str) -> np.ndarray:
+    """Column `name` as an object array of `str`, in row order: a column its maker types as
+    text (`VariantColumns.text`, the axis's own) as it is; any other converted row by row."""
+    values = variants.column(name)
+    if name in variants.text:
+        return values
+    out = np.empty(len(values), dtype=object)
+    out[:] = [v if type(v) is str else str(v) for v in values.tolist()]
+    return out
+
+
 def _key_column(variants: VariantColumns) -> np.ndarray:
     """Each row's key (`_variant_key`), in row order, as an object array of `str`."""
-    keys = variants.column("cpra" if "cpra" in variants.columns else "alid")
-    out = np.empty(len(keys), dtype=object)
-    out[:] = [k if type(k) is str else str(k) for k in keys.tolist()]
-    return out
+    return _text_column(variants, "cpra" if "cpra" in variants.columns else "alid")
 
 
 def variant_columns(q: Any) -> VariantColumns:
@@ -496,8 +504,7 @@ def _reference_of_columns(
 
 def _sites(variants: VariantColumns) -> tuple[np.ndarray, np.ndarray]:
     """Each row's chromosome (`str`) and position (int64), in row order."""
-    chromosomes = np.empty(len(variants), dtype=object)
-    chromosomes[:] = [str(c) for c in variants.column("chromosome").tolist()]
+    chromosomes = _text_column(variants, "chromosome")
     return chromosomes, np.asarray(variants.column("position"), dtype=np.int64)
 
 
@@ -1512,10 +1519,14 @@ def _projected_answers(
 
 
 def _first_rows(variants: Mapping[int, Mapping[str, Any]]) -> Mapping[int, Mapping[str, Any]]:
-    """A variant table's first row alone (none for an empty one): as `_is_cpra` reads it."""
+    """A variant table's first row alone (none for an empty one): as `_is_cpra` reads it.
+    Copied, never a view: a view would keep every column of the whole table alive through
+    the walk (3 GB on OGS-00011)."""
     if isinstance(variants, VariantColumns):
         return VariantColumns(
-            variants.index[:1], {name: values[:1] for name, values in variants.columns.items()}
+            variants.index[:1].copy(),
+            {name: np.array(values[:1], copy=True) for name, values in variants.columns.items()},
+            text=variants.text,
         )
     first = sorted(variants)[:1]
     return {key: variants[key] for key in first}
