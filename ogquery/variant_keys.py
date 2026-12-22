@@ -6,10 +6,11 @@ OGS-00011 that is 47 M keys: as a dict of str, 10 GB, a quarter of the walk's me
 and answers as the dict built from the same pairs: its order (each key where it first
 came), its value (the last given for the key), and its absences.
 
-A key is found by its `hash`, among the keys sorted by theirs, and then compared byte for
-byte with the key stored: two keys that share a hash are never confused, and a key is never
-found that is not held. A process salts `hash` (PYTHONHASHSEED), so the hash index is not
-pickled: a copy rebuilds it in the process that reads it.
+A key is found by a hash of its UTF-8 bytes (`_hashes`, numpy over a window of keys at a
+time, never a Python call per key), among the keys sorted by theirs, and then compared byte
+for byte with the key stored: two keys that share a hash are never confused, and a key is
+never found that is not held. The hash index is not pickled: a copy rebuilds it from the
+bytes in the process that reads it.
 """
 
 from __future__ import annotations
@@ -31,11 +32,14 @@ class VariantKeys(Mapping[str, int]):
         values = np.asarray(values, dtype=np.int64)
         if len(keys) != len(values):
             raise ValueError(f"{len(keys)} keys for {len(values)} values")
-        hashes = np.fromiter((hash(k) for k in keys), dtype=np.int64, count=len(keys))
+        data, offsets = _encoded(keys)
+        hashes = _hashes(data, offsets)
         # A repeated key keeps its first place and its last value, as a dict keeps them.
-        first, last = _first_and_last(keys, hashes)
-        kept = keys[first]
-        self._data, self._offsets = _utf8(kept)
+        first, last = _first_and_last(data, offsets, hashes)
+        if len(first) == len(keys):  # every key distinct: kept as encoded
+            self._data, self._offsets = data, offsets
+        else:
+            self._data, self._offsets = _taken(data, offsets, first)
         self._values = values[last]
         self._hashes: np.ndarray | None = hashes[first]
         self._order: np.ndarray | None = None
@@ -57,9 +61,7 @@ class VariantKeys(Mapping[str, int]):
         if self._order is None or self._sorted is None:
             hashes = self._hashes
             if hashes is None:
-                hashes = np.fromiter(
-                    (hash(k) for k in self.keys_list()), dtype=np.int64, count=len(self)
-                )
+                hashes = _hashes(self._data, self._offsets)
             order = np.argsort(hashes, kind="stable")
             self._order, self._sorted, self._hashes = order, hashes[order], None
         return self._order, self._sorted
@@ -87,7 +89,8 @@ class VariantKeys(Mapping[str, int]):
         out = np.full(len(keys), -1, dtype=np.int64)
         if len(keys) == 0 or len(order) == 0:
             return out
-        hashes = np.fromiter((hash(k) for k in keys), dtype=np.int64, count=len(keys))
+        asked, asked_offsets = _utf8(keys)
+        hashes = _hashes(asked, asked_offsets)
         # The needles searched in their own order: a search of sorted needles walks the
         # index once, where random ones miss the cache at each (ten times slower on 47 M).
         by_hash = np.argsort(hashes)
@@ -100,19 +103,20 @@ class VariantKeys(Mapping[str, int]):
         one = np.flatnonzero(found & ~shared)
         if len(one):
             at = order[lo[one]]
-            same = _same_bytes(self._data, self._offsets, at, keys[one])
+            same = _same_bytes(self._data, self._offsets, at, asked, asked_offsets, one)
             out[one[same]] = self._values[at[same]]
         for i in np.flatnonzero(shared).tolist():
             # Keys sharing a hash: compared one by one.
             hi = int(np.searchsorted(sorted_hashes, hashes[i], side="right"))
+            wanted = bytes(asked[asked_offsets[i] : asked_offsets[i + 1]])
             for at in order[lo[i] : hi].tolist():
-                if self._key(at) == keys[i]:
+                if self._bytes(at) == wanted:
                     out[i] = self._values[at]
                     break
         return out
 
-    def _key(self, at: int) -> str:
-        return bytes(self._data[self._offsets[at] : self._offsets[at + 1]]).decode("utf-8")
+    def _bytes(self, at: int) -> bytes:
+        return bytes(self._data[self._offsets[at] : self._offsets[at + 1]])
 
     def byte_lengths(self) -> np.ndarray:
         """Each key's length in UTF-8 bytes, in order: its offsets' steps."""
@@ -169,10 +173,12 @@ class VariantKeys(Mapping[str, int]):
         return f"VariantKeys({len(self):,} keys)"
 
 
-def _first_and_last(keys: np.ndarray, hashes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _first_and_last(
+    data: np.ndarray, offsets: np.ndarray, hashes: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Each distinct key's first and last position, by first position: a dict's order and
-    values for these pairs. Keys sharing a hash are told apart by comparing them."""
-    n = len(keys)
+    values for these pairs. Keys sharing a hash are told apart by their bytes."""
+    n = len(hashes)
     if n == 0:
         return np.empty(0, np.int64), np.empty(0, np.int64)
     order = np.argsort(hashes, kind="stable")
@@ -181,40 +187,112 @@ def _first_and_last(keys: np.ndarray, hashes: np.ndarray) -> tuple[np.ndarray, n
     if len(starts) == n:  # every hash distinct: every key distinct, none repeated
         every = np.arange(n, dtype=np.int64)
         return every, every
-    firsts: list[int] = []
-    lasts: list[int] = []
     ends = np.r_[starts[1:], n]
-    single = starts[ends - starts == 1]
-    firsts.extend(order[single].tolist())
-    lasts.extend(order[single].tolist())
+    single = order[starts[ends - starts == 1]]
+    firsts: list[np.ndarray] = [single]
+    lasts: list[np.ndarray] = [single]
+    shared_firsts: list[int] = []
+    shared_lasts: list[int] = []
+    # Only the keys whose hash another shares -- a repeated key, or a collision -- are
+    # compared one by one.
     for lo, hi in zip(
         starts[ends - starts > 1].tolist(), ends[ends - starts > 1].tolist(), strict=True
     ):
-        seen: dict[str, list[int]] = {}
+        seen: dict[bytes, list[int]] = {}
         for at in order[lo:hi].tolist():  # ascending: the sort is stable
-            seen.setdefault(keys[at], []).append(at)
+            seen.setdefault(bytes(data[offsets[at] : offsets[at + 1]]), []).append(at)
         for places in seen.values():
-            firsts.append(places[0])
-            lasts.append(places[-1])
-    first = np.asarray(firsts, dtype=np.int64)
-    last = np.asarray(lasts, dtype=np.int64)
+            shared_firsts.append(places[0])
+            shared_lasts.append(places[-1])
+    first = np.concatenate([*firsts, np.asarray(shared_firsts, dtype=np.int64)])
+    last = np.concatenate([*lasts, np.asarray(shared_lasts, dtype=np.int64)])
     by_place = np.argsort(first, kind="stable")
     return first[by_place], last[by_place]
 
 
+def _taken(data: np.ndarray, offsets: np.ndarray, at: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The keys at `at`, in that order, end to end, and their offsets."""
+    lengths = offsets[at + 1] - offsets[at]
+    out_offsets = np.zeros(len(at) + 1, dtype=np.int64)
+    np.cumsum(lengths, out=out_offsets[1:])
+    within = np.arange(int(out_offsets[-1]), dtype=np.int64) - np.repeat(out_offsets[:-1], lengths)
+    return data[np.repeat(offsets[at], lengths) + within], out_offsets
+
+
+#: The multiplier of `_hashes`' polynomial over a key's bytes, and the finaliser's two
+#: (splitmix64's): any odd 64-bit constants mixing every bit would do.
+_P = np.uint64(0x100000001B3)
+_M1 = np.uint64(0xBF58476D1CE4E5B9)
+_M2 = np.uint64(0x94D049BB133111EB)
+
+
+def _hashes(data: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    """Each key's 64-bit hash, from its bytes and its length, a window of keys at a time:
+    the same in every process, as `hash` of a `str` is not."""
+    n = len(offsets) - 1
+    out = np.empty(n, dtype=np.int64)
+    for lo in range(0, n, _WINDOW):
+        hi = min(lo + _WINDOW, n)
+        out[lo:hi] = _window_hashes(data, offsets[lo : hi + 1])
+    return out
+
+
+def _window_hashes(data: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    bounds: np.ndarray = np.asarray(offsets, dtype=np.int64)
+    base = int(bounds[0])
+    starts: np.ndarray = bounds[:-1] - base
+    lengths: np.ndarray = bounds[1:] - bounds[:-1]
+    h = np.zeros(len(lengths), dtype=np.uint64)
+    held = np.flatnonzero(lengths > 0)
+    if len(held):
+        span = np.asarray(data[base : int(bounds[-1])], dtype=np.uint64) + np.uint64(1)
+        within = np.arange(len(span), dtype=np.int64) - np.repeat(starts, lengths)
+        powers = np.ones(int(lengths.max()), dtype=np.uint64)
+        if len(powers) > 1:
+            powers[1:] = _P
+            with np.errstate(over="ignore"):
+                powers = np.cumprod(powers, dtype=np.uint64)
+        with np.errstate(over="ignore"):
+            h[held] = np.add.reduceat(span * powers[within], starts[held])
+    with np.errstate(over="ignore"):
+        h ^= lengths.astype(np.uint64) * _M2
+        h ^= h >> np.uint64(30)
+        h *= _M1
+        h ^= h >> np.uint64(27)
+        h *= _M2
+        h ^= h >> np.uint64(31)
+    return h.view(np.int64)
+
+
 def utf8_lengths(keys: Any) -> np.ndarray:
-    """Each key's length in UTF-8 bytes, the keys encoded together (`_utf8`)."""
-    return np.diff(_utf8(np.asarray(keys, dtype=object))[1])
+    """Each key's length in UTF-8 bytes, the keys encoded a window at a time (`_encoded`)."""
+    return np.diff(_encoded(np.asarray(keys, dtype=object))[1])
+
+
+def _encoded(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """`_utf8` of every key, a window of `_WINDOW` keys at a time: no list of every key."""
+    if len(keys) <= _WINDOW:
+        return _utf8(keys)
+    pieces: list[np.ndarray] = []
+    lengths: list[np.ndarray] = []
+    for lo in range(0, len(keys), _WINDOW):
+        data, offsets = _utf8(keys[lo : lo + _WINDOW])
+        pieces.append(data)
+        lengths.append(np.diff(offsets))
+    offsets = np.zeros(len(keys) + 1, dtype=np.int64)
+    np.cumsum(np.concatenate(lengths), out=offsets[1:])
+    return np.concatenate(pieces), offsets
 
 
 def _utf8(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The keys' UTF-8 end to end, and each key's offsets in it."""
+    """The keys' UTF-8 end to end, and each key's offsets in it: their lengths numpy's
+    (`np.strings.str_len`), never a Python call per key."""
     joined = "".join(keys.tolist())
+    chars = np.strings.str_len(keys.astype(np.dtypes.StringDType())).astype(np.int64)
     if joined.isascii():
-        lengths = np.fromiter((len(k) for k in keys), dtype=np.int64, count=len(keys))
         data = np.frombuffer(joined.encode("ascii"), dtype=np.uint8).copy()
         offsets = np.zeros(len(keys) + 1, dtype=np.int64)
-        np.cumsum(lengths, out=offsets[1:])
+        np.cumsum(chars, out=offsets[1:])
         return data, offsets
     # Every key encoded together: each character's UTF-8 width from its code point, and
     # each key's byte offset the widths' sum up to its first character.
@@ -223,18 +301,23 @@ def _utf8(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     widths = 1 + (points >= 0x80).astype(np.int64) + (points >= 0x800) + (points >= 0x10000)
     byte_at = np.zeros(len(points) + 1, dtype=np.int64)
     np.cumsum(widths, out=byte_at[1:])
-    chars = np.fromiter((len(k) for k in keys), dtype=np.int64, count=len(keys))
     char_at = np.zeros(len(keys) + 1, dtype=np.int64)
     np.cumsum(chars, out=char_at[1:])
     return data, byte_at[char_at]
 
 
 def _same_bytes(
-    data: np.ndarray, offsets: np.ndarray, at: np.ndarray, keys: np.ndarray
+    data: np.ndarray,
+    offsets: np.ndarray,
+    at: np.ndarray,
+    asked: np.ndarray,
+    asked_offsets: np.ndarray,
+    which: np.ndarray,
 ) -> np.ndarray:
-    """Whether stored key `at[i]` is `keys[i]`, byte for byte."""
-    asked, asked_offsets = _utf8(keys)
-    asked_lengths = np.diff(asked_offsets)
+    """Whether stored key `at[i]` is asked key `which[i]` (`asked`, `asked_offsets`), byte
+    for byte."""
+    asked_starts = asked_offsets[:-1][which]
+    asked_lengths = asked_offsets[1:][which] - asked_starts
     held_lengths = offsets[at + 1] - offsets[at]
     same: np.ndarray = asked_lengths == held_lengths
     rows = np.flatnonzero(same & (asked_lengths > 0))
@@ -244,7 +327,7 @@ def _same_bytes(
     total = int(lengths.sum())
     within = np.arange(total, dtype=np.int64) - np.repeat(np.cumsum(lengths) - lengths, lengths)
     held = data[np.repeat(offsets[at[rows]], lengths) + within]
-    wanted = asked[np.repeat(asked_offsets[rows], lengths) + within]
+    wanted = asked[np.repeat(asked_starts[rows], lengths) + within]
     starts = np.cumsum(lengths) - lengths
     equal = np.logical_and.reduceat(held == wanted, starts)
     same[rows] = equal

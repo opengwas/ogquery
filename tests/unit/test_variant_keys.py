@@ -93,13 +93,45 @@ def test_a_reference_s_json_is_the_dict_s() -> None:
 
 
 def test_keys_sharing_a_hash_are_told_apart(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keys whose hashes collide -- here every key of one length -- are compared byte for
-    byte: each finds its own value, and an absent key of the same hash finds none."""
+    """Keys whose hashes collide -- here every key of one byte length -- are compared byte
+    for byte: each finds its own value, and an absent key of the same hash finds none."""
     import ogquery.variant_keys as module
 
-    monkeypatch.setattr(module, "hash", lambda key: len(key) % 3, raising=False)
+    monkeypatch.setattr(module, "_hashes", lambda data, offsets: np.diff(offsets) % 3)
     keys = VariantKeys(np.array(KEYS, dtype=object), np.array(VALUES))
     want = _dict()
     assert list(keys.items()) == list(want.items())
     asked = np.array([*KEYS, "1:10:A:G", "9:99:A:C", "x"], dtype=object)
+    assert keys.lookup(asked).tolist() == [want.get(k, -1) for k in asked]
+
+
+def test_keys_are_hashed_and_encoded_in_bounded_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Built from a 47 M-key column, the map makes no Python call per key -- no `hash`, no
+    `len` -- and no list of every key: the keys are encoded a window at a time, and hashed
+    from their bytes with numpy. Lookups are hashed the same way."""
+    import builtins
+
+    import ogquery.variant_keys as module
+
+    def per_key(*_: object) -> int:
+        raise AssertionError("a Python call per key")
+
+    monkeypatch.setattr(module, "hash", per_key, raising=False)
+    monkeypatch.setattr(
+        module, "len", lambda x: per_key() if isinstance(x, str) else builtins.len(x), raising=False
+    )
+    monkeypatch.setattr(module, "_WINDOW", 3)
+    encoded: list[int] = []
+    real = module._utf8
+
+    def spy(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        encoded.append(builtins.len(keys))
+        return real(keys)
+
+    monkeypatch.setattr(module, "_utf8", spy)
+    keys = VariantKeys(np.array(KEYS, dtype=object), np.array(VALUES))
+    assert encoded and max(encoded) <= 3
+    want = _dict()
+    assert list(keys.items()) == list(want.items())
+    asked = np.array([*KEYS, "1:10:A:G", "x"], dtype=object)
     assert keys.lookup(asked).tolist() == [want.get(k, -1) for k in asked]
