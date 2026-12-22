@@ -97,7 +97,8 @@ class VariantColumns(Mapping[int, dict[str, Any]]):
         return self.row(self.position_of(variant_index))
 
     def __iter__(self) -> Iterator[int]:
-        return iter(self.index.tolist())
+        indices: list[int] = self.index.tolist()
+        return iter(indices)
 
     def __len__(self) -> int:
         return len(self.index)
