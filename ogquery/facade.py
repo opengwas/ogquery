@@ -105,7 +105,7 @@ from ogquery.associations import (
     DenseGridReader,
     SubsetReader,
 )
-from ogquery.associations.dense_n import DenseNGrid
+from ogquery.associations.dense_n import DenseNGrid, kept_n
 from ogquery.clumped_top_hits import (
     ClumpedTopHits,
     TopHitClumper,
@@ -1674,10 +1674,26 @@ class HybridStoreQuery(_StoreQueryBase):
     def _overflow_n(self, variant_index: np.ndarray, analysis_index: np.ndarray) -> np.ndarray:
         """The stored N of Overflow rows, gathered by the sequence's own reader. Every row an
         answer holds is a pair the sequence holds (a missing one too), so the gather is
-        strict: a pair it does not hold is a damaged release, refused rather than given no N."""
-        return self._csr.n_pairs(
+        strict: a pair it does not hold is a damaged release, refused rather than given no N.
+        Within a walk's top hits (`keeping_n`), a gather is kept, and answers the cells it
+        holds again: the other flag's, an Analysis's slice."""
+        kept = kept_n()
+        cells = (
+            (np.asarray(variant_index, dtype=np.int64) << 32)
+            | np.asarray(analysis_index, dtype=np.int64)
+            if kept is not None
+            else None
+        )
+        if kept is not None and cells is not None:
+            found = kept.find(self._csr, cells)
+            if found is not None:
+                return found
+        n = self._csr.n_pairs(
             variant_index, analysis_index, expect_spaces=self._overflow.spaces, strict=True
         )
+        if kept is not None and cells is not None:
+            kept.keep(self._csr, cells, n)
+        return n
 
     def _clump_tiers(self) -> tuple[TopHitTiers, ...]:
         return (self._dense._top_hits, self._top_hits)

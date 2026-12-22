@@ -25,23 +25,19 @@ from ogquery.encoding.plan import N_GRID_ARRAY, N_MISSING, NGridEncoding
 #: more than this many times the cells; a scatter wider than that is read point by point.
 _CROSS_FACTOR = 4
 
-#: Cells from which a read's codes are kept (`keeping_n`) for the reads after it.
-KEPT_CELLS = banded.BANDED_CELLS
-
-
 class KeptN:
-    """The `n` codes of each read of at least `KEPT_CELLS` cells, by grid, sorted by cell:
-    a later read whose every cell one of them holds is answered from it. What a walk's
-    top-hit questions share, so a tier's cells are read once for both flags and each
-    Analysis's slice (opengwas/opengwasdb#599)."""
+    """The `n` each read gave, by the reader that read it (a Dense grid, a Hybrid's Overflow
+    sequence), sorted by cell: a later read whose every cell one of them holds is answered
+    from it. What a walk's top-hit questions share, so a tier's cells are read once for both
+    flags and each Analysis's slice, in both components, however few (opengwasdb#599)."""
 
     def __init__(self) -> None:
-        self._by_grid: dict[DenseNGrid, list[tuple[np.ndarray, np.ndarray]]] = {}
+        self._by_reader: dict[object, list[tuple[np.ndarray, np.ndarray]]] = {}
 
-    def find(self, grid: DenseNGrid, cells: np.ndarray) -> np.ndarray | None:
-        """The codes of `cells` (flat: row x columns + column), or None where no read kept
-        holds them all."""
-        for keys, codes in self._by_grid.get(grid, []):
+    def find(self, reader: object, cells: np.ndarray) -> np.ndarray | None:
+        """What was read of `cells` (each a cell's one int64 key), or None where no read
+        kept holds them all."""
+        for keys, codes in self._by_reader.get(reader, []):
             slot = np.searchsorted(keys, cells)
             inside = slot < len(keys)
             if inside.all() and np.array_equal(keys[slot], cells):
@@ -49,21 +45,26 @@ class KeptN:
                 return found
         return None
 
-    def keep(self, grid: DenseNGrid, cells: np.ndarray, codes: np.ndarray) -> None:
+    def keep(self, reader: object, cells: np.ndarray, codes: np.ndarray) -> None:
         keys, first = np.unique(cells, return_index=True)
-        self._by_grid.setdefault(grid, []).append((keys, np.asarray(codes)[first]))
+        self._by_reader.setdefault(reader, []).append((keys, np.asarray(codes)[first]))
 
     def clear(self) -> None:
-        self._by_grid.clear()
+        self._by_reader.clear()
 
 
 _KEPT: ContextVar[KeptN | None] = ContextVar("ogquery_kept_n", default=None)
 
 
+def kept_n() -> KeptN | None:
+    """The `KeptN` of the enclosing `keeping_n` block, if any."""
+    return _KEPT.get()
+
+
 @contextmanager
 def keeping_n(kept: KeptN) -> Iterator[None]:
-    """Every `DenseNGrid.read` in the block answered from `kept` where it can, and keeping
-    its codes there where it reads many cells."""
+    """Every read of stored N in the block (`DenseNGrid.read`, a Hybrid's Overflow) answered
+    from `kept` where it can, and kept there where it reads."""
     token = _KEPT.set(kept)
     try:
         yield
@@ -158,7 +159,7 @@ class DenseNGrid:
             if found is not None:
                 return decode_sample_sizes(found, "uint32", source=self._source)
         codes = self._codes(rows, cols, ucols, at_col)
-        if kept is not None and cells is not None and len(rows) >= KEPT_CELLS:
+        if kept is not None and cells is not None:
             kept.keep(self, cells, codes)
         return decode_sample_sizes(codes, "uint32", source=self._source)
 

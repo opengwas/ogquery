@@ -727,17 +727,16 @@ def test_a_walk_reads_each_tier_s_n_once(
     regrouped: Path, serial: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every top-hit question of one tier -- the whole release's and each Analysis's,
-    unrestricted and Observed-Only -- takes its `n` from one read between them: the cells
-    the first asks are kept for the rest, and the whole Analyses the walk holds keep their
-    `n` through the Observed-Only top hits. No `n` chunk is read twice for one tier."""
-    from ogquery.associations import dense_n
-
-    monkeypatch.setattr(dense_n, "KEPT_CELLS", 1)
+    unrestricted and Observed-Only -- takes its `n` from one read between them, in both
+    components: the cells the first asks are kept for the rest, however few, and the whole
+    Analyses the walk holds keep their `n` through the Observed-Only top hits. No `n` chunk,
+    the Dense grid's or the Overflow's plane's, is read twice for one tier."""
     # Two of the four Analyses asked, so held: the whole release's top hits read the others.
     monkeypatch.setattr(digests, "N_ANALYSES_ASKED", 2)
     with open_query(regrouped) as q:
         reference = digests.reference_of(q)
     assert len(reference.ids) == 2
+    # The Dense grid's chunks and the Overflow's (its store is `data.zarr/ragged`) alike.
     reads = store_reads(monkeypatch, lambda key: key.startswith("n/c/"))
     by_tier: dict[str, list[str]] = {}
     original = digests.questions
@@ -751,16 +750,41 @@ def test_a_walk_reads_each_tier_s_n_once(
                 finally:
                     if question.name.startswith("top_hits/"):
                         tier = question.name.split("/")[1]
-                        by_tier.setdefault(tier, []).extend(
-                            p for p in reads if "/dense/" in p
-                        )
+                        by_tier.setdefault(tier, []).extend(reads)
 
             yield replace(question, ask=ask)
 
     monkeypatch.setattr(digests, "questions", tagging)
     for _ in digests.projected_answers(regrouped, reference):
         pass
-    assert any(by_tier.values()), "the top hits read the n grid"
+    read = [p for paths in by_tier.values() for p in paths]
+    assert any("/dense/" in p for p in read), "the top hits read the Dense n grid"
     for tier, paths in by_tier.items():
         again = sorted({p for p in paths if paths.count(p) > 1})
         assert not again, f"tier {tier}: n chunks read again, e.g. {again[:3]}"
+
+
+def test_an_overflow_n_gather_is_kept_for_the_tier_s_later_questions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Overflow's N, gathered for a top-hit answer's Overflow rows, is kept as the Dense
+    grid's is (`keeping_n`): the other flag's answer and an Analysis's slice of the same
+    rows read none of the sequence's `n` plane again, however few the cells."""
+    from ogquery.associations.dense_n import KeptN, keeping_n
+
+    with open_query(HYBRID) as q:
+        found = q.analysis("d")
+        on_panel, _ = q._panel_split(found.variant_index.astype(np.int64))
+        variants = found.variant_index.astype(np.int64)[~on_panel]
+        analyses = found.analysis_index.astype(np.int64)[~on_panel]
+        assert len(variants) > 1, "the fixture's Overflow holds rows"
+        want = q._overflow_n(variants, analyses)
+        reads = store_reads(monkeypatch, lambda key: key.startswith("n/c/"))
+        with keeping_n(KeptN()):
+            first = q._overflow_n(variants, analyses)
+            assert reads and all("/ragged/" in r for r in reads), reads
+            reads.clear()
+            again = q._overflow_n(variants, analyses)
+            part = q._overflow_n(variants[1:], analyses[1:])
+        assert reads == [], "a kept gather is read again"
+    assert _same(first, want) and _same(again, want) and _same(part, want[1:])
