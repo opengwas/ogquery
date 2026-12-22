@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import tempfile
 import threading
 from collections.abc import Iterator
 from dataclasses import replace
@@ -493,3 +494,45 @@ def test_a_walk_refuses_a_worker_count_that_is_none(workers: Any) -> None:
     ):
         with pytest.raises(ValueError, match="workers must be a positive int"):
             walk()
+
+
+# ── a hold bounded by its memory, not by its request (opengwasdb#599 round 4) ─
+
+
+@pytest.mark.parametrize("workers", WORKERS)
+def test_a_hold_larger_than_its_memory_is_spilled_and_answers_alike(
+    regrouped: Path, serial: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int
+) -> None:
+    """Whole Analyses whose decoded columns exceed `dense_columns.HELD_BYTES` -- the
+    splice's Increment asks 435 of 24.4 M rows, 138 GB -- are written to disk band by band
+    as they are read, none held in memory, and each is read back alone when asked: every
+    answer is the Analysis read alone, and the files are gone once the hold ends."""
+    spill = tmp_path / "spill"
+    spill.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(spill))
+    monkeypatch.setattr(dense_columns, "HELD_BYTES", 1)
+    with open_query(regrouped) as q:
+        ids = _ids(q)
+        alone = _answers(q, ids)
+        with holding_analyses(q, ids, workers=workers):
+            grid, n_grid = q._dense._grid, q._n_grid
+            assert grid._held.held_bytes == 0 and n_grid._held.held_bytes == 0
+            assert sorted(grid._held) == [0, 1, 2, 3]
+            assert any(spill.rglob("*")), "the decoded columns are on disk"
+            held = _answers(q, ids)
+        assert grid._held == {} and n_grid._held == {}
+    assert not any(spill.rglob("*")), "the files are removed when the hold ends"
+    for key, answer in alone.items():
+        for name, values in answer.items():
+            assert _same(values, held[key][name]), (key, name)
+
+
+def test_a_hold_within_its_memory_is_held_in_place(regrouped: Path, serial: None) -> None:
+    """Below `HELD_BYTES` the columns are held in memory, each plane one block its bands
+    are written into, never a list of bands joined at the end (which doubles them)."""
+    with open_query(regrouped) as q:
+        ids = _ids(q)
+        with holding_analyses(q, ids, workers=1):
+            held = q._dense._grid._held
+            rows = q._dense._grid.n_variants
+            assert held.held_bytes == len(ids) * rows * (4 + 4 + 4 + 1)

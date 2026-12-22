@@ -19,6 +19,12 @@ the column read alone, array for array. `n` is the same: `read_n_columns` reads 
 component's `n` grid columns by band, as raw codes, which `DenseNGrid.read` decodes exactly as
 it decodes the codes it reads itself.
 
+**Bounded by a band, not by the request.** Each band's columns are written into their
+place as the band comes (`HeldColumns`, `HeldCodes`): one block a plane, never a list of
+bands joined at the end. Where the columns asked exceed `HELD_BYTES` the blocks are files on
+disk, and each Analysis is read back alone when it is asked, so a walk that asks hundreds of
+whole Analyses holds one band in flight and one Analysis at a time (opengwas/opengwasdb#599).
+
 **Parallel by default.** The bands are independent, and decoding is CPU-bound: they are read
 on `banded.worker_count()` forked processes (`ogquery.banded`), each band's columns sent back
 and put in place, so the result does not depend on the order the bands finish in.
@@ -26,9 +32,12 @@ and put in place, so the result does not depend on the order the bands finish in
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager, nullcontext
-from typing import TYPE_CHECKING, Any, NamedTuple
+import os
+import shutil
+import tempfile
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, TypeVar
 
 import numpy as np
 
@@ -38,6 +47,9 @@ from ogquery.banded import bands_of, forkable, pooled, row_unit
 if TYPE_CHECKING:
     from ogquery.associations.dense import DenseGridReader
     from ogquery.associations.dense_n import DenseNGrid
+
+_T = TypeVar("_T")
+
 
 class Column(NamedTuple):
     """One Analysis's every row, decoded: what `DenseGridReader._analysis` reads alone."""
@@ -100,22 +112,28 @@ def _band_columns(
 
 def read_columns(
     reader: DenseGridReader, cols: Sequence[int], *, workers: int | None = None
-) -> dict[int, Column]:
+) -> HeldColumns:
     """Each of `cols`, every row, decoded: by band and chunk column group (module docstring),
-    each chunk of each plane read once, on `banded.worker_count(workers)` processes."""
+    each chunk of each plane read once, on `banded.worker_count(workers)` processes. Each
+    band is written into its place as it comes (`HeldColumns`): in memory, or on disk where
+    the columns exceed `HELD_BYTES`. The caller closes what it is given."""
     wanted = sorted({int(c) for c in cols})
-    if not wanted:
-        return {}
     n_rows = reader.n_variants
+    held = HeldColumns(n_rows, wanted)
+    if not wanted:
+        return held
     width = int(reader._z.array.chunks[1])
     groups = chunk_groups(wanted, width)
     bands = bands_of(n_rows, row_unit(reader._z.array))
-    parts: dict[int, list[Column]] = {col: [] for col in wanted}
     read = _bound(_band_columns, reader, groups)
-    for _, found in pooled(read, bands, workers):
-        for col, part in found.items():
-            parts[col].append(part)
-    return {col: _joined(pieces, n_rows) for col, pieces in parts.items()}
+    try:
+        for band, found in pooled(read, bands, workers):
+            held.put(band[0], found)
+        held.finished()
+    except BaseException:
+        held.close()
+        raise
+    return held
 
 
 def _bound(
@@ -127,21 +145,190 @@ def _bound(
     return at
 
 
-def _joined(pieces: list[Column], n_rows: int) -> Column:
-    if not pieces:
-        empty = np.empty(0, dtype=np.float32)
-        return Column(empty, empty, empty, None)
-    masks = [p.flags for p in pieces if p.flags is not None]
-    flags = np.concatenate(masks) if masks else None
-    out = Column(
-        np.concatenate([p.z for p in pieces]),
-        np.concatenate([p.se for p in pieces]),
-        np.concatenate([p.eaf for p in pieces]),
-        flags,
-    )
-    if len(out.z) != n_rows:
-        raise RuntimeError(f"a whole-column read holds {len(out.z)} rows, not {n_rows}")
-    return out
+# ── held columns, in memory or on disk ───────────────────────────────────────
+
+
+#: Bytes of decoded columns a hold keeps in memory: a request whose columns exceed it is
+#: written to disk band by band as it is read, and each column read back alone when it is
+#: asked. The splice's Increment asks 435 Analyses of 24.4 M rows, 138 GB decoded; a walk of
+#: OGS-00011 asks 8 of 13.7 M, 1.4 GB, and holds them in memory (opengwas/opengwasdb#599).
+#: Spilled columns go to `tempfile.gettempdir()` (``TMPDIR``), in a directory of their own
+#: that the hold removes when it ends.
+HELD_BYTES = 4 << 30
+
+
+class _Planes:
+    """Named planes of whole columns, one block a plane, each column every row: in memory
+    (`np.empty`, its bands written into place), or in a file a plane, laid out column by
+    column. Made on the first band, which says each plane's dtype; spilled where the planes
+    of every column would exceed `HELD_BYTES`."""
+
+    def __init__(self, n_rows: int, cols: Sequence[int]) -> None:
+        self.n_rows = n_rows
+        self.cols = list(cols)
+        self._at = {col: j for j, col in enumerate(self.cols)}
+        self._written: dict[str, int] = {}
+        self._memory: dict[str, np.ndarray] = {}
+        self._files: dict[str, tuple[BinaryIO, np.dtype[Any]]] = {}
+        self._dir: str | None = None
+        self.names: tuple[str, ...] | None = None
+
+    @property
+    def held_bytes(self) -> int:
+        """The bytes held in memory: none when spilled."""
+        return sum(block.nbytes for block in self._memory.values())
+
+    @property
+    def spilled(self) -> bool:
+        return self._dir is not None
+
+    def _make(self, first: dict[str, np.ndarray]) -> None:
+        self.names = tuple(first)
+        cells = self.n_rows * len(self.cols)
+        if cells * sum(values.dtype.itemsize for values in first.values()) > HELD_BYTES:
+            self._dir = tempfile.mkdtemp(prefix="ogquery-held-")
+            for name, values in first.items():
+                handle = open(os.path.join(self._dir, name), "w+b", buffering=0)  # noqa: SIM115
+                self._files[name] = (handle, values.dtype)
+        else:
+            for name, values in first.items():
+                self._memory[name] = np.empty((len(self.cols), self.n_rows), dtype=values.dtype)
+        self._written = dict.fromkeys(first, 0)
+
+    def put(self, col: int, r0: int, planes: dict[str, np.ndarray]) -> None:
+        """Rows `r0`... of column `col` of each plane."""
+        if self.names is None:
+            self._make(planes)
+        if tuple(planes) != self.names:
+            raise RuntimeError(f"a band holds planes {tuple(planes)}, another {self.names}")
+        j = self._at[col]
+        for name, values in planes.items():
+            if name in self._memory:
+                self._memory[name][j, r0 : r0 + len(values)] = values
+            else:
+                handle, dtype = self._files[name]
+                handle.seek((j * self.n_rows + r0) * dtype.itemsize)
+                _write_all(handle, np.ascontiguousarray(values, dtype=dtype))
+            self._written[name] += len(values)
+
+    def finished(self) -> None:
+        """Every row of every column written, or the read is refused."""
+        want = self.n_rows * len(self.cols)
+        for name, count in self._written.items():
+            if count != want:
+                raise RuntimeError(
+                    f"a whole-column read wrote {count} cells of {name}, not {want}"
+                )
+
+    def column(self, name: str, col: int) -> np.ndarray:
+        """Column `col` of plane `name`, every row: a view of the block, or read from disk
+        into an array of its own."""
+        j = self._at[col]
+        if name in self._memory:
+            block: np.ndarray = self._memory[name][j]
+            return block
+        handle, dtype = self._files[name]
+        out = np.empty(self.n_rows, dtype=dtype)
+        handle.seek(j * self.n_rows * dtype.itemsize)
+        _read_all(handle, out)
+        return out
+
+    def close(self) -> None:
+        """Let go of every plane, and remove the files."""
+        self._memory = {}
+        for handle, _ in self._files.values():
+            handle.close()
+        self._files = {}
+        if self._dir is not None:
+            shutil.rmtree(self._dir, ignore_errors=True)
+            self._dir = None
+
+
+def _write_all(handle: BinaryIO, values: np.ndarray) -> None:
+    view = memoryview(values).cast("B")
+    while view:
+        done = handle.write(view)
+        view = view[done or 0 :]
+
+
+def _read_all(handle: BinaryIO, out: np.ndarray) -> None:
+    view = memoryview(out).cast("B")
+    while view:
+        done = handle.readinto(view)  # type: ignore[attr-defined]
+        if not done:
+            raise RuntimeError("a held column's file ends before the column")
+        view = view[done:]
+
+
+class _Held(Mapping[int, _T]):
+    """Whole columns by number, held (`_Planes`) until `close`."""
+
+    def __init__(self, n_rows: int, cols: Sequence[int]) -> None:
+        self._planes = _Planes(n_rows, cols)
+
+    @property
+    def held_bytes(self) -> int:
+        """The bytes held in memory: none when the columns are on disk."""
+        return self._planes.held_bytes
+
+    @property
+    def spilled(self) -> bool:
+        """Whether the columns are on disk."""
+        return self._planes.spilled
+
+    def finished(self) -> None:
+        self._planes.finished()
+
+    def close(self) -> None:
+        self._planes.close()
+
+    def __enter__(self) -> _Held[_T]:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(self._planes.cols)
+
+    def __len__(self) -> int:
+        return len(self._planes.cols)
+
+    def __contains__(self, col: object) -> bool:
+        return col in self._planes._at
+
+
+class HeldColumns(_Held[Column]):
+    """`read_columns`' Analyses, each assembled as a `Column` when it is asked."""
+
+    def put(self, r0: int, found: dict[int, Column]) -> None:
+        for col, part in found.items():
+            planes = {"z": part.z, "se": part.se, "eaf": part.eaf}
+            if part.flags is not None:
+                planes["flags"] = np.asarray(part.flags)
+            self._planes.put(col, r0, planes)
+
+    def __getitem__(self, col: int) -> Column:
+        if col not in self:
+            raise KeyError(col)
+        planes = self._planes
+        flags = planes.column("flags", col) if "flags" in (planes.names or ()) else None
+        return Column(
+            planes.column("z", col), planes.column("se", col), planes.column("eaf", col), flags
+        )
+
+
+class HeldCodes(_Held[np.ndarray]):
+    """`read_n_columns`' raw `n` codes, each column read when it is asked."""
+
+    def put(self, r0: int, found: dict[int, np.ndarray]) -> None:
+        for col, codes in found.items():
+            self._planes.put(col, r0, {"n": codes})
+
+    def __getitem__(self, col: int) -> np.ndarray:
+        if col not in self:
+            raise KeyError(col)
+        return self._planes.column("n", col)
 
 
 # ── n ────────────────────────────────────────────────────────────────────────
@@ -160,23 +347,26 @@ def _band_n(array: Any, groups: list[tuple[int, int, list[int]]], band: tuple[in
 
 def read_n_columns(
     n_grid: DenseNGrid, cols: Sequence[int], *, workers: int | None = None
-) -> dict[int, np.ndarray]:
+) -> HeldCodes:
     """The raw codes of the `n` grid's columns `cols` (its own column numbers, not
-    Analyses), every row: by band and chunk column group, each chunk read once."""
+    Analyses), every row: by band and chunk column group, each chunk read once, each band
+    written into its place as it comes (`HeldCodes`). The caller closes what it is given."""
     wanted = sorted({int(c) for c in cols})
-    if not wanted:
-        return {}
     array = n_grid._array
+    held = HeldCodes(int(array.shape[0]), wanted)
+    if not wanted:
+        return held
     groups = chunk_groups(wanted, int(array.chunks[1]))
     bands = bands_of(int(array.shape[0]), row_unit(array))
-    parts: dict[int, list[np.ndarray]] = {col: [] for col in wanted}
     read = _bound(_band_n, array, groups)
-    for _, found in pooled(read, bands, workers):
-        for col, codes in found.items():
-            parts[col].append(codes)
-    return {col: np.concatenate(pieces) for col, pieces in parts.items()}
-
-
+    try:
+        for band, found in pooled(read, bands, workers):
+            held.put(band[0], found)
+        held.finished()
+    except BaseException:
+        held.close()
+        raise
+    return held
 
 
 def _band_cells(
@@ -240,15 +430,20 @@ def holding(
     """`reader` answering each of `cols` from one grouped read (`read_columns`), and `n_grid`
     each of its columns `n_cols` (`read_n_columns`), until the block ends: what a walk that
     asks several whole Analyses, each Observed-Only and not, holds while it asks them."""
-    reader.hold(read_columns(reader, cols, workers=workers))
-    if n_grid is not None:
-        n_grid.hold(read_n_columns(n_grid, n_cols, workers=workers))
-    try:
-        yield
-    finally:
-        reader.release()
+    with ExitStack() as held:
+        columns = held.enter_context(read_columns(reader, cols, workers=workers))
+        codes = None
         if n_grid is not None:
-            n_grid.release()
+            codes = held.enter_context(read_n_columns(n_grid, n_cols, workers=workers))
+        reader.hold(columns)
+        if n_grid is not None and codes is not None:
+            n_grid.hold(codes)
+        try:
+            yield
+        finally:
+            reader.release()
+            if n_grid is not None:
+                n_grid.release()
 
 
 def holding_analyses(

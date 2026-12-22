@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -108,7 +108,7 @@ class DenseGridReader:
         # touch the much larger frequency plane.
         self._eaf_plane: DenseEafPlane | None = None
         #: Whole columns already read together (`hold`), by Analysis index.
-        self._held: dict[int, Column] = {}
+        self._held: Mapping[int, Column] = {}
 
     @classmethod
     def open(
@@ -157,11 +157,11 @@ class DenseGridReader:
 
     # ── whole columns read together (opengwas/ogquery#58) ────────────────────
 
-    def hold(self, columns: dict[int, Column]) -> None:
+    def hold(self, columns: Mapping[int, Column]) -> None:
         """Answer each Analysis of `columns` (`dense_columns.read_columns`, by Analysis index)
         from them, not from a read of its own, until `release`: a caller asking several whole
         Analyses, each Observed-Only and not, reads each chunk once."""
-        self._held.update(columns)
+        self._held = columns
 
     def release(self) -> None:
         """Forget every held column: each Analysis is read alone again."""
@@ -304,7 +304,8 @@ class DenseGridReader:
         col = int(cells.analysis_index)
         column = self._held.get(col)
         if column is None and reads_in_parallel(self):
-            column = read_columns(self, [col])[col]
+            with read_columns(self, [col]) as read:
+                column = read[col]
         if column is None:
             z = self._z.column(col)
             eaf = self._eaf.read_column(col, want_imputed=True)

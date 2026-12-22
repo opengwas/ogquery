@@ -9,6 +9,7 @@ its sequence's `n` plane by the sequence's own reader (`RaggedCSRReader.pair_pos
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -54,12 +55,12 @@ class DenseNGrid:
             )
         self._columns = np.asarray(n_grid.analysis_index, dtype=np.int64)
         #: Whole columns' raw codes read together (`hold`), by the grid's column number.
-        self._held: dict[int, np.ndarray] = {}
+        self._held: Mapping[int, np.ndarray] = {}
 
-    def hold(self, codes: dict[int, np.ndarray]) -> None:
+    def hold(self, codes: Mapping[int, np.ndarray]) -> None:
         """Answer cells of each column of `codes` (`dense_columns.read_n_columns`, raw codes
         by the grid's column number) from them until `release`, decoded as a read's are."""
-        self._held.update(codes)
+        self._held = codes
 
     def release(self) -> None:
         """Forget every held column."""
