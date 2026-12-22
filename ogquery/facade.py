@@ -124,6 +124,7 @@ from ogquery.indexed import (
     IndexedSubsetLayoutError,
     rescope_indexed_subset_error,
 )
+from ogquery.npy_sidecar import load_release_array
 from ogquery.opening import reading_release
 from ogquery.ordering import Rank, rank_top_hits
 from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
@@ -1506,7 +1507,9 @@ class HybridStoreQuery(_StoreQueryBase):
                 f"{scope.identity}: its Analysis indices would be a different "
                 "release's"
             )
-        self._dense_to_shared = np.load(dense_to_shared_path(store.path)).astype("int32")
+        self._dense_to_shared = load_release_array(dense_to_shared_path(store.path)).astype(
+            "int32"
+        )
         # The Overflow at store/data.zarr/ragged.
         # The Overflow is observed by construction (ADR 0026): it never carries an
         # imputed mask, even in a Reference-Completed release, so it reads without one.

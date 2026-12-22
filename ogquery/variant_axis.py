@@ -75,7 +75,7 @@ from ogquery.guard import IndexSpace, ReleaseIdentity, require_space
 from ogquery.hybrid import DenseComponentSharesAxis, shared_axis_root
 from ogquery.identity import normalise_chromosome
 from ogquery.manifest import ReleaseScope, StoreManifest, release_spaces
-from ogquery.npy_sidecar import WINDOW_ROWS, release_maps
+from ogquery.npy_sidecar import WINDOW_ROWS, load_release_array, release_maps
 from ogquery.position_sidecar import MissingPositionSidecar, PositionSidecar
 from ogquery.rsid_index import (
     VARIANT_RSID_BYTES_FILENAME,
@@ -352,7 +352,7 @@ class VariantAxis:
         # Each row's BGZF offset in the table: the 0.2 series' only. A 0.3.0 release
         # carries none, and its Store Reader never reads the table (#469).
         self._offsets: np.ndarray | None = (
-            np.load(self.offsets_path, mmap_mode="r")
+            load_release_array(self.offsets_path)
             if carries_variant_offsets(format_version)
             else None
         )

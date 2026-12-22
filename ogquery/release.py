@@ -31,8 +31,6 @@ from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
-
 from ogquery.arrays import open_group
 from ogquery.encoding.plan import UnsupportedEncoding
 from ogquery.enums import CompletionState, PrimaryStorageLayout
@@ -53,6 +51,7 @@ from ogquery.format import (
 from ogquery.guard import ReleaseIdUnknown
 from ogquery.hybrid import DENSE_SUBDIR, DENSE_TO_SHARED_FILENAME
 from ogquery.manifest import ReleaseScope, StoreManifest, release_scope_of
+from ogquery.npy_sidecar import load_release_array
 from ogquery.opening import UnreadableRelease, reading_release
 from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
 from ogquery.rsid_index import MalformedRsidIndex
@@ -357,7 +356,7 @@ class StoreRelease(ReleasePaths):
                 object.__setattr__(root, "_rsid_support", self._rsid_support)
             return PanelVariantAxis(
                 root.own_variant_axis(aliases=False),
-                np.load(self.path / DENSE_TO_SHARED_FILENAME, mmap_mode="r"),
+                load_release_array(self.path / DENSE_TO_SHARED_FILENAME),
             )
         return self.own_variant_axis(aliases=aliases)
 
