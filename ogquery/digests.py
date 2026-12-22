@@ -1137,6 +1137,7 @@ def _walk(
     path: str | Path,
     reference: Reference | None = None,
     projector: _Projector | None = None,
+    workers: int | None = None,
 ) -> Iterator[tuple[Question, Any, Any]]:
     """Each question with its answer: what it returned, or the refusal it is expected to
     raise, and, projected (`_Projector`), the answer's rows in the release's own indices.
@@ -1160,7 +1161,9 @@ def _walk(
         for k, question in enumerate(asked):
             if whole and k == whole[0]:
                 ids = [_whole_analysis(asked[at]) for at in whole]
-                held.enter_context(holding_analyses(q, [a for a in ids if a is not None]))
+                held.enter_context(
+                    holding_analyses(q, [a for a in ids if a is not None], workers=workers)
+                )
             try:
                 answer = question.ask()
             except question.refusals as refused:
@@ -1223,6 +1226,7 @@ def release_answers(
     query: QueryOpener | None = None,
     readable: bool = True,
     reference: Reference | None = None,
+    workers: int | None = None,
 ) -> dict[str, Any]:
     """Every answer the release at `path` gives, asked once (`questions`) and rendered
     twice: ``digests`` (`release_digests`) and, with `readable`, ``readable``
@@ -1269,7 +1273,7 @@ def release_answers(
             "analyses_table": readable_answer(analyses, len(analyses), key="analysis_index"),
             **{section: {} for section in SECTIONS},
         }
-        walked = _walk(q, own_variants, path, reference, projector)
+        walked = _walk(q, own_variants, path, reference, projector, workers)
         for question, answer, own in walked:
             _render(q, question, answer, digests, shown if readable else None, own)
     return {"digests": digests, "readable": shown} if readable else {"digests": digests}
@@ -1299,18 +1303,26 @@ def _render(
 
 
 def release_digests(
-    path: str | Path, *, query: QueryOpener | None = None, reference: Reference | None = None
+    path: str | Path,
+    *,
+    query: QueryOpener | None = None,
+    reference: Reference | None = None,
+    workers: int | None = None,
 ) -> dict[str, Any]:
     """Every answer the release at `path` gives, digested; `VALUES` kept as numbers.
     The rewrite's proof (`release_answers`, without the readable rows)."""
     digests: dict[str, Any] = release_answers(
-        path, query=query, readable=False, reference=reference
+        path, query=query, readable=False, reference=reference, workers=workers
     )["digests"]
     return digests
 
 
 def projected_arrays(
-    path: str | Path, reference: Reference, *, query: QueryOpener | None = None
+    path: str | Path,
+    reference: Reference,
+    *,
+    query: QueryOpener | None = None,
+    workers: int | None = None,
 ) -> dict[str, dict[str, Any]]:
     """The decoded, projected answers themselves, before any hashing: the numbers the
     **answer proof** of a splice compares (ADR 0109 §8b, part 2), exactly, or `eaf` within
@@ -1347,7 +1359,9 @@ def projected_arrays(
         "tables": {},
         "names": {},
     }
-    for section, name, answer in projected_answers(path, reference, query=query):
+    for section, name, answer in projected_answers(
+        path, reference, query=query, workers=workers
+    ):
         found[section][name] = answer
     return found
 
@@ -1361,7 +1375,11 @@ class ProjectedAnswer(NamedTuple):
 
 
 def projected_answers(
-    path: str | Path, reference: Reference, *, query: QueryOpener | None = None
+    path: str | Path,
+    reference: Reference,
+    *,
+    query: QueryOpener | None = None,
+    workers: int | None = None,
 ) -> Iterator[ProjectedAnswer]:
     """`projected_arrays`' answers one at a time, in question order, each as
     ``(section, name, answer)`` where `projected_arrays` puts it: the projected
@@ -1376,7 +1394,9 @@ def projected_answers(
     or the generator is closed.
 
     The variant table is read by column (`variant_columns`), and the Analyses the questions
-    ask whole are read together, each chunk once (`dense_columns.holding_analyses`)."""
+    ask whole are read together, each chunk once (`dense_columns.holding_analyses`), on
+    `workers` forked processes (`dense_columns.DEFAULT_WORKERS` unless given): a caller that
+    runs several walks at once gives each its share."""
     with _open(path, query) as q:
         own_variants: Mapping[int, Mapping[str, Any]] = variant_columns(q)
         own_analyses = q.analyses_table()
@@ -1393,7 +1413,8 @@ def projected_answers(
         columns, _ = _table_columns(analyses, "analysis_index", named=False)
         yield ProjectedAnswer("tables", "analyses_table", columns)
         del columns
-        for question, answer, _ in _walk(q, own_variants, path, reference, projector):
+        walked = _walk(q, own_variants, path, reference, projector, workers)
+        for question, answer, _ in walked:
             if question.section == "variant_reads" and isinstance(answer, dict):
                 columns, names = _table_columns(answer, "variant_index", named=True)
                 yield ProjectedAnswer(question.section, question.name, columns)

@@ -132,6 +132,16 @@ EXEMPT: dict[str, str] = {
     "ogquery.csr.RaggedCSRReader.z_at": _POSITIONS,
     "ogquery.csr.RaggedCSRReader.z_slice": _POSITIONS,
     "ogquery.encoding.codec.SparseExactTable.lookup": _PLANE,
+    "ogquery.encoding.codec.SparseExactTable.between": _PLANE,
+    "ogquery.encoding.codec.WindowedExactTable.between": _PLANE,
+    "ogquery.encoding.planes.DenseZPlane.window": _PLANE,
+    "ogquery.encoding.planes.DenseSePlane.window": _PLANE,
+    "ogquery.encoding.planes.DenseEafPlane.exceptions_between": _PLANE,
+    "ogquery.encoding.planes.DenseEafPlane.read_window": _PLANE,
+    "ogquery.variant_columns.VariantColumns.position_of": (
+        "a row of this in-memory table, keyed by the `variant_index` it was built with, as "
+        "`variants_table()`'s dict is: it reads no release (opengwas/opengwasdb#599)"
+    ),
     "ogquery.encoding.codec.WindowedExactTable.lookup": _PLANE,
     "ogquery.encoding.codec.StoreDecoder.decode_eaf": _PLANE,
     "ogquery.encoding.codec.StoreDecoder.decode_se": _PLANE,
