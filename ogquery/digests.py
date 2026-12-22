@@ -92,7 +92,7 @@ from ogquery.guard import IndexSpace, ReleaseIdentity
 from ogquery.identity import VariantNormalisationError
 from ogquery.indexed import list_indexed_subsets
 from ogquery.rho import OverflowOnlyAnalysisError
-from ogquery.top_hits import UnstoredThresholdError, sharing
+from ogquery.top_hits import SharedTiers, UnstoredThresholdError, sharing
 from ogquery.variant_columns import VariantColumns
 from ogquery.variant_keys import VariantKeys, utf8_lengths
 
@@ -1179,7 +1179,7 @@ def _walk(
         asked = list(questions(q, variants, path, reference))
     whole = [k for k, question in enumerate(asked) if _whole_analysis(question) is not None]
     # Each top-hit tier array read once for every question that asks it (`top_hits.sharing`).
-    tiers: dict[tuple[str, str], np.ndarray] = {}
+    tiers = SharedTiers()
     try:
         with ExitStack() as held:
             for k, question in enumerate(asked):
@@ -1209,7 +1209,7 @@ def _walk(
                     projected = own = None
                 answer = None
     finally:
-        tiers.clear()
+        tiers.close()
 
 
 def _whole_analysis(question: Question) -> str | None:

@@ -569,10 +569,14 @@ def test_a_walk_reads_each_top_hit_tier_chunk_once(
         assert "analysis_offsets" not in tier, "the legacy tier has no offsets"
     with open_query(path) as q:
         reference = digests.reference_of(q)
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(kept))
     reads = store_reads(monkeypatch, _tier_chunk)
     for _ in digests.projected_answers(path, reference):
         pass
     assert reads, "the walk reads the tiers"
+    assert not any(kept.iterdir()), "the kept tiers are removed when the walk ends"
     counts: dict[str, int] = {}
     for key in reads:
         counts[key] = counts.get(key, 0) + 1

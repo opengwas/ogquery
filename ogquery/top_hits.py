@@ -10,6 +10,9 @@ Index"). Writing and checking a tier are `opengwasdb.top_hits`'s; the
 
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -256,21 +259,67 @@ class TierClumps(NamedTuple):
     attribute: dict[str, Any]
 
 
-#: Whole tier arrays read once and shared by the questions asked under `sharing`, by the
-#: tier's store path and the array's name; None outside it.
-_SHARED: ContextVar[dict[tuple[str, str], np.ndarray] | None] = ContextVar(
-    "ogquery_shared_tiers", default=None
-)
+class SharedTiers:
+    """Whole top-hit tier arrays read once for many questions, kept in files until `close`.
+
+    A walk asks one release's tiers many times (opengwas/opengwasdb#599): the whole tier,
+    unrestricted and Observed-Only, each Analysis's slice, a tier without offsets filtered
+    for each Analysis. Under `sharing`, each array is decoded once, written to a file of its
+    own (in a directory under ``TMPDIR``, made on the first), and every later read of it --
+    whole or a slice -- reads those bytes back into an array of its own. Nothing is held in
+    memory between questions: on OGS-00011 the tiers are 2.5 GB, beside a 110 M-row answer."""
+
+    def __init__(self) -> None:
+        self._dir: str | None = None
+        self._files: dict[tuple[str, str], tuple[str, np.dtype[Any], int]] = {}
+
+    def read(self, key: tuple[str, str], start: int, stop: int) -> np.ndarray | None:
+        """Rows `[start, stop)` of the array `key`, or None where it was never kept."""
+        found = self._files.get(key)
+        if found is None:
+            return None
+        path, dtype, length = found
+        start, stop = min(start, length), min(stop, length)
+        out = np.empty(max(0, stop - start), dtype=dtype)
+        with open(path, "rb", buffering=0) as handle:
+            handle.seek(start * dtype.itemsize)
+            view = memoryview(out).cast("B")
+            while view:
+                done = handle.readinto(view)
+                if not done:
+                    raise RuntimeError(f"a shared tier array's file {path} ends early")
+                view = view[done:]
+        return out
+
+    def keep(self, key: tuple[str, str], whole: np.ndarray) -> None:
+        """The array `key`, whole, kept for later reads."""
+        if self._dir is None:
+            self._dir = tempfile.mkdtemp(prefix="ogquery-tiers-")
+        path = os.path.join(self._dir, str(len(self._files)))
+        values = np.ascontiguousarray(whole)
+        with open(path, "wb", buffering=0) as handle:
+            view = memoryview(values).cast("B")
+            while view:
+                view = view[handle.write(view) or 0 :]
+        self._files[key] = (path, values.dtype, len(values))
+
+    def close(self) -> None:
+        """Remove every kept array."""
+        self._files = {}
+        if self._dir is not None:
+            shutil.rmtree(self._dir, ignore_errors=True)
+            self._dir = None
+
+
+#: The tiers the questions asked under `sharing` share; None outside it.
+_SHARED: ContextVar[SharedTiers | None] = ContextVar("ogquery_shared_tiers", default=None)
 
 
 @contextmanager
-def sharing(memo: dict[tuple[str, str], np.ndarray]) -> Iterator[None]:
-    """Every tier read in the block reads each array of its tier whole once, into `memo`,
-    and answers each read -- the whole tier's, Observed-Only or not, an Analysis's slice, a
-    tier without offsets filtered for one Analysis -- from it: a walk asks one release's
-    tiers many times (opengwas/opengwasdb#599), and reads each once. The arrays are held
-    read-only, until the caller lets go of `memo`."""
-    token = _SHARED.set(memo)
+def sharing(tiers: SharedTiers) -> Iterator[None]:
+    """Every tier read in the block reads each array of its tier whole once, and answers
+    each later read of it from `tiers` (`SharedTiers`), until the caller closes them."""
+    token = _SHARED.set(tiers)
     try:
         yield
     finally:
@@ -357,17 +406,17 @@ class TopHitTier:
         (`banded.read_slice`, opengwas/ogquery#58); under `sharing`, a slice of the whole
         array, read once."""
         start, stop = bounds
-        memo = _SHARED.get()
-        if memo is None:
+        shared = _SHARED.get()
+        if shared is None:
             return np.asarray(read_slice(self._required(name), start, stop), dtype=dtype)
         key = (str(self.group.store_path), name)
-        whole = memo.get(key)
-        if whole is None:
-            array = self._required(name)
-            whole = np.asarray(read_slice(array, 0, int(array.shape[0])), dtype=dtype)
-            whole.flags.writeable = False
-            memo[key] = whole
-        return whole[start:stop]
+        kept = shared.read(key, start, stop)
+        if kept is not None:
+            return np.asarray(kept, dtype=dtype)
+        array = self._required(name)
+        whole = np.asarray(read_slice(array, 0, int(array.shape[0])), dtype=dtype)
+        shared.keep(key, whole)
+        return whole if (start, stop) == (0, len(whole)) else whole[start:stop].copy()
 
     def _read_if_present(self, name: str, bounds: tuple[int, int], dtype: str) -> np.ndarray | None:
         return self._read(name, bounds, dtype) if self.has(name) else None
