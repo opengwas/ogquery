@@ -90,3 +90,16 @@ def test_a_reference_s_json_is_the_dict_s() -> None:
     assert isinstance(again.variants, VariantKeys)
     assert json.dumps(again.to_json()) == json.dumps(reference.to_json())
     assert again == reference
+
+
+def test_keys_sharing_a_hash_are_told_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keys whose hashes collide -- here every key of one length -- are compared byte for
+    byte: each finds its own value, and an absent key of the same hash finds none."""
+    import ogquery.variant_keys as module
+
+    monkeypatch.setattr(module, "hash", lambda key: len(key) % 3, raising=False)
+    keys = VariantKeys(np.array(KEYS, dtype=object), np.array(VALUES))
+    want = _dict()
+    assert list(keys.items()) == list(want.items())
+    asked = np.array([*KEYS, "1:10:A:G", "9:99:A:C", "x"], dtype=object)
+    assert keys.lookup(asked).tolist() == [want.get(k, -1) for k in asked]
