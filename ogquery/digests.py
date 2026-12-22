@@ -86,7 +86,7 @@ import numpy as np
 from ogquery import banded
 from ogquery.analyses import UnknownAnalysisError
 from ogquery.associations import Associations
-from ogquery.associations.dense_columns import holding_analyses
+from ogquery.associations.dense_columns import hold_batch_columns, holding_analyses
 from ogquery.associations.dense_n import KeptN, keeping_n
 from ogquery.encoding import codec
 from ogquery.guard import IndexSpace, ReleaseIdentity
@@ -1250,13 +1250,13 @@ def _walk(
         asked = list(questions(q, variants, path, reference))
     whole = [k for k, question in enumerate(asked) if _whole_analysis(question) is not None]
     top = {k for k, question in enumerate(asked) if _top_hit(question)}
-    # The held Analyses' `n` kept through the top hits, whose Analyses' slices read it.
-    last_n = max(whole[-1], max(top)) if whole and top else (whole[-1] if whole else -1)
+    holds = _hold_batches(q, asked, whole, top, workers)
     # Each top-hit tier array read once for every question that asks it (`top_hits.sharing`),
     # and each tier's `n` cells read once for both flags and every slice (`keeping_n`).
     tiers = SharedTiers()
     kept_n = KeptN()
-    holding = None
+    upcoming = list(holds)
+    open_holds: list[tuple[_HoldBatch, ExitStack, Any]] = []
     try:
         with ExitStack() as held:
             for k, question in enumerate(asked):
@@ -1267,24 +1267,26 @@ def _walk(
                     keeping_n(kept_n) if k in top else nullcontext()
                 )
                 with banded.budget(workers), sharing(tiers), kept:
-                    if whole and k == whole[0]:
-                        ids = [_whole_analysis(asked[at]) for at in whole]
+                    if upcoming and k == upcoming[0].first:
+                        batch = upcoming.pop(0)
+                        stack = held.enter_context(ExitStack())
                         # The grouped read is the release's, as a question's is: its damage
                         # is `UnreadableRelease`, read here or on workers (`banded._run`).
                         with reading_release(path):
-                            holding = held.enter_context(
-                                holding_analyses(
-                                    q, [a for a in ids if a is not None], workers=workers
-                                )
+                            holding = stack.enter_context(
+                                holding_analyses(q, batch.ids, workers=workers)
                             )
+                        open_holds.append((batch, stack, holding))
                     try:
                         answer = question.ask()
                     except question.refusals as refused:
                         answer = refused
-                if whole and k == whole[-1] and holding is not None:
-                    holding.release_planes()
-                if k == last_n:
-                    held.close()
+                for batch, stack, holding in list(open_holds):
+                    if k == batch.last and holding is not None:
+                        holding.release_planes()
+                    if k == batch.kept_until:
+                        stack.close()
+                        open_holds.remove((batch, stack, holding))
                 if projector is None:
                     yield question, answer, None
                 else:
@@ -1298,6 +1300,106 @@ def _walk(
     finally:
         tiers.close()
         kept_n.clear()
+
+
+@dataclass(frozen=True)
+class _HoldBatch:
+    """Whole Analyses `_walk` holds together: from question `first` to `last`, its planes;
+    its `n` columns to `kept_until`."""
+
+    first: int
+    last: int
+    kept_until: int
+    ids: list[str]
+
+
+def _hold_batches(
+    q: Any, asked: list[Question], whole: list[int], top: Collection[int], workers: int | None
+) -> list[_HoldBatch]:
+    """The holds of the whole-Analysis questions `whole` (positions in `asked`).
+
+    Where every Analysis they ask fits one hold (`dense_columns.hold_batch_columns`), they
+    are held once, from the first to the last, Observed-Only and not, and their `n` kept
+    through the top hits, whose Analyses' slices read it: each chunk read once a walk. Where
+    they do not -- the splice's Increment asks 435 Analyses whole, 142 GB decoded a release
+    (opengwas/opengwasdb#599) -- each run of consecutive whole questions is held in
+    consecutive batches of at most that many Analyses, each batch let go of after its last
+    question, and a batch cut, where it can be, where a chunk column group starts."""
+    if not whole:
+        return []
+    ids = [cast(str, _whole_analysis(asked[k])) for k in whole]
+    column = _columns_of(q, ids)
+    capacity = _hold_capacity(q, workers)
+    distinct = {c for c in column.values() if c is not None}
+    if capacity is None or len(distinct) <= capacity[0]:
+        kept_until = max(whole[-1], max(top)) if top else whole[-1]
+        return [_HoldBatch(whole[0], whole[-1], kept_until, list(dict.fromkeys(ids)))]
+    most, width = capacity
+    batches: list[_HoldBatch] = []
+    runs: list[list[int]] = []
+    for k in whole:
+        if runs and k == runs[-1][-1] + 1:
+            runs[-1].append(k)
+        else:
+            runs.append([k])
+    at = dict(zip(whole, ids, strict=True))
+    for run in runs:
+        current: list[int] = []
+        held: set[int] = set()
+        for k in run:
+            col = column[at[k]]
+            if col is not None and col not in held and len(held) == most:
+                # Full: the batch ends, before the columns of the next one's chunk group
+                # where it holds some and others before them.
+                group = col // width
+                tail = 0
+                while tail < len(current) and _group(column[at[current[-1 - tail]]], width) in (
+                    group, None
+                ):
+                    tail += 1
+                cut = len(current) - tail if 0 < tail < len(current) else len(current)
+                batches.append(_batch(current[:cut], at))
+                current = current[cut:]
+                held = {c for c in (column[at[j]] for j in current) if c is not None}
+            current.append(k)
+            if col is not None:
+                held.add(col)
+        if current:
+            batches.append(_batch(current, at))
+    return batches
+
+
+def _batch(ks: list[int], at: Mapping[int, str]) -> _HoldBatch:
+    return _HoldBatch(ks[0], ks[-1], ks[-1], list(dict.fromkeys(at[k] for k in ks)))
+
+
+def _group(col: int | None, width: int) -> int | None:
+    return None if col is None else col // width
+
+
+def _columns_of(q: Any, ids: Sequence[str]) -> dict[str, int | None]:
+    """Each of `ids`' column in `q`'s Analyses, None for one it does not hold (it refuses
+    when asked, and is held by no batch) or a facade that says none."""
+    analyses = getattr(q, "_analyses", None)
+    out: dict[str, int | None] = {}
+    for analysis_id in dict.fromkeys(ids):
+        try:
+            out[analysis_id] = None if analyses is None else analyses.require_index(analysis_id)
+        except UnknownAnalysisError:  # not the release's: asked, and refused
+            out[analysis_id] = None
+    return out
+
+
+def _hold_capacity(q: Any, workers: int | None) -> tuple[int, int] | None:
+    """The most columns one hold of `q`'s Dense grid reads together, and its chunks'
+    column width; None where `q` has no Dense grid, and so holds nothing."""
+    from ogquery.associations.dense import DenseGridReader
+
+    dense = getattr(q, "_dense", None)
+    reader = getattr(dense if dense is not None else q, "_grid", None)
+    if not isinstance(reader, DenseGridReader):
+        return None
+    return hold_batch_columns(reader, workers), int(reader._z.array.chunks[1])
 
 
 def _top_hit(question: Question) -> bool:

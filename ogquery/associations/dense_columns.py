@@ -160,6 +160,26 @@ def _bound(
 HELD_BYTES = 4 << 30
 
 
+#: Bytes a decoded cell of a held column takes, at most: Z, SE and EAF (`float32` each), the
+#: mask (one byte) and a `variant_level` Analysis's `n` (`uint32`).
+COLUMN_ROW_BYTES = 4 + 4 + 4 + 1 + 4
+
+
+def hold_batch_columns(reader: DenseGridReader, workers: int | None = None) -> int:
+    """The most columns one hold reads together (a walk's batch, `digests._walk`): as many
+    as keep the bands it has decoded and not yet written -- `banded.window` of them a read,
+    on `banded.worker_count(workers)` processes, each `row_unit` rows of every column --
+    within `HELD_BYTES`, the memory a hold may keep. At least one. On the splice's staged
+    release (bands of 100,000 rows, 16 workers) that is 78 columns, where its Increment asks
+    435 whole (opengwas/opengwasdb#599); a walk of OGS-00011 asks 8."""
+    in_flight = (
+        banded.window(banded.worker_count(workers))
+        * row_unit(reader._z.array)
+        * COLUMN_ROW_BYTES
+    )
+    return max(1, HELD_BYTES // in_flight)
+
+
 class _Planes:
     """Named planes of whole columns, one block a plane, each column every row: in memory
     (`np.empty`, its bands written into place), or in a file a plane, laid out column by

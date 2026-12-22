@@ -788,3 +788,60 @@ def test_an_overflow_n_gather_is_kept_for_the_tier_s_later_questions(
             part = q._overflow_n(variants[1:], analyses[1:])
         assert reads == [], "a kept gather is read again"
     assert _same(first, want) and _same(again, want) and _same(part, want[1:])
+
+
+# ── whole-Analysis holds in bounded batches (round 8) ────────────────────────
+
+
+def test_a_walk_asking_more_whole_analyses_than_a_batch_holds_them_in_batches(
+    regrouped: Path, serial: None, monkeypatch: pytest.MonkeyPatch, dense_reads: list[str]
+) -> None:
+    """A reference asking more whole Analyses than one hold's budget allows
+    (`dense_columns.hold_batch_columns`; here two columns, of the fixture's four) holds
+    them in consecutive batches: no hold holds more columns than a batch, each hold reads
+    each chunk once, and every answer is the one a single hold gives."""
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+    assert len(reference.ids) == 4
+    one = list(digests.projected_answers(regrouped, reference))
+
+    # The budget of two columns: the bands in flight of two columns fill `HELD_BYTES`.
+    with open_query(regrouped) as q:
+        grid = q._dense._grid
+        per_column = (
+            banded.window(1) * banded.row_unit(grid._z.array) * dense_columns.COLUMN_ROW_BYTES
+        )
+    monkeypatch.setattr(dense_columns, "HELD_BYTES", 2 * per_column)
+    with open_query(regrouped) as q:
+        assert dense_columns.hold_batch_columns(q._dense._grid, 1) == 2
+
+    held: list[list[int]] = []
+    reads_by_hold: list[list[str]] = []
+    real = dense_columns.read_columns
+
+    def counting(reader: Any, cols: Any, **kwargs: Any) -> Any:
+        dense_reads.clear()
+        held.append(sorted(cols))
+        try:
+            return real(reader, cols, **kwargs)
+        finally:
+            reads_by_hold.append(
+                [p for p in dense_reads if "/n/" not in p]  # `n` is read by its own hold
+            )
+
+    monkeypatch.setattr(dense_columns, "read_columns", counting)
+    batched = list(digests.projected_answers(regrouped, reference))
+    assert len(held) > 2, held
+    assert max(len(cols) for cols in held) <= 2, held
+    for paths in reads_by_hold:
+        again = sorted({p for p in paths if paths.count(p) > 1})
+        assert not again, f"a hold reads chunks again, e.g. {again[:3]}"
+    assert [(a.section, a.name) for a in batched] == [(a.section, a.name) for a in one]
+
+    def arrays(answers: list[Any]) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for answer in answers:
+            out.setdefault(answer.section, {})[answer.name] = answer.answer
+        return out
+
+    assert digests.array_differences(arrays(one), arrays(batched)) == []
