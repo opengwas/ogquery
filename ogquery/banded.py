@@ -81,8 +81,18 @@ def pooled(
             # worker (ADR 0056), so the child reads nothing the parent's threads hold.
             warnings.simplefilter("ignore", DeprecationWarning)
             pool = multiprocessing.get_context("fork").Pool(min(workers, len(bands)))
-        with pool:
+        try:
             yield from zip(bands, pool.imap(_run, bands), strict=True)
+        except BaseException:
+            # A worker's error, or a caller that stopped early: the rest is not read.
+            pool.terminate()
+            raise
+        else:
+            # Every band read: the workers end on their own, where `terminate` waits on the
+            # task queue's lock for each (seconds a pool, opengwas/opengwasdb#599).
+            pool.close()
+        finally:
+            pool.join()
     finally:
         _TASK = None
 
