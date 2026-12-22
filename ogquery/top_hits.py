@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 import numpy as np
 import zarr
 
+from ogquery.banded import read_slice
 from ogquery.encoding.plan import SCORE_ARRAY, mask_array_name
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, require_space
 from ogquery.manifest import ReleaseScope, group_identity
@@ -324,8 +325,10 @@ class TopHitTier:
         return int(pair[0]), int(pair[1])
 
     def _read(self, name: str, bounds: tuple[int, int], dtype: str) -> np.ndarray:
+        """One array's rows `bounds`: a whole tier's by band, on forked workers
+        (`banded.read_slice`, opengwas/ogquery#58)."""
         start, stop = bounds
-        return np.asarray(self._required(name)[start:stop], dtype=dtype)
+        return np.asarray(read_slice(self._required(name), start, stop), dtype=dtype)
 
     def _read_if_present(self, name: str, bounds: tuple[int, int], dtype: str) -> np.ndarray | None:
         return self._read(name, bounds, dtype) if self.has(name) else None

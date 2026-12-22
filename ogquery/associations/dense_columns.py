@@ -20,32 +20,24 @@ component's `n` grid columns by band, as raw codes, which `DenseNGrid.read` deco
 it decodes the codes it reads itself.
 
 **Parallel by default.** The bands are independent, and decoding is CPU-bound: they are read
-on `DEFAULT_WORKERS` forked processes (`_pool`), each band's columns sent back and put in
-place, so the result does not depend on the order the bands finish in. zarr's codec pipeline
-stays at one worker in each, as ADR 0056 requires of a forked reader (`ogquery.arrays`). A
-platform without `fork`, a daemonic process (a pool's worker cannot have children), one band,
-or `workers=1` reads the bands in order, in this process.
+on `banded.DEFAULT_WORKERS` forked processes (`ogquery.banded`), each band's columns sent back
+and put in place, so the result does not depend on the order the bands finish in.
 """
 
 from __future__ import annotations
 
-import multiprocessing
-import os
-import warnings
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
+from ogquery import banded
+from ogquery.banded import bands_of, forkable, pooled, row_unit
+
 if TYPE_CHECKING:
     from ogquery.associations.dense import DenseGridReader
     from ogquery.associations.dense_n import DenseNGrid
-
-#: Processes a whole-column read runs on unless its caller says: parallel by default, and
-#: bounded, as the host is shared (opengwas/opengwasdb#599 runs at most 16).
-DEFAULT_WORKERS = max(1, min(16, os.cpu_count() or 1))
-
 
 class Column(NamedTuple):
     """One Analysis's every row, decoded: what `DenseGridReader._analysis` reads alone."""
@@ -66,65 +58,10 @@ def chunk_groups(cols: Sequence[int], width: int) -> list[tuple[int, int, list[i
     return [(first, first + width, members) for first, members in groups.items()]
 
 
-def _row_unit(array: Any) -> int:
-    """The rows one band holds: a shard's (a chunk's, unsharded), so a band reads each
-    shard of a plane once."""
-    return int((getattr(array, "shards", None) or array.chunks)[0])
-
-
-def _bands(n_rows: int, step: int) -> list[tuple[int, int]]:
-    return [(lo, min(lo + step, n_rows)) for lo in range(0, n_rows, step)]
-
-
-# ── the pool ─────────────────────────────────────────────────────────────────
-
-#: What a forked worker reads: set in the parent before the fork, inherited, never pickled.
-_TASK: Callable[[tuple[int, int]], Any] | None = None
-
-
-def _run(band: tuple[int, int]) -> Any:
-    assert _TASK is not None, "a band worker runs only under _pool"
-    return _TASK(band)
-
-
-def _forkable(workers: int, n_bands: int) -> bool:
-    return (
-        workers > 1
-        and n_bands > 1
-        and "fork" in multiprocessing.get_all_start_methods()
-        and not multiprocessing.current_process().daemon
-    )
-
-
 def reads_in_parallel(reader: DenseGridReader, workers: int | None = None) -> bool:
     """Whether `read_columns` reads `reader`'s bands on several processes."""
-    bands = -(-reader.n_variants // _row_unit(reader._z.array))
-    return _forkable(DEFAULT_WORKERS if workers is None else workers, bands)
-
-
-def _pool(
-    read: Callable[[tuple[int, int]], Any], bands: list[tuple[int, int]], workers: int
-) -> Iterator[tuple[tuple[int, int], Any]]:
-    """Each band with what `read` returns for it, in band order: on `workers` forked
-    processes where `_forkable`, else in this process."""
-    if not _forkable(workers, len(bands)):
-        for band in bands:
-            yield band, read(band)
-        return
-    global _TASK
-    _TASK = read
-    try:
-        with warnings.catch_warnings():
-            # Python 3.12 warns of a fork from a threaded process; zarr resets its own event
-            # loop in the child (`zarr.core.sync`), and the pipeline holds no pool at one
-            # worker (ADR 0056), so the child reads nothing the parent's threads hold.
-            warnings.simplefilter("ignore", DeprecationWarning)
-            context = multiprocessing.get_context("fork")
-            pool = context.Pool(min(workers, len(bands)))
-        with pool:
-            yield from zip(bands, pool.imap(_run, bands), strict=True)
-    finally:
-        _TASK = None
+    n_bands = -(-reader.n_variants // row_unit(reader._z.array))
+    return forkable(banded.DEFAULT_WORKERS if workers is None else workers, n_bands)
 
 
 # ── Z, EAF, SE and the mask ──────────────────────────────────────────────────
@@ -165,17 +102,17 @@ def read_columns(
     reader: DenseGridReader, cols: Sequence[int], *, workers: int | None = None
 ) -> dict[int, Column]:
     """Each of `cols`, every row, decoded: by band and chunk column group (module docstring),
-    each chunk of each plane read once, on `workers` processes (`DEFAULT_WORKERS`)."""
+    each chunk of each plane read once, on `workers` processes (`banded.DEFAULT_WORKERS`)."""
     wanted = sorted({int(c) for c in cols})
     if not wanted:
         return {}
     n_rows = reader.n_variants
     width = int(reader._z.array.chunks[1])
     groups = chunk_groups(wanted, width)
-    bands = _bands(n_rows, _row_unit(reader._z.array))
+    bands = bands_of(n_rows, row_unit(reader._z.array))
     parts: dict[int, list[Column]] = {col: [] for col in wanted}
     read = _bound(_band_columns, reader, groups)
-    for _, found in _pool(read, bands, DEFAULT_WORKERS if workers is None else workers):
+    for _, found in pooled(read, bands, banded.DEFAULT_WORKERS if workers is None else workers):
         for col, part in found.items():
             parts[col].append(part)
     return {col: _joined(pieces, n_rows) for col, pieces in parts.items()}
@@ -231,10 +168,10 @@ def read_n_columns(
         return {}
     array = n_grid._array
     groups = chunk_groups(wanted, int(array.chunks[1]))
-    bands = _bands(int(array.shape[0]), _row_unit(array))
+    bands = bands_of(int(array.shape[0]), row_unit(array))
     parts: dict[int, list[np.ndarray]] = {col: [] for col in wanted}
     read = _bound(_band_n, array, groups)
-    for _, found in _pool(read, bands, DEFAULT_WORKERS if workers is None else workers):
+    for _, found in pooled(read, bands, banded.DEFAULT_WORKERS if workers is None else workers):
         for col, codes in found.items():
             parts[col].append(codes)
     return {col: np.concatenate(pieces) for col, pieces in parts.items()}
@@ -271,14 +208,14 @@ def read_n_cells(
 ) -> np.ndarray:
     """The raw codes of the `n` grid's cells ``(rows[i], cols[i])`` (its own column numbers),
     in their order: by band, each chunk column group of a band holding a cell read once, the
-    bands on `workers` processes (`DEFAULT_WORKERS`). For a wide scatter of many cells -- a
+    bands on `workers` processes (`banded.DEFAULT_WORKERS`). For a wide scatter of many cells -- a
     whole-release top-hit answer's -- in place of a coordinate read."""
     array = n_grid._array
     rows = np.asarray(rows, dtype=np.int64)
     cols = np.asarray(cols, dtype=np.int64)
     order = np.argsort(rows, kind="stable")
     sorted_rows, sorted_cols = rows[order], cols[order]
-    step = _row_unit(array)
+    step = row_unit(array)
     held = np.unique(sorted_rows // step)
     bands = [(int(b) * step, min((int(b) + 1) * step, int(array.shape[0]))) for b in held]
     width = int(array.chunks[1])
@@ -287,7 +224,7 @@ def read_n_cells(
         return _band_cells(array, sorted_rows, sorted_cols, width, band)
 
     out = np.empty(len(rows), dtype=array.dtype)
-    for band, codes in _pool(read, bands, DEFAULT_WORKERS if workers is None else workers):
+    for band, codes in pooled(read, bands, banded.DEFAULT_WORKERS if workers is None else workers):
         lo, hi = np.searchsorted(sorted_rows, list(band), side="left")
         out[order[lo:hi]] = codes
     return out

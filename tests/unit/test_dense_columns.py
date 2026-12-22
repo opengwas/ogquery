@@ -28,7 +28,7 @@ from contract_reader import BUNDLES, open_query
 from release_edits import copy_release
 from store_reads import store_reads
 
-from ogquery import digests
+from ogquery import banded, digests
 from ogquery.associations import dense_columns
 from ogquery.associations.dense_columns import chunk_groups, holding_analyses
 from ogquery.encoding.plan import EAF_ABSENT, EAF_EXCEPTION, Z_MISSING, Z_OVERFLOW
@@ -93,7 +93,7 @@ def regrouped(tmp_path: Path) -> Path:
 def serial(monkeypatch: pytest.MonkeyPatch) -> None:
     """Bands read in this process, so an Analysis read alone takes the column reads (the
     oracle) and a spy on the store sees every read."""
-    monkeypatch.setattr(dense_columns, "DEFAULT_WORKERS", 1)
+    monkeypatch.setattr(banded, "DEFAULT_WORKERS", 1)
 
 
 def _ids(q: Any) -> list[str]:
@@ -166,14 +166,14 @@ def test_one_analysis_read_on_forked_bands_answers_as_read_alone(
     """The single-Analysis read, its bands read on forked processes, is the column read."""
     with open_query(regrouped) as q:
         ids = _ids(q)
-        monkeypatch.setattr(dense_columns, "DEFAULT_WORKERS", 1)
+        monkeypatch.setattr(banded, "DEFAULT_WORKERS", 1)
         alone = _answers(q, ids)
-        monkeypatch.setattr(dense_columns, "DEFAULT_WORKERS", 2)
+        monkeypatch.setattr(banded, "DEFAULT_WORKERS", 2)
         assert dense_columns.reads_in_parallel(q._dense._grid)
-        banded = _answers(q, ids)
+        by_band = _answers(q, ids)
     for key, answer in alone.items():
         for name, values in answer.items():
-            assert _same(values, banded[key][name]), (key, name)
+            assert _same(values, by_band[key][name]), (key, name)
 
 
 # ── each chunk read once ─────────────────────────────────────────────────────
@@ -308,3 +308,30 @@ def test_scattered_n_cells_read_by_band_are_the_coordinate_read(
     want = np.asarray(array.vindex[rows, cols])
     got = dense_columns.read_n_cells(SimpleNamespace(_array=array), rows, cols, workers=workers)
     assert _same(got, want)
+
+
+@pytest.mark.parametrize("workers", [1, 2], ids=["in-process", "forked"])
+@pytest.mark.parametrize("bounds", [(0, 1000), (7, 993), (0, 0), (40, 80)])
+def test_a_slice_read_by_band_is_the_slice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int, bounds: tuple[int, int]
+) -> None:
+    """`banded.read_slice` -- a whole top-hit tier's rows -- is the slice, read whole."""
+    monkeypatch.setattr(banded, "BANDED_SLICE", 1)
+    group = zarr.open_group(str(tmp_path / "t.zarr"), mode="w")
+    made = group.create_array("z", shape=(1000,), chunks=(10,), shards=(40,), dtype="float32")
+    made[...] = np.arange(1000, dtype=np.float32) / 7
+    array = zarr.open_group(str(tmp_path / "t.zarr"), mode="r")["z"]
+    start, stop = bounds
+    assert _same(banded.read_slice(array, start, stop, workers=workers), array[start:stop])
+    assert banded.bands_of(stop, 40, start) == [
+        (lo, min(hi, stop)) for lo, hi in _edges(start, stop, 40)
+    ]
+
+
+def _edges(start: int, stop: int, step: int) -> list[tuple[int, int]]:
+    out, lo = [], start
+    while lo < stop:
+        hi = (lo // step + 1) * step
+        out.append((lo, min(hi, stop)))
+        lo = hi
+    return out

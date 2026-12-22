@@ -1395,7 +1395,7 @@ def projected_answers(
 
     The variant table is read by column (`variant_columns`), and the Analyses the questions
     ask whole are read together, each chunk once (`dense_columns.holding_analyses`), on
-    `workers` forked processes (`dense_columns.DEFAULT_WORKERS` unless given): a caller that
+    `workers` forked processes (`banded.DEFAULT_WORKERS` unless given): a caller that
     runs several walks at once gives each its share."""
     with _open(path, query) as q:
         own_variants: Mapping[int, Mapping[str, Any]] = variant_columns(q)
