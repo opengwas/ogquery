@@ -4,4 +4,4 @@ A digest walk (`release_digests`, `projected_arrays`, `projected_answers`) reads
 
 A wide scatter of `n` cells (a whole-release Top-Hit answer's) is read the same way, by band and chunk column group: 2 M random cells of OGS-00011 take 8 s on 16 workers against 68 s for zarr's coordinate read. A whole top-hit tier's arrays are read by band too (`banded.read_slice`).
 
-On OGS-00011, with the old and new walks run side by side on one shared host, the full digest walk dropped from about 49 min to about 30 min (`reference_of` alone from 583 s to 154 s), and peak RSS from 83 GB to 53 GB. Every answer's digest is the same.
+On OGS-00011, with the old and new walks run side by side on one shared host, the full digest walk took 45:21 at an 83.2 GB peak before and 37:26 at a 53.1 GB peak after (`reference_of` 139 s in that run), each time and peak from the same run. Every answer's digest is the same. The walk does not yet meet its 15-minute budget.
