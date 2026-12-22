@@ -68,12 +68,14 @@ def damaged(error: BaseException) -> bool:
     """Whether `error` is a release's damage rather than a bug: one of the `DAMAGE` types,
     raised in a frame of zarr, numcodecs or json (`READING_PACKAGES`). ogquery's own errors --
     every refusal (`UnknownAnalysisError`, `IndexedSubsetError`, ...) and any error its own code
-    raises -- are raised in ogquery's frames, and are not; nor is an `UnreadableRelease`.
+    raises -- are raised in ogquery's frames, and are not; nor is an `UnreadableRelease`, nor a
+    node that is not there (zarr's `NodeNotFoundError`, a `FileNotFoundError` too): that is a
+    missing Store or array, which its caller names (`ogquery.ld.store.location`), not damage.
 
     Where the error was raised is the only test there is: zarr's checksum mismatch is a bare
     `ValueError`, as a programming error is. A zarr `ValueError` that ogquery's own mistake
     caused would read as damage too; the error stays its cause either way."""
-    if not isinstance(error, DAMAGE) or isinstance(error, UnreadableRelease):
+    if not isinstance(error, DAMAGE) or isinstance(error, (UnreadableRelease, FileNotFoundError)):
         return False
     frame = _innermost(error.__traceback__)
     if frame is None:

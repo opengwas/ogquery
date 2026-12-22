@@ -51,7 +51,8 @@ def test_a_damaged_indexed_subset_chunk_is_unreadable(release: Path) -> None:
 
 
 def test_a_broken_indexed_subset_zarr_json_is_unreadable(release: Path) -> None:
-    (release / "data.zarr/indexed_subsets/contract/z/zarr.json").write_text("{not json")
+    metadata = release / "data.zarr/indexed_subsets/contract/z/zarr.json"
+    metadata.write_text("{not json", encoding="utf-8")
     query = open_query(release)
     with pytest.raises(UnreadableRelease) as raised:
         query.analysis(FIRST_ANALYSIS, indexed_subset="contract")
