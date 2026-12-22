@@ -1,0 +1,286 @@
+"""Whole Analyses read together, by row band and chunk column group (opengwas/ogquery#58,
+opengwas/opengwasdb#599).
+
+The fixture is the 0.4.0 bundle's completed Hybrid (`tests/contract/0.4.0`), copied
+(`release_edits.copy_release`) and regrouped: its Dense Component's planes rechunked to 40
+rows by 3 Analyses, so its four Analyses lie in two chunk column groups, the second partial,
+and its 334 rows in nine bands, the last partial. EAF exceptions and Z overflows are written
+on the groups' edge columns at the bands' edge rows, on cells that hold an association; the
+Overflow keeps its rows. The bundle is never written.
+
+The oracle is each Analysis read alone through the column reads the facade used before #58
+(`DenseZPlane.column`, `DenseEafPlane.read_column`, `DenseSePlane.column`), which
+`DenseGridReader._analysis` still takes where the bands are read in this process.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+import zarr
+from contract_reader import BUNDLES, open_query
+from release_edits import copy_release
+from store_reads import store_reads
+
+from ogquery import digests
+from ogquery.associations import dense_columns
+from ogquery.associations.dense_columns import chunk_groups, holding_analyses
+from ogquery.encoding.plan import EAF_ABSENT, EAF_EXCEPTION, Z_MISSING, Z_OVERFLOW
+
+HYBRID = BUNDLES["0.4.0"] / "releases" / "hybrid_completed"
+ROWS, COLS = 40, 3
+#: Planes rechunked, and whose chunks the read-count test counts.
+PLANES = ("z", "se", "eaf", "r2_pred", "n")
+#: The first column group's edge columns: the fixture's fourth Analysis, alone in the
+#: partial group, has no Dense cell (it is Overflow-only), so the edges written are these.
+EDGE_COLS = (0, COLS - 1)
+
+
+def _rewrite(group: Any, name: str, values: np.ndarray, chunks: tuple[int, ...]) -> None:
+    old = group[name]
+    fill, attributes = old.fill_value, dict(old.attrs)
+    del group[name]
+    made = group.create_array(
+        name, shape=values.shape, dtype=values.dtype, chunks=chunks, fill_value=fill,
+        attributes=attributes,
+    )
+    made[...] = values
+
+
+def _regrouped(tmp_path: Path) -> Path:
+    release = copy_release(HYBRID, tmp_path)
+    group = zarr.open_group(str(release / "dense" / "data.zarr"), mode="r+")
+    z, eaf = np.asarray(group["z"][:]), np.asarray(group["eaf"][:])
+    n_analyses = z.shape[1]
+    eaf_at, z_at = [], []
+    held = (z != Z_MISSING) & (eaf != EAF_ABSENT) & (eaf != EAF_EXCEPTION)
+    for lo in range(0, z.shape[0], ROWS):
+        for col in EDGE_COLS:
+            rows = lo + np.flatnonzero(held[lo : lo + ROWS, col])
+            for row in sorted({int(rows[0]), int(rows[-1])} if len(rows) else set()):
+                eaf_at.append(row * n_analyses + col)
+                eaf[row, col] = EAF_EXCEPTION
+                if row % 2 == 0:
+                    z[row, col] = Z_OVERFLOW
+                    z_at.append(row * n_analyses + col)
+    assert len(eaf_at) >= 6 and z_at, "the fixture holds associations at the edges"
+    for name in PLANES:
+        values = {"z": z, "eaf": eaf}.get(name)
+        values = np.asarray(group[name][:]) if values is None else values
+        _rewrite(group, name, values, (ROWS, min(COLS, values.shape[1])))
+    for index, value, at, of in (
+        ("eaf_exception_index", "eaf_exception_value", eaf_at, lambda p: 0.0625 + p / 8192),
+        ("z_overflow_index", "z_overflow_value", z_at, lambda p: 70.0 + p / 64),
+    ):
+        positions = np.asarray(sorted(at), dtype=np.int64)
+        _rewrite(group, index, positions, (2,))
+        _rewrite(group, value, np.asarray([of(p) for p in positions], dtype=np.float32), (2,))
+    return release
+
+
+@pytest.fixture
+def regrouped(tmp_path: Path) -> Path:
+    return _regrouped(tmp_path)
+
+
+@pytest.fixture
+def serial(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bands read in this process, so an Analysis read alone takes the column reads (the
+    oracle) and a spy on the store sees every read."""
+    monkeypatch.setattr(dense_columns, "DEFAULT_WORKERS", 1)
+
+
+def _ids(q: Any) -> list[str]:
+    return [row["analysis_id"] for _, row in sorted(q.analyses_table().items())]
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Equal arrays, byte for byte: dtype, shape and every value, NaN payloads included."""
+    a, b = np.asarray(a), np.asarray(b)
+    if a.dtype != b.dtype or a.shape != b.shape:
+        return False
+    if a.dtype == object:
+        return bool(a.tolist() == b.tolist())
+    return a.tobytes() == b.tobytes()
+
+
+def _answers(q: Any, ids: list[str]) -> dict[tuple[str, bool], dict[str, Any]]:
+    return {
+        (a, o): dict(q.analysis(a, observed_only=o)) for a in ids for o in (False, True)
+    }
+
+
+def test_the_fixture_has_two_column_groups_the_last_partial(regrouped: Path) -> None:
+    group = zarr.open_group(str(regrouped / "dense" / "data.zarr"), mode="r")
+    assert group["z"].chunks == (ROWS, COLS) and group["z"].shape[1] == 4
+    assert chunk_groups(range(4), COLS) == [(0, 3, [0, 1, 2]), (3, 6, [3])]
+    with open_query(regrouped) as q:
+        found = [q.analysis(a) for a in _ids(q)]
+        on_panel = [q._panel_split(f.variant_index.astype(np.int64))[0] for f in found]
+    assert all(f.count for f in found)
+    assert dense_columns.reads_in_parallel(q._dense._grid, 2), "several bands"
+    assert any((~at).any() for at in on_panel), "an Analysis has Overflow rows"
+
+
+@pytest.mark.parametrize("workers", [1, 2], ids=["in-process", "forked"])
+@pytest.mark.parametrize(
+    "cols", [[0, 1, 2, 3], [0, 2], [1], [2, 3]], ids=["all", "edges", "one", "across"]
+)
+def test_a_grouped_read_answers_as_each_analysis_read_alone(
+    regrouped: Path, serial: None, workers: int, cols: list[int]
+) -> None:
+    """Every Analysis held, Observed-Only and not, answers row for row and array for array
+    as it does read alone: a whole group, its two edge columns, one column, two groups; the
+    partial group and band, the exceptions and overflows on the edges, the Overflow's rows
+    and `n`."""
+    with open_query(regrouped) as q:
+        ids = [_ids(q)[c] for c in cols]
+        alone = _answers(q, ids)
+        with holding_analyses(q, ids, workers=workers):
+            assert sorted(q._dense._grid._held) == cols
+            held = _answers(q, ids)
+        assert q._dense._grid._held == {}
+    assert sum(len(answer["z"]) for answer in alone.values()) > 0
+    for key, answer in alone.items():
+        assert sorted(answer) == sorted(held[key]), key
+        for name, values in answer.items():
+            assert _same(values, held[key][name]), (key, name)
+
+
+def test_the_exceptions_on_the_edges_are_read(regrouped: Path, serial: None) -> None:
+    """The edits are seen: an exception's exact EAF and an overflow's exact Z are answered."""
+    with open_query(regrouped) as q:
+        found = [q.analysis(_ids(q)[col]) for col in EDGE_COLS]
+    assert all(np.nanmax(np.abs(np.asarray(f["z"]))) >= 70.0 for f in found)
+
+
+def test_one_analysis_read_on_forked_bands_answers_as_read_alone(
+    regrouped: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The single-Analysis read, its bands read on forked processes, is the column read."""
+    with open_query(regrouped) as q:
+        ids = _ids(q)
+        monkeypatch.setattr(dense_columns, "DEFAULT_WORKERS", 1)
+        alone = _answers(q, ids)
+        monkeypatch.setattr(dense_columns, "DEFAULT_WORKERS", 2)
+        assert dense_columns.reads_in_parallel(q._dense._grid)
+        banded = _answers(q, ids)
+    for key, answer in alone.items():
+        for name, values in answer.items():
+            assert _same(values, banded[key][name]), (key, name)
+
+
+# ── each chunk read once ─────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def dense_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every chunk of the Dense Component's planes the walk reads, as its path."""
+
+    def keep(key: str) -> bool:
+        parts = key.split("/")
+        return bool(parts) and parts[0] in PLANES and parts[-1] != "zarr.json"
+
+    return store_reads(monkeypatch, keep)
+
+
+def _tagged(monkeypatch: pytest.MonkeyPatch, reads: list[str]) -> list[tuple[str, str]]:
+    """The walk's Dense chunk reads, each with what read it: a whole-Analysis question
+    (``analysis``), any other question, or no question (``walk``: the walk's own reads)."""
+    tagged: list[tuple[str, str]] = []
+    asking = {"now": "walk"}
+    original = digests.questions
+
+    def flush() -> None:
+        tagged.extend((asking["now"], path) for path in reads)
+        reads.clear()
+
+    def tagging(*args: Any, **kwargs: Any) -> Iterator[digests.Question]:
+        for question in original(*args, **kwargs):
+            def ask(question: digests.Question = question) -> Any:
+                flush()
+                asking["now"] = (
+                    "analysis" if digests._whole_analysis(question) is not None else "other"
+                )
+                try:
+                    return question.ask()
+                finally:
+                    flush()
+                    asking["now"] = "walk"
+
+            yield replace(question, ask=ask)
+
+    monkeypatch.setattr(digests, "questions", tagging)
+    return tagged
+
+
+def test_a_walk_reads_each_chunk_of_the_analyses_it_asks_once(
+    regrouped: Path, serial: None, monkeypatch: pytest.MonkeyPatch, dense_reads: list[str]
+) -> None:
+    """The whole-Analysis questions of a walk -- every Analysis, Observed-Only and not --
+    read each chunk of each Dense plane (Z, SE, EAF, `r2_pred`, `n`) once between them: not
+    once per Analysis of a chunk's column group, and not once per flag."""
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+    tagged = _tagged(monkeypatch, dense_reads)
+    for _ in digests.projected_answers(regrouped, reference):
+        pass
+    tagged.extend(("walk", path) for path in dense_reads)
+    mine = [path for by, path in tagged if by in ("analysis", "walk") and "/dense/" in path]
+    assert mine, "the whole-Analysis questions read the Dense planes"
+    counts: dict[str, int] = {}
+    for path in mine:
+        counts[path] = counts.get(path, 0) + 1
+    again = {path: n for path, n in counts.items() if n > 1}
+    assert not again, f"{len(again)} chunks read more than once, e.g. {sorted(again)[:3]}"
+    planes = {path.split("/dense/data.zarr/")[1].split("/")[0] for path in mine}
+    assert planes == set(PLANES), planes
+
+
+# ── the walk, streamed ───────────────────────────────────────────────────────
+
+
+def test_projected_answers_are_projected_arrays_one_at_a_time(regrouped: Path) -> None:
+    """`projected_answers` yields what `projected_arrays` holds, in its order, and two
+    releases walked in lockstep compare answer by answer."""
+    with open_query(HYBRID) as q:
+        reference = digests.reference_of(q)
+    whole = digests.projected_arrays(HYBRID, reference)
+    streamed: dict[str, dict[str, Any]] = {}
+    pairs = zip(
+        digests.projected_answers(HYBRID, reference),
+        digests.projected_answers(regrouped, reference),
+        strict=True,
+    )
+    differing = []
+    for ours, theirs in pairs:
+        assert (ours.section, ours.name) == (theirs.section, theirs.name)
+        streamed.setdefault(ours.section, {})[ours.name] = ours.answer
+        differing += digests.array_differences(
+            {ours.section: {ours.name: ours.answer}}, {theirs.section: {theirs.name: theirs.answer}}
+        )
+    assert digests.array_differences(whole, streamed) == []
+    for section, answers in whole.items():
+        assert list(answers) == list(streamed.get(section, {})), section
+    # The regrouped release's edited cells are seen through the walk.
+    assert any(d.startswith("shapes/analysis/") for d in differing), differing
+
+
+def test_the_variant_columns_are_the_variant_table() -> None:
+    """`variant_columns` holds `variants_table()`'s rows, column by column, every value of
+    the same type, on every bundle release."""
+    for release in sorted((BUNDLES["0.4.0"] / "releases").iterdir()):
+        with open_query(release) as q:
+            table = q.variants_table()
+            columns = digests.variant_columns(q)
+        assert list(columns) == list(table), release.name
+        for key, row in table.items():
+            got = columns[key]
+            assert list(got) == list(row), release.name
+            for name, value in row.items():
+                assert type(got[name]) is type(value) and got[name] == value, (release.name, name)

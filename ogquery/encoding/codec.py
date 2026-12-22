@@ -194,6 +194,13 @@ class SparseExactTable:
             )
         return np.asarray(self.value[slot], dtype=np.float32)
 
+    def between(self, low: int, high: int) -> SparseExactTable:
+        """The entries at flat positions in ``[low, high)``, as an eager table: what a band
+        of rows decodes against, so the band's every lookup searches memory and the table is
+        read once for the band, not once per column (opengwas/ogquery#58)."""
+        first, last = np.searchsorted(self.index, [int(low), int(high)], side="left")
+        return SparseExactTable(index=self.index[first:last], value=self.value[first:last])
+
     @classmethod
     def read(cls, group: Any) -> Self:
         """Read the table beside its plane; empty when the store has none."""
@@ -461,6 +468,23 @@ class WindowedExactTable(SparseExactTable):
         if not np.all(hit):
             self._raise_missing(positions[~hit])
         return np.asarray(value[slot], dtype=np.float32)
+
+    def between(self, low: int, high: int) -> SparseExactTable:
+        """The entries at flat positions in ``[low, high)``, read once as one span of the
+        on-disk table (`SparseExactTable.between`): a row band's entries, every column's,
+        so a band that decodes several columns reads the table once and each column's
+        lookup is a search of memory (opengwas/ogquery#58)."""
+        total = array_length(self.index_zarr)
+        if total == 0 or high <= low:
+            return SparseExactTable.empty()
+        first = self._first_ge(int(low))
+        last = self._first_ge(int(high))
+        if last <= first:
+            return SparseExactTable.empty()
+        return SparseExactTable(
+            index=np.asarray(self.index_zarr[first:last], dtype=np.int64),
+            value=np.asarray(self.value_zarr[first:last], dtype=np.float32),
+        )
 
     def _raise_missing(self, missing_positions: np.ndarray) -> NoReturn:
         missing = np.asarray(missing_positions, dtype=np.int64)[:5].tolist()
@@ -949,6 +973,20 @@ def positions_rows_cols(
     def resolve(mask: np.ndarray) -> np.ndarray:
         i, j = np.divmod(np.flatnonzero(mask).astype(np.int64), len(col_idx))
         positions: np.ndarray = row_idx[i] * n_analyses + col_idx[j]
+        return positions
+
+    return resolve
+
+
+def positions_window(
+    row_start: int, col_start: int, width: int, n_analyses: int
+) -> Callable[[np.ndarray], np.ndarray]:
+    """A Dense window: rows `row_start...` by the `width` columns from `col_start`."""
+    r0, c0, w, na = int(row_start), int(col_start), int(width), int(n_analyses)
+
+    def resolve(mask: np.ndarray) -> np.ndarray:
+        i, j = np.divmod(np.flatnonzero(mask).astype(np.int64), w)
+        positions: np.ndarray = (i + r0) * na + (j + c0)
         return positions
 
     return resolve

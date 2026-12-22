@@ -36,6 +36,7 @@ from ogquery.encoding.codec import (
     positions_pairs,
     positions_row_band,
     positions_rows_cols,
+    positions_window,
 )
 from ogquery.encoding.plan import (
     SCORE_ARRAY,
@@ -97,6 +98,12 @@ class DenseZPlane:
         return self._codec.decode_z(
             self._array[r0:r1], positions=positions_row_band(r0, self.n_analyses)
         )
+
+    def window(self, r0: int, r1: int, c0: int, c1: int, cols: np.ndarray) -> np.ndarray:
+        """Rows `[r0:r1)` of the analyses `cols`, which lie in `[c0:c1)`: one read of the
+        chunks of the window, and only `cols` decoded (`window_columns`)."""
+        raw, positions = window_columns(self._array, r0, r1, c0, c1, cols, self.n_analyses)
+        return self._codec.decode_z(raw, positions=positions)
 
     def column(self, col: int) -> np.ndarray:
         """One analysis, every variant."""
@@ -223,6 +230,15 @@ class DenseSePlane:
             raw, np.asarray(eaf, dtype=np.float32), ai, positions_row_band(r0, self.n_analyses)
         )
 
+    def window(
+        self, r0: int, r1: int, c0: int, c1: int, cols: np.ndarray, *, eaf: np.ndarray
+    ) -> np.ndarray:
+        """Rows `[r0:r1)` of the analyses `cols`, which lie in `[c0:c1)`; `eaf` is the decoded
+        block of these cells, read with them (`DenseEafPlane.read_window`)."""
+        raw, positions = window_columns(self._array, r0, r1, c0, c1, cols, self.n_analyses)
+        ai = np.broadcast_to(np.asarray(cols, dtype=np.int64), raw.shape)
+        return self._decode(raw, np.asarray(eaf, dtype=np.float32), ai, positions)
+
     def column(self, col: int, *, eaf: np.ndarray | None = None) -> np.ndarray:
         """One analysis, every variant. `eaf` is the pre-read block of these cells."""
         raw = np.asarray(self._array[:, col])
@@ -292,6 +308,20 @@ class DenseSePlane:
             cols,
             positions_pairs(rows, cols, self.n_analyses),
         )
+
+
+def window_columns(
+    array: Any, r0: int, r1: int, c0: int, c1: int, cols: np.ndarray, n_analyses: int
+) -> tuple[np.ndarray, Any]:
+    """The raw codes of rows `[r0:r1)` of the columns `cols`, which lie in `[c0:c1)`, and
+    their flat positions: the window `[c0:c1)` read whole -- each of its chunks decoded once,
+    as a chunk is the unit of a read -- and only `cols` kept, so only they are decoded."""
+    cols = np.asarray(cols, dtype=np.int64)
+    block = np.asarray(array[r0:r1, c0:c1])
+    if len(cols) == c1 - c0 and np.array_equal(cols, np.arange(c0, c1)):
+        return block, positions_window(r0, c0, c1 - c0, n_analyses)
+    raw = np.ascontiguousarray(block[:, cols - c0])
+    return raw, positions_rows_cols(np.arange(r0, r1, dtype=np.int64), cols, n_analyses)
 
 
 def _require_plane(encoding: EafEncoding, array: Any, baseline: Any) -> None:
@@ -625,6 +655,72 @@ class DenseEafPlane(_EafPlaneBase):
                 reference=reference,
             )
         return EafRead(values, imputed)
+
+    def exceptions_between(self, low: int, high: int) -> SparseExactTable | None:
+        """The exception table's entries at flat positions ``[low, high)``, read once (a row
+        band's, every column's), for `read_window`; None where the plane has no table."""
+        table = self._codec.eaf_exceptions
+        return None if table is None else table.between(low, high)
+
+    def read_window(
+        self,
+        r0: int,
+        r1: int,
+        c0: int,
+        c1: int,
+        cols: np.ndarray,
+        *,
+        want_imputed: bool = False,
+        exceptions: SparseExactTable | None = None,
+        baseline: np.ndarray | None = None,
+        reference: np.ndarray | None = None,
+    ) -> EafRead:
+        """Rows `[r0:r1)` of the analyses `cols`, which lie in `[c0:c1)`, with the imputed
+        mask: one read of the chunks of the window, only `cols` decoded. `exceptions` is the
+        band's table (`exceptions_between`), searched in place of the plane's own; `baseline`
+        and `reference` the band's per-row values, read once for every window of the band.
+        Each is read here when not given."""
+        width = len(cols)
+        imputed = (
+            window_columns(self._imputed, r0, r1, c0, c1, cols, self.n_analyses)[0].astype(
+                np.uint8
+            )
+            if self._read_imputed_mask(want_imputed)
+            else None
+        )
+        rows = np.arange(r0, r1, dtype=np.int64)
+        per_ref = reference if reference is not None else self._gather(self._reference, rows)
+        panel = None if per_ref is None else per_ref[:, None].repeat(width, axis=1)
+        if self._array is None:
+            values = self._no_plane((r1 - r0, width), imputed=imputed, reference=panel)
+            return EafRead(values, imputed)
+        per_row = baseline if baseline is not None else self._gather(self._baseline, rows)
+        codec = (
+            self._codec
+            if exceptions is None
+            else StoreDecoder(
+                self._codec.encoding,
+                z_overflow=self._codec.z_overflow,
+                eaf_exceptions=exceptions,
+                se_exceptions=self._codec.se_exceptions,
+            )
+        )
+        raw, positions = window_columns(self._array, r0, r1, c0, c1, cols, self.n_analyses)
+        values = codec.decode_eaf(
+            raw,
+            baseline=None if per_row is None else per_row[:, None].repeat(width, axis=1),
+            positions=positions,
+            imputed=imputed,
+            scored=self._scored,
+            reference=panel,
+        )
+        return EafRead(values, imputed)
+
+    def band_baseline(self, r0: int, r1: int) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """The per-row baseline and reference of rows `[r0:r1)`, each None where the plane has
+        none: what every window of a band shares (`read_window`)."""
+        rows = np.arange(r0, r1, dtype=np.int64)
+        return self._gather(self._baseline, rows), self._gather(self._reference, rows)
 
     def read_column(self, col: int, *, want_imputed: bool = False) -> EafRead:
         """One analysis, every variant, with the imputed mask."""

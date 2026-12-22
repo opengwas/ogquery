@@ -51,6 +51,26 @@ class DenseNGrid:
                 f"({N_MISSING}), so an unwritten cell would read as a count (spec §6a)"
             )
         self._columns = np.asarray(n_grid.analysis_index, dtype=np.int64)
+        #: Whole columns' raw codes read together (`hold`), by the grid's column number.
+        self._held: dict[int, np.ndarray] = {}
+
+    def hold(self, codes: dict[int, np.ndarray]) -> None:
+        """Answer cells of each column of `codes` (`dense_columns.read_n_columns`, raw codes
+        by the grid's column number) from them until `release`, decoded as a read's are."""
+        self._held.update(codes)
+
+    def release(self) -> None:
+        """Forget every held column."""
+        self._held = {}
+
+    def columns_of(self, analyses: np.ndarray) -> np.ndarray:
+        """The grid's column of each of `analyses`, -1 for one it holds none for."""
+        analyses = np.asarray(analyses, dtype=np.int64)
+        at = np.searchsorted(self._columns, analyses)
+        inside = at < len(self._columns)
+        hit = np.zeros(len(analyses), dtype=bool)
+        hit[inside] = self._columns[at[inside]] == analyses[inside]
+        return np.where(hit, at, -1)
 
     @property
     def analysis_index(self) -> np.ndarray:
@@ -69,8 +89,14 @@ class DenseNGrid:
         inside = cols < len(self._columns)
         if not inside.all() or not np.array_equal(self._columns[cols], analyses):
             raise ValueError(f"{self._source}: an Analysis without a column of the n grid")
-        urows, at_row = np.unique(rows, return_inverse=True)
         ucols, at_col = np.unique(cols, return_inverse=True)
+        if self._held and all(int(c) in self._held for c in ucols):
+            codes = np.empty(len(rows), dtype=np.uint32)
+            for k, col in enumerate(ucols.tolist()):
+                at = at_col == k
+                codes[at] = self._held[col][rows[at]]
+            return decode_sample_sizes(codes, "uint32", source=self._source)
+        urows, at_row = np.unique(rows, return_inverse=True)
         if len(urows) * len(ucols) <= _CROSS_FACTOR * len(rows):
             span = int(urows[-1]) - int(urows[0]) + 1
             if span <= _CROSS_FACTOR * len(urows):

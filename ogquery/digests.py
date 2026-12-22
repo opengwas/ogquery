@@ -75,21 +75,24 @@ from __future__ import annotations
 import hashlib
 import math
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 
 from ogquery.analyses import UnknownAnalysisError
 from ogquery.associations import Associations
+from ogquery.associations.dense_columns import holding_analyses
 from ogquery.encoding import codec
 from ogquery.guard import IndexSpace, ReleaseIdentity
 from ogquery.identity import VariantNormalisationError
 from ogquery.indexed import list_indexed_subsets
 from ogquery.rho import OverflowOnlyAnalysisError
 from ogquery.top_hits import UnstoredThresholdError
+from ogquery.variant_columns import VariantColumns
 
 #: Opens a release for its questions: the query facade over the release at a path.
 QueryOpener = Callable[[Path], Any]
@@ -142,7 +145,33 @@ _ABSENT_RSIDS_CPRA = ("rs999999999",)
 
 def _is_cpra(variants: Mapping[int, Mapping[str, Any]]) -> bool:
     """Whether `variants` (a `variants_table()`) are a 0.4.0 release's: they have a `cpra`."""
+    if isinstance(variants, VariantColumns):
+        return len(variants) > 0 and "cpra" in variants.columns
     return any("cpra" in row for row in variants.values())
+
+
+def _key_column(variants: VariantColumns) -> np.ndarray:
+    """Each row's key (`_variant_key`), in row order, as an object array of `str`."""
+    keys = variants.column("cpra" if "cpra" in variants.columns else "alid")
+    out = np.empty(len(keys), dtype=object)
+    out[:] = [k if type(k) is str else str(k) for k in keys.tolist()]
+    return out
+
+
+def variant_columns(q: Any) -> VariantColumns:
+    """`q.variants_table()` as columns (`VariantColumns`): read by column from the facade's
+    own Variant Axis (`VariantAxis.variant_columns`), never a record per row, where `q` is a
+    facade whose class answers `variants_table` as the Store Reader's facades do; otherwise
+    `q.variants_table()`'s rows, as columns. Looked up on the class, as `_walk` looks up
+    `_answering_only`, so an adapter's own `variants_table` is the one asked."""
+    from ogquery.facade import _StoreQueryBase
+
+    axis = getattr(q, "_variant_axis", None)
+    own = getattr(type(q), "variants_table", None) is _StoreQueryBase.variants_table
+    if own and hasattr(axis, "variant_columns"):
+        columns: VariantColumns = axis.variant_columns()  # type: ignore[union-attr]
+        return columns
+    return VariantColumns.of_table(q.variants_table())
 
 
 #: The chromosomes a range probe looks for one the release lacks in, in their order.
@@ -256,8 +285,15 @@ def _spread(values: list[Any], count: int) -> list[Any]:
     return [values[int(i)] for i in positions]
 
 
-def _table_digests(table: dict[int, dict[str, Any]]) -> dict[str, str]:
+def _table_digests(table: Mapping[int, Mapping[str, Any]]) -> dict[str, str]:
     """A `variants_table()` or `analyses_table()` as one digest per column."""
+    if isinstance(table, VariantColumns):
+        out = {"__keys__": digest_array(np.asarray(table.index, dtype="int64"))}
+        for name in sorted(table.names) if len(table) else []:
+            values = np.empty(len(table), dtype=object)
+            values[:] = [repr(v) for v in table.objects(name).tolist()]
+            out[name] = digest_array(values)
+        return out
     keys = sorted(table)
     columns = sorted({name for row in table.values() for name in row})
     out = {"__keys__": digest_array(np.asarray(keys, dtype="int64"))}
@@ -270,7 +306,7 @@ def _table_digests(table: dict[int, dict[str, Any]]) -> dict[str, str]:
 
 def query_shapes(
     q: Any,
-    variants: dict[int, dict[str, Any]] | None = None,
+    variants: Mapping[int, Mapping[str, Any]] | None = None,
     reference: Reference | None = None,
 ) -> dict[str, Callable[[], Any]]:
     """Every association-returning question the facade answers, by a stable name.
@@ -383,11 +419,14 @@ def _space_from_json(data: Mapping[str, str] | None) -> IndexSpace | None:
     return IndexSpace(ReleaseIdentity(data["store_id"], data["release_id"]), data["space"])
 
 
-def reference_of(q: Any, variants: dict[int, dict[str, Any]] | None = None) -> Reference:
+def reference_of(q: Any, variants: Mapping[int, Mapping[str, Any]] | None = None) -> Reference:
     """The questions `q`'s release poses: the reference an unprojected release is its own
     of. `variants` is `q.variants_table()`, passed when the caller already read it."""
-    variants = q.variants_table() if variants is None else variants
+    variants = variant_columns(q) if variants is None else variants
     analyses = q.analyses_table()
+    if isinstance(variants, VariantColumns):
+        return _reference_of_columns(q, variants, analyses)
+    variants = cast(dict[int, dict[str, Any]], variants)
     ordered = [row["analysis_id"] for _, row in sorted(analyses.items())]
     records = [variants[key] for key in sorted(variants)]
     narrowed = narrowed_range_question(records, len(analyses))
@@ -404,6 +443,122 @@ def reference_of(q: Any, variants: dict[int, dict[str, Any]] | None = None) -> R
         variant_space=q.variant_space,
         analysis_space=q.analysis_space,
     )
+
+
+def _reference_of_columns(
+    q: Any, variants: VariantColumns, analyses: dict[int, dict[str, str]]
+) -> Reference:
+    """`reference_of` over a variant table's columns: the same questions, chosen by the
+    same rules from the same rows, with no record or dict made per row."""
+    ordered = [row["analysis_id"] for _, row in sorted(analyses.items())]
+    keys = _key_column(variants)
+    chromosomes, positions = _sites(variants)
+    narrowed = _narrowed_columns(chromosomes, positions, len(analyses))
+    n = len(variants)
+    first, last = variants.row(0), variants.row(n - 1)
+    if narrowed is not None:
+        last = {**last, "position": narrowed["end"]}
+    spread = _spread(list(range(n)), N_VARIANTS_ASKED)
+    return Reference(
+        analyses={row["analysis_id"]: int(i) for i, row in analyses.items()},
+        variants=dict(zip(keys.tolist(), variants.index.tolist(), strict=True)),
+        ids=_spread(ordered, N_ANALYSES_ASKED),
+        identifiers=_identifiers([variants.row(at) for at in spread]),
+        probed=_probed_columns(keys),
+        ranges=_range_questions_columns(chromosomes, positions),
+        first=first,
+        last=last,
+        narrowed=narrowed,
+        variant_space=q.variant_space,
+        analysis_space=q.analysis_space,
+    )
+
+
+def _sites(variants: VariantColumns) -> tuple[np.ndarray, np.ndarray]:
+    """Each row's chromosome (`str`) and position (int64), in row order."""
+    chromosomes = np.empty(len(variants), dtype=object)
+    chromosomes[:] = [str(c) for c in variants.column("chromosome").tolist()]
+    return chromosomes, np.asarray(variants.column("position"), dtype=np.int64)
+
+
+def _narrowed_columns(
+    chromosomes: np.ndarray, positions: np.ndarray, n_analyses: int
+) -> dict[str, Any] | None:
+    """`narrowed_range_question` over the rows' sites."""
+    if not len(positions):
+        return None
+    limit = max(1, min(RANGE_ROWS_ASKED, RANGE_CELLS_ASKED // max(n_analyses, 1)))
+    inside = (chromosomes == chromosomes[0]) & (positions <= positions[-1])
+    held = positions[inside]
+    if len(held) <= limit:
+        return None
+    return {
+        "chromosome": str(chromosomes[0]),
+        "start": int(positions[0]),
+        "end": int(held[limit - 1]),
+        "unbounded_end": int(positions[-1]),
+        "variants": limit,
+        "unbounded_variants": len(held),
+        "analyses": n_analyses,
+    }
+
+
+def _probed_columns(keys: np.ndarray) -> list[str]:
+    """`probed_alids` over the rows' keys."""
+    lengths = np.fromiter((len(k.encode()) for k in keys.tolist()), dtype=np.int64, count=len(keys))
+    by_length = np.argsort(-lengths, kind="stable")
+    chosen = [str(keys[i]) for i in by_length[:N_LONGEST_PROBED].tolist()]
+    for length in PROBED_ALID_LENGTHS:
+        at = np.flatnonzero(lengths == length)
+        if len(at) and str(keys[at[0]]) not in chosen:
+            chosen.append(str(keys[at[0]]))
+    return chosen
+
+
+def _range_questions_columns(
+    chromosomes: np.ndarray, positions: np.ndarray
+) -> dict[str, tuple[str, int, int]]:
+    """`range_questions` over the rows' sites, in row order: the same ranges, by the same
+    rules (`_boundary_questions`, `_empty_questions`, `_shared_questions`)."""
+    n = len(positions)
+    if not n:
+        return {}
+    first_chrom, first_pos = str(chromosomes[0]), int(positions[0])
+    last_chrom, last_pos = str(chromosomes[-1]), int(positions[-1])
+    asked = {
+        "first": (first_chrom, first_pos, first_pos),
+        "to_first": (first_chrom, 1, first_pos),
+        "last": (last_chrom, last_pos, last_pos),
+        "from_last": (last_chrom, last_pos, CHROMOSOME_END),
+    }
+    same = chromosomes[1:] == chromosomes[:-1]
+    changes = np.flatnonzero(~same)
+    if len(changes):
+        k = int(changes[0])
+        asked["boundary/before"] = (str(chromosomes[k]), int(positions[k]), CHROMOSOME_END)
+        asked["boundary/after"] = (str(chromosomes[k + 1]), 1, int(positions[k + 1]))
+    gaps = np.flatnonzero(same & (positions[1:] - positions[:-1] >= 2))
+    if len(gaps):
+        k = int(gaps[0])
+        asked["empty/between"] = (
+            str(chromosomes[k]), int(positions[k]) + 1, int(positions[k + 1]) - 1
+        )
+    held = set(chromosomes[np.r_[0, changes + 1]].tolist())
+    lacked = next((c for c in PROBED_CHROMOSOMES if c not in held), None)
+    if lacked is not None:
+        asked["empty/chromosome"] = (lacked, 1, CHROMOSOME_END)
+    shared = np.flatnonzero(same & (positions[1:] == positions[:-1]))
+    if len(shared):
+        k = int(shared[0])
+        chrom, pos = str(chromosomes[k]), int(positions[k])
+        on = positions[chromosomes == chromosomes[k]]
+        lower, higher = on[on < pos], on[on > pos]
+        before = int(lower.max()) if len(lower) else 1
+        after = int(higher.min()) if len(higher) else CHROMOSOME_END
+        asked["shared"] = (chrom, pos, pos)
+        asked["shared/from_before"] = (chrom, before, pos)
+        asked["shared/to_after"] = (chrom, pos, after)
+    return asked
 
 
 def _held(q: Any, ids: Sequence[str]) -> list[str]:
@@ -423,23 +578,55 @@ class _Projector:
     def __init__(
         self,
         reference: Reference,
-        variants: dict[int, dict[str, Any]],
+        variants: Mapping[int, Mapping[str, Any]],
         analyses: dict[int, dict[str, str]],
     ) -> None:
         self.reference = reference
-        self.variants = _index_map(
-            {i: reference.variants.get(_variant_key(row), -1) for i, row in variants.items()}
-        )
+        if isinstance(variants, VariantColumns):
+            get = reference.variants.get
+            keys = _key_column(variants).tolist()
+            self.variants = np.full(int(variants.index.max(initial=-1)) + 1, -1, dtype=np.int64)
+            self.variants[variants.index] = np.fromiter(
+                (get(k, -1) for k in keys), dtype=np.int64, count=len(keys)
+            )
+        else:
+            self.variants = _index_map(
+                {i: reference.variants.get(_variant_key(row), -1) for i, row in variants.items()}
+            )
         self.analyses = _index_map(
             {i: reference.analyses.get(row["analysis_id"], -1) for i, row in analyses.items()}
         )
 
     def tables(
-        self, variants: dict[int, dict[str, Any]], analyses: dict[int, dict[str, str]]
-    ) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, str]]]:
-        return self.rows(variants, self.variants, "variant_index"), self.rows(
-            analyses, self.analyses, "analysis_index"
+        self, variants: Mapping[int, Mapping[str, Any]], analyses: dict[int, dict[str, str]]
+    ) -> tuple[Any, dict[int, dict[str, str]]]:
+        projected = (
+            self.columns(variants)
+            if isinstance(variants, VariantColumns)
+            else self.rows(
+                cast(dict[int, dict[str, Any]], variants), self.variants, "variant_index"
+            )
         )
+        return projected, self.rows(analyses, self.analyses, "analysis_index")
+
+    def columns(self, table: VariantColumns) -> VariantColumns:
+        """`rows` of a variant table's columns: the rows the reference holds, at its index,
+        ascending; of two rows at one index the later, as `rows` keeps it."""
+        at = self.variants[table.index]
+        kept = np.flatnonzero(at >= 0)
+        order = kept[np.argsort(at[kept], kind="stable")]
+        index = at[order]
+        if len(index) > 1:
+            last = np.r_[index[1:] != index[:-1], True]
+            order, index = order[last], index[last]
+        columns = {name: values[order] for name, values in table.columns.items()}
+        if "variant_index" in columns:
+            own = columns["variant_index"]
+            columns["variant_index"] = np.empty(len(own), dtype=object)
+            columns["variant_index"][:] = [
+                type(v)(a) for v, a in zip(own.tolist(), index.tolist(), strict=True)
+            ]
+        return VariantColumns(index, columns)
 
     @staticmethod
     def rows(table: dict[int, dict[str, Any]], mapping: np.ndarray, key: str) -> Any:
@@ -816,7 +1003,7 @@ class Question:
 
 def questions(
     q: Any,
-    variants: dict[int, dict[str, Any]],
+    variants: Mapping[int, Mapping[str, Any]],
     path: str | Path,
     reference: Reference | None = None,
 ) -> Iterator[Question]:
@@ -852,7 +1039,7 @@ def questions(
 
 
 def _shape_questions(
-    q: Any, variants: dict[int, dict[str, Any]], reference: Reference | None
+    q: Any, variants: Mapping[int, Mapping[str, Any]], reference: Reference | None
 ) -> Iterator[Question]:
     """`query_shapes`, with the refusal a Dense or Hybrid release gives an unstored tier."""
     for name, shape in query_shapes(q, variants, reference).items():
@@ -946,7 +1133,7 @@ def _subset_questions(q: Any, path: str | Path, ids: list[str]) -> Iterator[Ques
 
 def _walk(
     q: Any,
-    variants: dict[int, dict[str, Any]],
+    variants: Mapping[int, Mapping[str, Any]],
     path: str | Path,
     reference: Reference | None = None,
     projector: _Projector | None = None,
@@ -967,16 +1154,33 @@ def _walk(
         scope = getattr(type(q), "_answering_only", None)
         if scope is not None:
             q = scope(q, projector.analyses >= 0)
-    for question in questions(q, variants, path, reference):
-        try:
-            answer = question.ask()
-        except question.refusals as refused:
-            answer = refused
-        if projector is None:
-            yield question, answer, None
-        else:
-            projected, own = projector.apply(question, answer)
-            yield question, projected, own
+    asked = list(questions(q, variants, path, reference))
+    whole = [k for k, question in enumerate(asked) if _whole_analysis(question) is not None]
+    with ExitStack() as held:
+        for k, question in enumerate(asked):
+            if whole and k == whole[0]:
+                ids = [_whole_analysis(asked[at]) for at in whole]
+                held.enter_context(holding_analyses(q, [a for a in ids if a is not None]))
+            try:
+                answer = question.ask()
+            except question.refusals as refused:
+                answer = refused
+            if whole and k == whole[-1]:
+                held.close()
+            if projector is None:
+                yield question, answer, None
+            else:
+                projected, own = projector.apply(question, answer)
+                yield question, projected, own
+
+
+def _whole_analysis(question: Question) -> str | None:
+    """The Analysis a question asks for whole -- ``shapes`` ``analysis/<id>/<flag>``, each
+    Analysis asked Observed-Only and not -- or None: the questions `_walk` answers from one
+    grouped read of their columns (`dense_columns.holding_analyses`, opengwas/ogquery#58)."""
+    if question.section != "shapes" or not question.name.startswith("analysis/"):
+        return None
+    return question.name[len("analysis/") :].rsplit("/", 1)[0]
 
 
 def _digested(answer: Any) -> dict[str, str]:
@@ -1043,7 +1247,7 @@ def release_answers(
     answer in canonical order, limited. Every digest the projection produces is stamped with
     the reference's index spaces, never the release's own."""
     with _open(path, query) as q:
-        own_variants = q.variants_table()
+        own_variants = variant_columns(q)
         variants, analyses = own_variants, q.analyses_table()
         asked = reference_of(q, variants) if reference is None else reference
         projector = None
@@ -1134,24 +1338,78 @@ def projected_arrays(
     not among a variant table's columns: they are under ``names``, keyed by
     ``<section>/<question>``, so a rename §7 permits fails no numeric comparison and the
     proof can hold each name difference against the list splice made. `release_digests` is
-    unchanged and digests the same answers."""
+    unchanged and digests the same answers.
+
+    It is `projected_answers`, each answer kept: a caller comparing two releases walks
+    both with `projected_answers` in lockstep instead, and holds one answer of each."""
+    found: dict[str, dict[str, Any]] = {
+        **{section: {} for section in SECTIONS},
+        "tables": {},
+        "names": {},
+    }
+    for section, name, answer in projected_answers(path, reference, query=query):
+        found[section][name] = answer
+    return found
+
+
+class ProjectedAnswer(NamedTuple):
+    """One answer of `projected_answers`: where `projected_arrays` puts it, and what it is."""
+
+    section: str
+    name: str
+    answer: Any
+
+
+def projected_answers(
+    path: str | Path, reference: Reference, *, query: QueryOpener | None = None
+) -> Iterator[ProjectedAnswer]:
+    """`projected_arrays`' answers one at a time, in question order, each as
+    ``(section, name, answer)`` where `projected_arrays` puts it: the projected
+    ``tables`` first -- ``variants_table`` with its names under ``names`` at
+    ``tables/variants_table``, then ``analyses_table`` -- then each question's answer, a
+    variant-only read's names after it. `projected_arrays` is this, collected.
+
+    Two releases asked the same `reference` yield the same answers in the same order, so a
+    proof walks both in lockstep (``zip``), compares each pair (`array_differences` of the
+    two as one-answer sections) and drops it: it holds one answer of each release at a time,
+    never all of them (opengwas/opengwasdb#599). The release stays open until the walk ends
+    or the generator is closed.
+
+    The variant table is read by column (`variant_columns`), and the Analyses the questions
+    ask whole are read together, each chunk once (`dense_columns.holding_analyses`)."""
     with _open(path, query) as q:
-        own_variants, own_analyses = q.variants_table(), q.analyses_table()
+        own_variants: Mapping[int, Mapping[str, Any]] = variant_columns(q)
+        own_analyses = q.analyses_table()
         projector = _Projector(reference, own_variants, own_analyses)
         variants, analyses = projector.tables(own_variants, own_analyses)
-        found: dict[str, dict[str, Any]] = {
-            **{section: {} for section in SECTIONS},
-            "tables": {},
-            "names": {},
-        }
-        _put(found, "tables", "variants_table", variants, "variant_index", named=True)
-        _put(found, "tables", "analyses_table", analyses, "analysis_index", named=False)
+        # Asked with a reference, the questions read only whether the table is 0.4.0's
+        # (`_is_cpra`): its first row says, and the rest is not held through the walk.
+        own_variants = _first_rows(own_variants)
+        columns, names = _table_columns(variants, "variant_index", named=True)
+        del variants
+        yield ProjectedAnswer("tables", "variants_table", columns)
+        yield ProjectedAnswer("names", "tables/variants_table", names)
+        del columns, names
+        columns, _ = _table_columns(analyses, "analysis_index", named=False)
+        yield ProjectedAnswer("tables", "analyses_table", columns)
+        del columns
         for question, answer, _ in _walk(q, own_variants, path, reference, projector):
             if question.section == "variant_reads" and isinstance(answer, dict):
-                _put(found, question.section, question.name, answer, "variant_index", named=True)
+                columns, names = _table_columns(answer, "variant_index", named=True)
+                yield ProjectedAnswer(question.section, question.name, columns)
+                yield ProjectedAnswer("names", f"{question.section}/{question.name}", names)
             else:
-                found[question.section][question.name] = _arrays_of(answer)
-    return found
+                yield ProjectedAnswer(question.section, question.name, _arrays_of(answer))
+
+
+def _first_rows(variants: Mapping[int, Mapping[str, Any]]) -> Mapping[int, Mapping[str, Any]]:
+    """A variant table's first row alone (none for an empty one): as `_is_cpra` reads it."""
+    if isinstance(variants, VariantColumns):
+        return VariantColumns(
+            variants.index[:1], {name: values[:1] for name, values in variants.columns.items()}
+        )
+    first = sorted(variants)[:1]
+    return {key: variants[key] for key in first}
 
 
 #: A variant's names: what a splice may change at the variants it lists (ADR 0109 §7), and
@@ -1182,6 +1440,24 @@ def _put(
 ) -> None:
     """A row table as columns, keyed by `key`: its names (a variant table's) under
     ``names``, everything else in `section`."""
+    columns, names = _table_columns(table, key, named=named)
+    found[section][name] = columns
+    if named:
+        found["names"][f"{section}/{name}"] = names
+
+
+def _table_columns(
+    table: Mapping[int, Mapping[str, Any]], key: str, *, named: bool
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """`_put`'s columns and names of a row table, or of a variant table's columns."""
+    if isinstance(table, VariantColumns):
+        fields = sorted(set(table.names) - {key}) if len(table) else []
+        out: dict[str, np.ndarray] = {key: np.asarray(table.index, dtype=np.int64)}
+        apart_of: dict[str, np.ndarray] = {}
+        apart = _name_columns(fields) if named else ()
+        for field in sorted({*fields, *apart}):
+            (apart_of if field in apart else out)[field] = table.objects(field)
+        return out, apart_of
     keys = sorted(table)
     fields = sorted({field for row in table.values() for field in row} - {key})
     columns: dict[str, np.ndarray] = {key: np.asarray(keys, dtype=np.int64)}
@@ -1191,9 +1467,7 @@ def _put(
         values = np.empty(len(keys), dtype=object)
         values[:] = [table[k].get(field) for k in keys]
         (names if field in apart else columns)[field] = values
-    found[section][name] = columns
-    if named:
-        found["names"][f"{section}/{name}"] = names
+    return columns, names
 
 
 def _arrays_of(answer: Any) -> Any:
@@ -1461,9 +1735,19 @@ def _readable(answer: Any) -> Any:
     return readable_answer(answer)
 
 
-def _readable_variants(variants: dict[int, dict[str, Any]], alids: list[str]) -> dict[str, Any]:
+def _readable_variants(
+    variants: Mapping[int, Mapping[str, Any]], alids: list[str]
+) -> dict[str, Any]:
     """The Variant Table's first rows and the rows of the probed ALIDs `alids` that it holds."""
-    by_alid = {_variant_key(row): key for key, row in variants.items()}
+    if isinstance(variants, VariantColumns):
+        wanted = set(alids)
+        by_alid = {
+            alid: int(variants.index[at])
+            for at, alid in enumerate(_key_column(variants).tolist())
+            if alid in wanted
+        }
+    else:
+        by_alid = {_variant_key(row): key for key, row in variants.items()}
     probed = {by_alid[alid]: variants[by_alid[alid]] for alid in alids if alid in by_alid}
     first = {key: variants[key] for key in sorted(variants)[:READABLE_ROWS]}
     return {

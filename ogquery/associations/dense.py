@@ -8,6 +8,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from ogquery.associations.cells import Cells, require_within, window_region
+from ogquery.associations.dense_columns import Column, read_columns, reads_in_parallel
 from ogquery.associations.record import (
     Associations,
     Inspection,
@@ -106,6 +107,8 @@ class DenseGridReader:
         # Opened on first use: a top-hit index carrying its decoded EAF must not
         # touch the much larger frequency plane.
         self._eaf_plane: DenseEafPlane | None = None
+        #: Whole columns already read together (`hold`), by Analysis index.
+        self._held: dict[int, Column] = {}
 
     @classmethod
     def open(
@@ -151,6 +154,18 @@ class DenseGridReader:
         (a chunk's, unsharded), so each window reads one shard of each plane."""
         array = self._z.array
         return int((getattr(array, "shards", None) or array.chunks)[0])
+
+    # ── whole columns read together (opengwas/ogquery#58) ────────────────────
+
+    def hold(self, columns: dict[int, Column]) -> None:
+        """Answer each Analysis of `columns` (`dense_columns.read_columns`, by Analysis index)
+        from them, not from a read of its own, until `release`: a caller asking several whole
+        Analyses, each Observed-Only and not, reads each chunk once."""
+        self._held.update(columns)
+
+    def release(self) -> None:
+        """Forget every held column: each Analysis is read alone again."""
+        self._held = {}
 
     # ── the interface ───────────────────────────────────────────────────────
 
@@ -283,18 +298,25 @@ class DenseGridReader:
         return decode(cells)
 
     def _analysis(self, cells: Cells) -> _Grid:
-        """One column, every variant, in variant order."""
-        col = cells.analysis_index
-        z = self._z.column(col)
-        eaf = self._eaf.read_column(col, want_imputed=True)
-        se = self._se.column(col, eaf=eaf.values)
+        """One column, every variant, in variant order: held (`hold`); read by band, the bands
+        on `DEFAULT_WORKERS` processes, where they can be (`reads_in_parallel`); else read
+        as one column, which is faster than its bands read one after another."""
+        col = int(cells.analysis_index)
+        column = self._held.get(col)
+        if column is None and reads_in_parallel(self):
+            column = read_columns(self, [col])[col]
+        if column is None:
+            z = self._z.column(col)
+            eaf = self._eaf.read_column(col, want_imputed=True)
+            se = self._se.column(col, eaf=eaf.values)
+            column = Column(z, se, np.asarray(eaf.values), eaf.imputed)
         return _Grid(
-            np.arange(len(z), dtype=np.int64),
+            np.arange(len(column.z), dtype=np.int64),
             np.array([col], dtype=np.int64),
-            z[:, None],
-            se[:, None],
-            np.asarray(eaf.values)[:, None],
-            None if eaf.imputed is None else np.asarray(eaf.imputed)[:, None],
+            column.z[:, None],
+            column.se[:, None],
+            column.eaf[:, None],
+            None if column.flags is None else np.asarray(column.flags)[:, None],
             analysis_major=True,
             elementwise=False,
         )

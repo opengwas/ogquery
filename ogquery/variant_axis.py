@@ -94,6 +94,7 @@ from ogquery.source_alid_sidecar import (
     MissingSourceAlidSidecar,
     SourceAlidSidecar,
 )
+from ogquery.variant_columns import VariantColumns
 
 VARIANT_TABLE_FILENAME = "variants.tsv.gz"
 VARIANT_TABIX_FILENAME = "variants.tsv.gz.tbi"
@@ -935,6 +936,39 @@ class VariantAxis:
         return self.rows_by_indices(
             np.arange(self.n_variants, dtype=np.int64), expect_space=self.index_space
         )
+
+    def variant_columns(self) -> VariantColumns:
+        """`variants_table()` as columns (`VariantColumns`): the same rows, every column, named
+        by the same reads a window of rows at a time -- the ALID sidecar's keys, split into
+        chromosome, position and alleles; the rsID index; the `source_alid` sidecar -- into
+        arrays, never a record per row (opengwas/opengwasdb#599). `position` is int64; every
+        other column an object array of the values a row holds. On the 0.2 series the table's
+        rows, as columns."""
+        if self.reads_table:
+            return VariantColumns.of_table(self.variants_table())
+        fields = CPRA_RECORD_FIELDS if self._cpra else RECORD_FIELDS
+        parts: dict[str, list[np.ndarray]] = {name: [] for name in fields[1:]}
+        for start in range(0, self.n_variants, WINDOW_ROWS):
+            rows = np.arange(start, min(start + WINDOW_ROWS, self.n_variants), dtype=np.int64)
+            identity = self.identity_by_indices(rows, expect_space=self.index_space)
+            named = {
+                **identity,
+                "rsid": self.rsids_by_indices(rows, expect_space=self.index_space),
+                self.source_column: self.source_alids_by_indices(
+                    rows, expect_space=self.index_space
+                ),
+            }
+            for name in parts:
+                parts[name].append(named[name])
+        columns = {
+            name: (
+                np.concatenate(pieces)
+                if pieces
+                else np.empty(0, dtype="int64" if name == "position" else object)
+            )
+            for name, pieces in parts.items()
+        }
+        return VariantColumns(np.arange(self.n_variants, dtype=np.int64), columns)
 
     def rows_by_indices(
         self,
