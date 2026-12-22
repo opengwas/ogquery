@@ -1241,7 +1241,9 @@ def test_a_stated_reference_n_is_refused_against_a_recorded_one(layout: str) -> 
         q.analysis("b")
     with pytest.raises(ValueError, match=r"b: stated reference N .* records .*completion_ref"):
         query_release(open_release(release), reference_ns={"b": recorded + 1})
-    with pytest.raises(ValueError, match="c: .*not completed"):
+    # Named: the Analysis, the N stated and the blank the release records.
+    blank = r"^c: stated reference N 5000 .*not completed \(completion_reference_n ''\)"
+    with pytest.raises(ValueError, match=blank):
         query_release(open_release(release), reference_ns={"c": 5000})
     with pytest.raises(UnknownAnalysisError):
         query_release(open_release(release), reference_ns={"nope": 5000})
