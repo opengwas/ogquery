@@ -16,9 +16,11 @@ import pytest
 from contract_reader import BUNDLES, open_query
 from release_edits import copy_release
 
+from ogquery.cli import main
 from ogquery.opening import UnreadableRelease
 
-DENSE = BUNDLES["0.4.0"] / "releases" / "dense_observed"
+RELEASES = BUNDLES["0.4.0"] / "releases"
+DENSE = RELEASES / "dense_observed"
 FIRST_ANALYSIS = "a"
 
 
@@ -34,6 +36,17 @@ def _damage(chunk: Path) -> None:
     chunk.write_bytes(bytes(data))
 
 
+def _posix(error: UnreadableRelease) -> str:
+    """`error.path` with `/` separators, as on Windows too."""
+    return Path(error.path).as_posix()
+
+
+def _truncate(metadata: Path) -> None:
+    """Cut `metadata` in half, so it is no longer JSON."""
+    text = metadata.read_bytes()
+    metadata.write_bytes(text[: len(text) // 2])
+
+
 def _checksum_mismatch(error: UnreadableRelease) -> bool:
     cause = error.__cause__
     return type(cause) is ValueError and "checksum" in str(cause)
@@ -46,7 +59,7 @@ def test_a_damaged_indexed_subset_chunk_is_unreadable(release: Path) -> None:
         query.analysis(FIRST_ANALYSIS, indexed_subset="contract")
     assert isinstance(raised.value, ValueError)
     assert _checksum_mismatch(raised.value)
-    assert "indexed_subsets/contract/z" in raised.value.path
+    assert "indexed_subsets/contract/z" in _posix(raised.value)
     assert raised.value.fields == {"path": raised.value.path}
 
 
@@ -57,7 +70,7 @@ def test_a_broken_indexed_subset_zarr_json_is_unreadable(release: Path) -> None:
     with pytest.raises(UnreadableRelease) as raised:
         query.analysis(FIRST_ANALYSIS, indexed_subset="contract")
     assert isinstance(raised.value.__cause__, json.JSONDecodeError)
-    assert "indexed_subsets/contract/z" in raised.value.path
+    assert "indexed_subsets/contract/z" in _posix(raised.value)
 
 
 def test_a_damaged_association_chunk_is_unreadable(release: Path) -> None:
@@ -66,7 +79,7 @@ def test_a_damaged_association_chunk_is_unreadable(release: Path) -> None:
     with pytest.raises(UnreadableRelease) as raised:
         query.analysis(FIRST_ANALYSIS)
     assert _checksum_mismatch(raised.value)
-    assert "data.zarr/z/c/0/0" in raised.value.path
+    assert "data.zarr/z/c/0/0" in _posix(raised.value)
 
 
 def test_a_chunk_that_will_not_decompress_is_unreadable(release: Path) -> None:
@@ -80,7 +93,7 @@ def test_a_chunk_that_will_not_decompress_is_unreadable(release: Path) -> None:
     with pytest.raises(UnreadableRelease) as raised:
         query.analysis(FIRST_ANALYSIS)
     assert type(raised.value.__cause__) is RuntimeError
-    assert "data.zarr/z/c/0/0" in raised.value.path
+    assert "data.zarr/z/c/0/0" in _posix(raised.value)
 
 
 def test_a_damaged_top_hit_chunk_is_unreadable(release: Path) -> None:
@@ -89,7 +102,7 @@ def test_a_damaged_top_hit_chunk_is_unreadable(release: Path) -> None:
     with pytest.raises(UnreadableRelease) as raised:
         query.top_hits(threshold=5e-8)
     assert _checksum_mismatch(raised.value)
-    assert "top_hits/p_5e_08/z" in raised.value.path
+    assert "top_hits/p_5e_08/z" in _posix(raised.value)
 
 
 def test_a_damaged_rho_chunk_is_unreadable(release: Path) -> None:
@@ -98,7 +111,7 @@ def test_a_damaged_rho_chunk_is_unreadable(release: Path) -> None:
     with pytest.raises(UnreadableRelease) as raised:
         open_query(release).rho_matrix()
     assert _checksum_mismatch(raised.value)
-    assert "rho/rho" in raised.value.path
+    assert "rho/rho" in _posix(raised.value)
 
 
 def test_an_unknown_analysis_is_not_converted(release: Path) -> None:
@@ -120,3 +133,37 @@ def test_a_value_error_of_ogquery_s_own_is_not_converted(
     with pytest.raises(ValueError, match="ogquery's own bug") as raised:
         open_query(release).analysis(FIRST_ANALYSIS)
     assert type(raised.value) is ValueError
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        "manifest.json",
+        "data.zarr/zarr.json",
+        "data.zarr/top_hits/p_5e_08/zarr.json",
+        "data.zarr/indexed_subsets/contract/zarr.json",
+    ],
+)
+def test_metadata_damaged_before_any_read_is_unreadable(release: Path, metadata: str) -> None:
+    """Opening a release reads its manifest and enumerates its tiers and subsets: damage there
+    is met before the facade's first read."""
+    _truncate(release / metadata)
+    with pytest.raises(UnreadableRelease) as raised:
+        open_query(release)
+    assert isinstance(raised.value.__cause__, json.JSONDecodeError)
+    assert _posix(raised.value).endswith(metadata.removesuffix("/zarr.json"))
+
+
+def test_a_hybrid_s_damaged_component_manifest_is_unreadable(tmp_path: Path) -> None:
+    release = copy_release(RELEASES / "hybrid_observed", tmp_path)
+    _truncate(release / "dense/manifest.json")
+    with pytest.raises(UnreadableRelease) as raised:
+        open_query(release)
+    assert isinstance(raised.value.__cause__, json.JSONDecodeError)
+    assert _posix(raised.value).endswith("dense/manifest.json")
+
+
+def test_info_refuses_a_release_whose_root_metadata_is_damaged(release: Path) -> None:
+    """Refused (exit 3), as any release that cannot be opened is, not an internal error."""
+    _truncate(release / "data.zarr/zarr.json")
+    assert main(["info", "-s", str(release)]) == 3
