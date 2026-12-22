@@ -265,7 +265,8 @@ class AnalysesIndex:
         for analysis_id, value in stated.items():
             index = self.require_index(analysis_id)
             row = self._by_index[index]
-            n = float(value)
+            # A bool is refused before it is converted: `float(True)` is 1.0, a number.
+            n = float("nan") if isinstance(value, (bool, np.bool_)) else float(value)
             if not (n > 0 and np.isfinite(n)):
                 raise ValueError(
                     f"{analysis_id}: a stated reference N is a positive, finite number, not "

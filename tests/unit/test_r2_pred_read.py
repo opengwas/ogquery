@@ -1250,3 +1250,17 @@ def test_a_stated_reference_n_is_refused_against_a_recorded_one(layout: str) -> 
     for bad in (0, -1, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="positive"):
             query_release(open_release(release), reference_ns={"b": bad})
+
+
+@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_a_boolean_reference_n_is_refused(layout: str, tmp_path: Path) -> None:
+    """A bool is no reference N, though `float(True)` is 1.0: on the pre-#587 shape, where
+    nothing recorded contradicts it, it would read `b`'s imputed rows at an effective N
+    below 1. It is refused by name, before any conversion."""
+    from ogquery.facade import query_release
+
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
+    drop_column(release, "completion_reference_n")
+    for flag in (True, False, np.bool_(True)):
+        with pytest.raises(ValueError, match=r"^b: a stated reference N is a positive"):
+            query_release(open_release(release), reference_ns={"b": flag})

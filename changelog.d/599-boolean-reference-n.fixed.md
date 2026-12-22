@@ -1,0 +1,1 @@
+**A boolean is refused as a stated reference N (opengwas/opengwasdb#599).** `query_release(..., reference_ns=)` converted each stated N with `float`, so `True` read as 1.0: on a release that records no `completion_reference_n`, an imputed row read at an effective N below 1. A `bool` (numpy's too) is now refused by name, as any N that is not a positive, finite number is.
