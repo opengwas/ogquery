@@ -192,17 +192,23 @@ class DenseSePlane:
         return int(self._array.shape[1])
 
     def _decode(
-        self, raw: np.ndarray, eaf: np.ndarray, analyses: np.ndarray, positions: Any
+        self,
+        raw: np.ndarray,
+        eaf: np.ndarray,
+        analyses: np.ndarray,
+        positions: Any,
+        codec: StoreDecoder | None = None,
     ) -> np.ndarray:
-        if not self._codec.encoding.se.is_residual:
-            return self._codec.decode_se(
+        codec = self._codec if codec is None else codec
+        if not codec.encoding.se.is_residual:
+            return codec.decode_se(
                 raw,
                 eaf=eaf,
                 analysis_index=analyses,
                 coefficients=np.empty((0, 2)),
                 positions=positions,
             )
-        return self._codec.decode_se(
+        return codec.decode_se(
             raw,
             eaf=eaf,
             analysis_index=analyses,
@@ -230,14 +236,37 @@ class DenseSePlane:
             raw, np.asarray(eaf, dtype=np.float32), ai, positions_row_band(r0, self.n_analyses)
         )
 
+    def exceptions_between(self, low: int, high: int) -> SparseExactTable | None:
+        """The exception table's entries at flat positions ``[low, high)``, read once (a row
+        band's, every column's), for `window`; None where the plane has no table."""
+        table = self._codec.se_exceptions
+        return None if table is None else table.between(low, high)
+
     def window(
-        self, r0: int, r1: int, c0: int, c1: int, cols: np.ndarray, *, eaf: np.ndarray
+        self,
+        r0: int,
+        r1: int,
+        c0: int,
+        c1: int,
+        cols: np.ndarray,
+        *,
+        eaf: np.ndarray,
+        exceptions: SparseExactTable | None = None,
     ) -> np.ndarray:
         """Rows `[r0:r1)` of the analyses `cols`, which lie in `[c0:c1)`; `eaf` is the decoded
-        block of these cells, read with them (`DenseEafPlane.read_window`)."""
+        block of these cells, read with them (`DenseEafPlane.read_window`). `exceptions` is
+        the band's table (`exceptions_between`), searched in place of the plane's own."""
         raw, positions = window_columns(self._array, r0, r1, c0, c1, cols, self.n_analyses)
         ai = np.broadcast_to(np.asarray(cols, dtype=np.int64), raw.shape)
-        return self._decode(raw, np.asarray(eaf, dtype=np.float32), ai, positions)
+        codec = self._codec
+        if exceptions is not None:
+            codec = StoreDecoder(
+                codec.encoding,
+                z_overflow=codec.z_overflow,
+                eaf_exceptions=codec.eaf_exceptions,
+                se_exceptions=exceptions,
+            )
+        return self._decode(raw, np.asarray(eaf, dtype=np.float32), ai, positions, codec)
 
     def column(self, col: int, *, eaf: np.ndarray | None = None) -> np.ndarray:
         """One analysis, every variant. `eaf` is the pre-read block of these cells."""

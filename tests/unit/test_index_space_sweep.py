@@ -156,6 +156,7 @@ EXEMPT: dict[str, str] = {
     "ogquery.encoding.planes.DenseZPlane.window": _PLANE,
     "ogquery.encoding.planes.DenseSePlane.window": _PLANE,
     "ogquery.encoding.planes.DenseEafPlane.exceptions_between": _PLANE,
+    "ogquery.encoding.planes.DenseSePlane.exceptions_between": _PLANE,
     "ogquery.encoding.planes.DenseEafPlane.read_window": _PLANE,
     "ogquery.variant_columns.VariantColumns.position_of": (
         "a row of this in-memory table, keyed by the `variant_index` it was built with, as "

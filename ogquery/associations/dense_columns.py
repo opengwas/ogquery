@@ -83,11 +83,12 @@ def _band_columns(
     reader: DenseGridReader, groups: list[tuple[int, int, list[int]]], band: tuple[int, int]
 ) -> dict[int, Column]:
     """Rows `band` of each wanted column: one read of each group's window of each plane, the
-    band's EAF exceptions, baseline and reference read once for all of them."""
+    band's EAF and SE exceptions, baseline and reference read once for all of them."""
     r0, r1 = band
     n_analyses = reader.n_analyses
     eaf = reader._eaf
     exceptions = eaf.exceptions_between(r0 * n_analyses, r1 * n_analyses)
+    se_exceptions = reader._se.exceptions_between(r0 * n_analyses, r1 * n_analyses)
     baseline, reference = eaf.band_baseline(r0, r1)
     out: dict[int, Column] = {}
     for first, stop, cols in groups:
@@ -98,7 +99,9 @@ def _band_columns(
             r0, r1, first, c1, at, want_imputed=True,
             exceptions=exceptions, baseline=baseline, reference=reference,
         )
-        se = reader._se.window(r0, r1, first, c1, at, eaf=read.values)
+        se = reader._se.window(
+            r0, r1, first, c1, at, eaf=read.values, exceptions=se_exceptions
+        )
         values = np.asarray(read.values)
         for j, col in enumerate(cols):
             out[col] = Column(

@@ -660,3 +660,61 @@ def test_a_legacy_tier_s_kept_files_are_read_once_a_flag(
     assert legacy, "the legacy tier's kept files are read"
     over = {key: (n, lengths[key]) for key, n in legacy.items() if n > 2 * lengths[key]}
     assert not over, f"kept files read for more than twice their rows: {over}"
+
+
+def _with_se_exceptions(release: Path) -> list[int]:
+    """SE exceptions on every band's edge columns, the two column groups' each: the flat
+    positions written."""
+    from ogquery.encoding.plan import SE_EXCEPTION, SE_MISSING
+
+    group = zarr.open_group(str(release / "dense" / "data.zarr"), mode="r+")
+    se, eaf = np.asarray(group["se"][:]), np.asarray(group["eaf"][:])
+    n_analyses = se.shape[1]
+    held = (se != SE_MISSING) & (se != SE_EXCEPTION) & (eaf != EAF_ABSENT)
+    at: list[int] = []
+    for lo in range(0, se.shape[0], ROWS):
+        for col in (0, n_analyses - 1):
+            rows = lo + np.flatnonzero(held[lo : lo + ROWS, col])
+            if len(rows):
+                se[int(rows[0]), col] = SE_EXCEPTION
+                at.append(int(rows[0]) * n_analyses + col)
+    _rewrite(group, "se", se, (ROWS, COLS))
+    positions = np.asarray(sorted(at), dtype=np.int64)
+    _rewrite(group, "se_exception_index", positions, (2,))
+    values = np.asarray([0.03125 + p / 65536 for p in positions], dtype=np.float32)
+    _rewrite(group, "se_exception_value", values, (2,))
+    return at
+
+
+def test_a_band_reads_its_se_exceptions_once_for_every_column_group(
+    regrouped: Path, serial: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each band's SE exceptions are read once, as one span, and every column group's window
+    decodes against them: never a search of the stored table per group. The exact values
+    are answered as each Analysis read alone answers them."""
+    from ogquery.encoding.codec import WindowedExactTable
+
+    written = _with_se_exceptions(regrouped)
+    calls: list[tuple[str, str]] = []
+    for name in ("lookup", "between"):
+        real = getattr(WindowedExactTable, name)
+
+        def spy(self: Any, *args: Any, _real: Any = real, _name: str = name) -> Any:
+            calls.append((self.what_name, _name))
+            return _real(self, *args)
+
+        monkeypatch.setattr(WindowedExactTable, name, spy)
+    with open_query(regrouped) as q:
+        ids = _ids(q)
+        grid = q._dense._grid
+        n_bands = len(banded.bands_of(grid.n_variants, banded.row_unit(grid._z.array)))
+        calls.clear()
+        with holding_analyses(q, ids, workers=1):
+            se_calls = [kind for what, kind in calls if what == "se exception"]
+            held = _answers(q, ids)
+        alone = _answers(q, ids)
+    assert len({p // 4 // ROWS for p in written}) == n_bands, "every band has exceptions"
+    assert se_calls == ["between"] * n_bands
+    for key, answer in alone.items():
+        for name, values in answer.items():
+            assert _same(values, held[key][name]), (key, name)
