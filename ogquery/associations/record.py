@@ -386,8 +386,8 @@ class MissingSampleSize(ValueError):
     return NaN or infinity where a number was owed, or a reference N the completion did not
     apply (opengwasdb#556, #579).
 
-    `analysis_ids` is every such Analysis, in the order the read met them (the message
-    abbreviates; this does not); `fields` is what a reader of the contract compares."""
+    `analysis_ids` is every such Analysis, in the release's Analysis order (ascending
+    `analysis_index`), complete (the message abbreviates; this does not); `fields` is what a reader of the contract compares."""
 
     def __init__(self, message: str, analysis_ids: tuple[str, ...] = ()) -> None:
         super().__init__(message)
@@ -658,7 +658,8 @@ class Associations(Mapping[str, np.ndarray]):
         """The same rows with each Analysis's reference N (indexed by `analysis_index`, NaN
         where it records none positive; `AnalysesIndex.reference_ns`), so `effective_n` can be
         read. `analysis_id` describes an Analysis in a refusal's message; `analysis_name` gives
-        its bare id for `MissingSampleSize.analysis_ids` (its index, as text, where absent).
+        its bare id for `MissingSampleSize.analysis_ids`, listed in the release's Analysis order
+        (its index, as text, where absent).
 
         Refuses, by name, an imputed row whose Analysis has no positive reference N, or whose
         `effective_n` at the row's own score (`effective_n_of`) is past a float64: never
