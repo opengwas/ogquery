@@ -495,6 +495,7 @@ class _StoreQueryBase:
         return found.with_sample_sizes(
             self._analyses.reference_ns(stores_n=stores_n),
             lambda i: self._analyses.describe_reference_n(i, stores_n=stores_n),
+            lambda i: self._analyses.analysis_id_of(i),
         )
 
     @property
