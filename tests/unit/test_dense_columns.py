@@ -536,3 +536,45 @@ def test_a_hold_within_its_memory_is_held_in_place(regrouped: Path, serial: None
             held = q._dense._grid._held
             rows = q._dense._grid.n_variants
             assert held.held_bytes == len(ids) * rows * (4 + 4 + 4 + 1)
+
+
+# ── one pass over each top-hit tier (opengwasdb#599 round 4) ─────────────────
+
+#: A tier's row arrays: what a whole-tier read reads (not its offsets, not its Clumps).
+TIER_ROWS = ("variant_index", "analysis_index", "z", "se", "eaf", "r2_pred", "imputed")
+
+
+def _tier_chunk(key: str) -> bool:
+    parts = key.split("/")
+    return (
+        len(parts) >= 4 and parts[0] == "top_hits" and parts[2] in TIER_ROWS
+        and parts[-1] != "zarr.json"
+    )
+
+
+@pytest.mark.parametrize("release", ["hybrid", "legacy_dense"])
+def test_a_walk_reads_each_top_hit_tier_chunk_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release: str
+) -> None:
+    """Every top-hit question of a walk -- the whole release's, unrestricted and
+    Observed-Only, and each Analysis's -- reads each chunk of each tier once between them:
+    on a Hybrid, both components' tiers, cut into chunks of two rows; on the 0.3.0 bundle's
+    `dense_completed`, whose 5e-4 tier has no offsets and answers each Analysis from the
+    whole tier."""
+    if release == "hybrid":
+        path = _tiers_rechunked(_regrouped(tmp_path))
+    else:
+        path = copy_release(BUNDLES["0.3.0"] / "releases" / "dense_completed", tmp_path)
+        tier = zarr.open_group(str(path / "data.zarr"), mode="r")["top_hits/p_5e_04"]
+        assert "analysis_offsets" not in tier, "the legacy tier has no offsets"
+    with open_query(path) as q:
+        reference = digests.reference_of(q)
+    reads = store_reads(monkeypatch, _tier_chunk)
+    for _ in digests.projected_answers(path, reference):
+        pass
+    assert reads, "the walk reads the tiers"
+    counts: dict[str, int] = {}
+    for key in reads:
+        counts[key] = counts.get(key, 0) + 1
+    again = {key: n for key, n in counts.items() if n > 1}
+    assert not again, f"{len(again)} tier chunks read more than once, e.g. {sorted(again)[:3]}"

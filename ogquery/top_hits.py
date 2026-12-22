@@ -10,7 +10,9 @@ Index"). Writing and checking a tier are `opengwasdb.top_hits`'s; the
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -254,6 +256,27 @@ class TierClumps(NamedTuple):
     attribute: dict[str, Any]
 
 
+#: Whole tier arrays read once and shared by the questions asked under `sharing`, by the
+#: tier's store path and the array's name; None outside it.
+_SHARED: ContextVar[dict[tuple[str, str], np.ndarray] | None] = ContextVar(
+    "ogquery_shared_tiers", default=None
+)
+
+
+@contextmanager
+def sharing(memo: dict[tuple[str, str], np.ndarray]) -> Iterator[None]:
+    """Every tier read in the block reads each array of its tier whole once, into `memo`,
+    and answers each read -- the whole tier's, Observed-Only or not, an Analysis's slice, a
+    tier without offsets filtered for one Analysis -- from it: a walk asks one release's
+    tiers many times (opengwas/opengwasdb#599), and reads each once. The arrays are held
+    read-only, until the caller lets go of `memo`."""
+    token = _SHARED.set(memo)
+    try:
+        yield
+    finally:
+        _SHARED.reset(token)
+
+
 class TopHitTier:
     """Address one threshold tier without exposing its physical arrays.
 
@@ -331,9 +354,20 @@ class TopHitTier:
 
     def _read(self, name: str, bounds: tuple[int, int], dtype: str) -> np.ndarray:
         """One array's rows `bounds`: a whole tier's by band, on forked workers
-        (`banded.read_slice`, opengwas/ogquery#58)."""
+        (`banded.read_slice`, opengwas/ogquery#58); under `sharing`, a slice of the whole
+        array, read once."""
         start, stop = bounds
-        return np.asarray(read_slice(self._required(name), start, stop), dtype=dtype)
+        memo = _SHARED.get()
+        if memo is None:
+            return np.asarray(read_slice(self._required(name), start, stop), dtype=dtype)
+        key = (str(self.group.store_path), name)
+        whole = memo.get(key)
+        if whole is None:
+            array = self._required(name)
+            whole = np.asarray(read_slice(array, 0, int(array.shape[0])), dtype=dtype)
+            whole.flags.writeable = False
+            memo[key] = whole
+        return whole[start:stop]
 
     def _read_if_present(self, name: str, bounds: tuple[int, int], dtype: str) -> np.ndarray | None:
         return self._read(name, bounds, dtype) if self.has(name) else None

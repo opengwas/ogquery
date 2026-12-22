@@ -92,9 +92,9 @@ from ogquery.guard import IndexSpace, ReleaseIdentity
 from ogquery.identity import VariantNormalisationError
 from ogquery.indexed import list_indexed_subsets
 from ogquery.rho import OverflowOnlyAnalysisError
-from ogquery.top_hits import UnstoredThresholdError
+from ogquery.top_hits import UnstoredThresholdError, sharing
 from ogquery.variant_columns import VariantColumns
-from ogquery.variant_keys import VariantKeys
+from ogquery.variant_keys import VariantKeys, utf8_lengths
 
 #: Opens a release for its questions: the query facade over the release at a path.
 QueryOpener = Callable[[Path], Any]
@@ -287,6 +287,14 @@ def _spread(values: list[Any], count: int) -> list[Any]:
     return [values[int(i)] for i in positions]
 
 
+def _spread_range(n: int, count: int) -> list[int]:
+    """`_spread` of ``range(n)``, without the list: the positions `count` items spread evenly
+    over `n` sit at."""
+    if n <= count:
+        return list(range(n))
+    return [int(i) for i in np.linspace(0, n - 1, count).round().astype(int)]
+
+
 def _table_digests(table: Mapping[int, Mapping[str, Any]]) -> dict[str, str]:
     """A `variants_table()` or `analyses_table()` as one digest per column."""
     if isinstance(table, VariantColumns):
@@ -466,13 +474,17 @@ def _reference_of_columns(
     first, last = variants.row(0), variants.row(n - 1)
     if narrowed is not None:
         last = {**last, "position": narrowed["end"]}
-    spread = _spread(list(range(n)), N_VARIANTS_ASKED)
+    spread = _spread_range(n, N_VARIANTS_ASKED)
+    variant_keys = VariantKeys(keys, variants.index)
+    # The keys' UTF-8 lengths are their offsets' steps, encoded together; a repeated key
+    # (which a release's own table never holds) is measured again, row by row.
+    lengths = variant_keys.byte_lengths() if len(variant_keys) == n else utf8_lengths(keys)
     return Reference(
         analyses={row["analysis_id"]: int(i) for i, row in analyses.items()},
-        variants=VariantKeys(keys, variants.index),
+        variants=variant_keys,
         ids=_spread(ordered, N_ANALYSES_ASKED),
         identifiers=_identifiers([variants.row(at) for at in spread]),
-        probed=_probed_columns(keys),
+        probed=_probed_columns(keys, lengths),
         ranges=_range_questions_columns(chromosomes, positions),
         first=first,
         last=last,
@@ -511,9 +523,10 @@ def _narrowed_columns(
     }
 
 
-def _probed_columns(keys: np.ndarray) -> list[str]:
-    """`probed_alids` over the rows' keys."""
-    lengths = np.fromiter((len(k.encode()) for k in keys.tolist()), dtype=np.int64, count=len(keys))
+def _probed_columns(keys: np.ndarray, lengths: np.ndarray | None = None) -> list[str]:
+    """`probed_alids` over the rows' keys, `lengths` their UTF-8 lengths where the caller
+    has them (`utf8_lengths`)."""
+    lengths = utf8_lengths(keys) if lengths is None else lengths
     by_length = np.argsort(-lengths, kind="stable")
     chosen = [str(keys[i]) for i in by_length[:N_LONGEST_PROBED].tolist()]
     for length in PROBED_ALID_LENGTHS:
@@ -1165,32 +1178,38 @@ def _walk(
     with banded.budget(workers):
         asked = list(questions(q, variants, path, reference))
     whole = [k for k, question in enumerate(asked) if _whole_analysis(question) is not None]
-    with ExitStack() as held:
-        for k, question in enumerate(asked):
-            # Every read of the question within the walk's worker budget (`banded.budget`),
-            # set and reset around it: the budget is never left set while the caller runs.
-            with banded.budget(workers):
-                if whole and k == whole[0]:
-                    ids = [_whole_analysis(asked[at]) for at in whole]
-                    held.enter_context(
-                        holding_analyses(q, [a for a in ids if a is not None], workers=workers)
-                    )
-                try:
-                    answer = question.ask()
-                except question.refusals as refused:
-                    answer = refused
-            if whole and k == whole[-1]:
-                held.close()
-            if projector is None:
-                yield question, answer, None
-            else:
-                projected, own = projector.apply(question, answer)
+    # Each top-hit tier array read once for every question that asks it (`top_hits.sharing`).
+    tiers: dict[tuple[str, str], np.ndarray] = {}
+    try:
+        with ExitStack() as held:
+            for k, question in enumerate(asked):
+                # Every read of the question within the walk's worker budget (`banded.budget`)
+                # and its shared tiers, set and reset around it: neither is left set while
+                # the caller runs.
+                with banded.budget(workers), sharing(tiers):
+                    if whole and k == whole[0]:
+                        ids = [_whole_analysis(asked[at]) for at in whole]
+                        held.enter_context(
+                            holding_analyses(q, [a for a in ids if a is not None], workers=workers)
+                        )
+                    try:
+                        answer = question.ask()
+                    except question.refusals as refused:
+                        answer = refused
+                if whole and k == whole[-1]:
+                    held.close()
+                if projector is None:
+                    yield question, answer, None
+                else:
+                    projected, own = projector.apply(question, answer)
+                    answer = None
+                    yield question, projected, own
+                    # Let go of this answer before the next is asked: a whole tier's rows are
+                    # gigabytes, and the walk holds one answer at a time (opengwasdb#599).
+                    projected = own = None
                 answer = None
-                yield question, projected, own
-                # Let go of this answer before the next is asked: a whole tier's rows are
-                # gigabytes, and the walk holds one answer at a time (opengwasdb#599).
-                projected = own = None
-            answer = None
+    finally:
+        tiers.clear()
 
 
 def _whole_analysis(question: Question) -> str | None:

@@ -114,6 +114,10 @@ class VariantKeys(Mapping[str, int]):
     def _key(self, at: int) -> str:
         return bytes(self._data[self._offsets[at] : self._offsets[at + 1]]).decode("utf-8")
 
+    def byte_lengths(self) -> np.ndarray:
+        """Each key's length in UTF-8 bytes, in order: its offsets' steps."""
+        return np.diff(self._offsets)
+
     def keys_list(self) -> list[str]:
         """Every key, in order."""
         text = bytes(self._data)
@@ -198,19 +202,31 @@ def _first_and_last(keys: np.ndarray, hashes: np.ndarray) -> tuple[np.ndarray, n
     return first[by_place], last[by_place]
 
 
+def utf8_lengths(keys: Any) -> np.ndarray:
+    """Each key's length in UTF-8 bytes, the keys encoded together (`_utf8`)."""
+    return np.diff(_utf8(np.asarray(keys, dtype=object))[1])
+
+
 def _utf8(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The keys' UTF-8 end to end, and each key's offsets in it."""
     joined = "".join(keys.tolist())
     if joined.isascii():
         lengths = np.fromiter((len(k) for k in keys), dtype=np.int64, count=len(keys))
         data = np.frombuffer(joined.encode("ascii"), dtype=np.uint8).copy()
-    else:
-        encoded = [k.encode("utf-8") for k in keys]
-        lengths = np.fromiter((len(b) for b in encoded), dtype=np.int64, count=len(keys))
-        data = np.frombuffer(b"".join(encoded), dtype=np.uint8).copy()
-    offsets = np.zeros(len(keys) + 1, dtype=np.int64)
-    np.cumsum(lengths, out=offsets[1:])
-    return data, offsets
+        offsets = np.zeros(len(keys) + 1, dtype=np.int64)
+        np.cumsum(lengths, out=offsets[1:])
+        return data, offsets
+    # Every key encoded together: each character's UTF-8 width from its code point, and
+    # each key's byte offset the widths' sum up to its first character.
+    data = np.frombuffer(joined.encode("utf-8"), dtype=np.uint8).copy()
+    points = np.frombuffer(joined.encode("utf-32-le"), dtype=np.uint32)
+    widths = 1 + (points >= 0x80).astype(np.int64) + (points >= 0x800) + (points >= 0x10000)
+    byte_at = np.zeros(len(points) + 1, dtype=np.int64)
+    np.cumsum(widths, out=byte_at[1:])
+    chars = np.fromiter((len(k) for k in keys), dtype=np.int64, count=len(keys))
+    char_at = np.zeros(len(keys) + 1, dtype=np.int64)
+    np.cumsum(chars, out=char_at[1:])
+    return data, byte_at[char_at]
 
 
 def _same_bytes(
