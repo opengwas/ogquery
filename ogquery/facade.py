@@ -571,6 +571,17 @@ class _StoreQueryBase:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    def _stated_reference_ns(self, reference_ns: Mapping[str, float]) -> Self:
+        """This facade, each Analysis `reference_ns` names read at the reference N stated for
+        it (`AnalysesIndex.state_reference_ns`, which refuses one the release contradicts);
+        closed and the refusal raised where it is refused (`query_release`)."""
+        try:
+            self._analyses.state_reference_ns(reference_ns, stores_n=self._stores_n)
+        except BaseException:
+            self.close()
+            raise
+        return self
+
     def variants_table(self) -> dict[int, dict[str, Any]]:
         """Return all variants keyed by variant_index."""
         return _variants_table(self._variant_axis)
@@ -1800,10 +1811,20 @@ class HybridStoreQuery(_StoreQueryBase):
         return merged.in_genomic_order()
 
 
-def query_release(store: StoreRelease) -> StoreQuery | RaggedStoreQuery | HybridStoreQuery:
-    """The layout-independent query facade over an opened release, by its layout."""
+def query_release(
+    store: StoreRelease, *, reference_ns: Mapping[str, float] | None = None
+) -> StoreQuery | RaggedStoreQuery | HybridStoreQuery:
+    """The layout-independent query facade over an opened release, by its layout.
+
+    `reference_ns`, by `analysis_id`, states the reference N an Analysis's completion
+    applied, where the release records none (opengwasdb#599): its imputed rows'
+    `effective_n` is made from it. A stated N the release contradicts is refused
+    (`AnalysesIndex.state_reference_ns`), and an Analysis not named keeps what the release
+    gives, never a value filled in."""
     if store.manifest.primary_layout is PrimaryStorageLayout.RAGGED:
-        return RaggedStoreQuery(store)
-    if store.manifest.primary_layout is PrimaryStorageLayout.HYBRID:
-        return HybridStoreQuery(store)
-    return StoreQuery(store)
+        query: StoreQuery | RaggedStoreQuery | HybridStoreQuery = RaggedStoreQuery(store)
+    elif store.manifest.primary_layout is PrimaryStorageLayout.HYBRID:
+        query = HybridStoreQuery(store)
+    else:
+        query = StoreQuery(store)
+    return query if reference_ns is None else query._stated_reference_ns(reference_ns)

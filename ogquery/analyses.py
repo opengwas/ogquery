@@ -239,6 +239,49 @@ class AnalysesIndex:
             "largest stored N since) is not recorded"
         )
 
+    def state_reference_ns(self, stated: Mapping[str, float], *, stores_n: bool) -> None:
+        """Read the Analyses `stated` names at the reference N their caller states, where the
+        release records none: a release completed before `completion_reference_n` was
+        written (opengwasdb#587), whose completion's rule the caller knows (opengwasdb#599,
+        the splice proof). Every other Analysis keeps the reference N `reference_ns` gives,
+        NaN included: none is filled here.
+
+        A stated N is refused, by name, where it is not a positive, finite number; where the
+        release records `completion_reference_n` and it differs, or the Analysis is recorded
+        as not completed (blank); and where the release records no column but both rules give
+        the Analysis's `sample_size` (`_sample_size_is_reference`) and it differs. An unknown
+        Analysis raises `UnknownAnalysisError`."""
+        sizes = self.reference_ns(stores_n=stores_n).copy()
+        for analysis_id, value in stated.items():
+            index = self.require_index(analysis_id)
+            row = self._by_index[index]
+            n = float(value)
+            if not (n > 0 and np.isfinite(n)):
+                raise ValueError(
+                    f"{analysis_id}: a stated reference N is a positive, finite number, not "
+                    f"{value!r}"
+                )
+            if self._records_column:
+                recorded = _recorded_reference_n(row)
+                if recorded is None:
+                    raise ValueError(
+                        f"{analysis_id}: stated reference N {n:g} for an Analysis the release "
+                        "records as not completed (completion_reference_n "
+                        f"{_shown(row, 'completion_reference_n')})"
+                    )
+                if recorded != n:
+                    raise ValueError(
+                        f"{analysis_id}: stated reference N {n:g}, where the release records "
+                        f"completion_reference_n {recorded:g}"
+                    )
+            elif self._sample_size_is_reference(row, stores_n=stores_n) and sizes[index] != n:
+                raise ValueError(
+                    f"{analysis_id}: stated reference N {n:g}, where its sample_size "
+                    f"{sizes[index]:g} is its reference N under both rules (spec §8)"
+                )
+            sizes[index] = n
+        self._reference_ns[stores_n] = sizes
+
     @staticmethod
     def _sample_size_is_reference(row: dict[str, str], *, stores_n: bool) -> bool:
         """Whether, in a release recording no `completion_reference_n`, the Analysis's

@@ -1222,8 +1222,13 @@ def open_query(path: str | Path) -> Any:
     return query_release(open_release(Path(path)))
 
 
-def _open(path: str | Path, query: QueryOpener | None) -> Any:
-    return (query if query is not None else open_query)(Path(path))
+def _open(
+    path: str | Path, query: QueryOpener | None, reference_ns: Mapping[str, float] | None = None
+) -> Any:
+    """The release at `path` opened by `query` (`open_query`), each Analysis `reference_ns`
+    names read at the reference N stated for it (`facade.query_release`)."""
+    opened = (query if query is not None else open_query)(Path(path))
+    return opened if reference_ns is None else opened._stated_reference_ns(reference_ns)
 
 
 def release_answers(
@@ -1233,6 +1238,7 @@ def release_answers(
     readable: bool = True,
     reference: Reference | None = None,
     workers: int | None = None,
+    reference_ns: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Every answer the release at `path` gives, asked once (`questions`) and rendered
     twice: ``digests`` (`release_digests`) and, with `readable`, ``readable``
@@ -1255,8 +1261,9 @@ def release_answers(
     projection. Its rows can differ from the same release's unprojected `limit=3`, whose
     selection follows the facade's order. Projected of itself equals the unlimited native
     answer in canonical order, limited. Every digest the projection produces is stamped with
-    the reference's index spaces, never the release's own."""
-    with _open(path, query) as q:
+    the reference's index spaces, never the release's own. `workers` and `reference_ns` are
+    `projected_answers`'."""
+    with _open(path, query, reference_ns) as q:
         own_variants = variant_columns(q)
         variants, analyses = own_variants, q.analyses_table()
         asked = reference_of(q, variants) if reference is None else reference
@@ -1314,11 +1321,18 @@ def release_digests(
     query: QueryOpener | None = None,
     reference: Reference | None = None,
     workers: int | None = None,
+    reference_ns: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Every answer the release at `path` gives, digested; `VALUES` kept as numbers.
-    The rewrite's proof (`release_answers`, without the readable rows)."""
+    The rewrite's proof (`release_answers`, without the readable rows). `workers` and
+    `reference_ns` are `projected_answers`'."""
     digests: dict[str, Any] = release_answers(
-        path, query=query, readable=False, reference=reference, workers=workers
+        path,
+        query=query,
+        readable=False,
+        reference=reference,
+        workers=workers,
+        reference_ns=reference_ns,
     )["digests"]
     return digests
 
@@ -1329,6 +1343,7 @@ def projected_arrays(
     *,
     query: QueryOpener | None = None,
     workers: int | None = None,
+    reference_ns: Mapping[str, float] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """The decoded, projected answers themselves, before any hashing: the numbers the
     **answer proof** of a splice compares (ADR 0109 §8b, part 2), exactly, or `eaf` within
@@ -1359,14 +1374,15 @@ def projected_arrays(
     unchanged and digests the same answers.
 
     It is `projected_answers`, each answer kept: a caller comparing two releases walks
-    both with `projected_answers` in lockstep instead, and holds one answer of each."""
+    both with `projected_answers` in lockstep instead, and holds one answer of each.
+    `workers` and `reference_ns` are `projected_answers`'."""
     found: dict[str, dict[str, Any]] = {
         **{section: {} for section in SECTIONS},
         "tables": {},
         "names": {},
     }
     for section, name, answer in projected_answers(
-        path, reference, query=query, workers=workers
+        path, reference, query=query, workers=workers, reference_ns=reference_ns
     ):
         found[section][name] = answer
     return found
@@ -1386,6 +1402,7 @@ def projected_answers(
     *,
     query: QueryOpener | None = None,
     workers: int | None = None,
+    reference_ns: Mapping[str, float] | None = None,
 ) -> Iterator[ProjectedAnswer]:
     """`projected_arrays`' answers one at a time, in question order, each as
     ``(section, name, answer)`` where `projected_arrays` puts it: the projected
@@ -1400,10 +1417,23 @@ def projected_answers(
     or the generator is closed.
 
     The variant table is read by column (`variant_columns`), and the Analyses the questions
-    ask whole are read together, each chunk once (`dense_columns.holding_analyses`), on
-    `workers` forked processes (`banded.DEFAULT_WORKERS` unless given): a caller that
-    runs several walks at once gives each its share."""
-    with _open(path, query) as q:
+    ask whole are read together, each chunk once (`dense_columns.holding_analyses`).
+
+    **`workers`.** Every banded read of the walk -- the whole Analyses, a wide scatter of
+    `n` cells, a whole top-hit tier, the Overflow's pair placement -- runs on `workers`
+    forked processes (`banded.DEFAULT_WORKERS`, at most 16, unless given). A caller that
+    already runs several walks at once, on a pool of its own, gives each its share: 1 reads
+    in this process. The reads fall back to this process, in band order, by themselves
+    where they cannot fork: on a platform without `fork`, and in a daemonic process (a
+    `multiprocessing.Pool` worker, which cannot have children). Either way the answers are
+    the same, byte for byte (`ogquery.banded`). The default is the module's at the moment
+    a read starts.
+
+    **`reference_ns`.** By `analysis_id`, the reference N each named Analysis's completion
+    applied, for a release that records none (`facade.query_release`): a release completed
+    before `completion_reference_n` was written, whose rule the caller can state. A stated N
+    the release contradicts is refused, and no other Analysis is given one."""
+    with _open(path, query, reference_ns) as q:
         own_variants: Mapping[int, Mapping[str, Any]] = variant_columns(q)
         own_analyses = q.analyses_table()
         projector = _Projector(reference, own_variants, own_analyses)
