@@ -52,7 +52,11 @@ class UnreadableRelease(ValueError):
             f"({type(cause).__name__}: {cause})"
         )
         self.path = path
-        self.fields = {"path": path}
+
+    @property
+    def fields(self) -> dict[str, object]:
+        """What a client's condition carries: the `path` whose read failed."""
+        return {"path": self.path}
 
 
 #: The packages that read a release's bytes: an error of a `DAMAGE` type raised in one of their
