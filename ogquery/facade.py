@@ -124,6 +124,7 @@ from ogquery.indexed import (
     IndexedSubsetLayoutError,
     rescope_indexed_subset_error,
 )
+from ogquery.opening import reading_release
 from ogquery.ordering import Rank, rank_top_hits
 from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
 from ogquery.release import StoreRelease
@@ -437,6 +438,20 @@ def _stamped[F: Callable[..., Any]](read: F) -> F:
     return cast(F, stamped)
 
 
+def _reading[F: Callable[..., Any]](read: F) -> F:
+    """A public read whose release's damage is raised as `UnreadableRelease`, naming the file or
+    array whose read failed (`ogquery.opening.reading_release`, ogquery#69): one `try` around
+    the call. Outermost, above `_stamped`, so what `_finished` reads is covered too; `wraps`
+    keeps `_stamped`'s `unscored`."""
+
+    @wraps(read)
+    def reading(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with reading_release(self.store.path):
+            return read(self, *args, **kwargs)
+
+    return cast(F, reading)
+
+
 def _require_reader_spaces(facade: Any, spaces: CellSpaces, reader: str) -> None:
     """A reader a facade opened numbers its cells as the facade numbers its indices: the
     reader learned its spaces from the release it opened, the facade from its axis and
@@ -655,6 +670,7 @@ class _StoreQueryBase:
         """The Analyses this release's Rho Matrix holds no Rho for: none, but on a Hybrid."""
         return frozenset()
 
+    @_reading
     @_stamped
     def phewas(
         self, identifier: str | Sequence[str], *, threshold: float = 1.0,
@@ -725,6 +741,7 @@ class _StoreQueryBase:
         clump_options: TopHitClumpOptions | None = None,
     ) -> Associations | ClumpedTopHits: ...
 
+    @_reading
     def top_hits(
         self,
         *,
@@ -1036,6 +1053,7 @@ class StoreQuery(_StoreQueryBase):
         loading the packed arrays a second time (#496)."""
         return self._rho_reader
 
+    @_reading
     @_stamped
     def analysis(
         self,
@@ -1112,6 +1130,7 @@ class StoreQuery(_StoreQueryBase):
             expect_spaces=self._grid.spaces,
         )
 
+    @_reading
     @_stamped
     def range_phewas(
         self, chromosome: str, start: int, end: int, *, observed_only: bool = False
@@ -1132,6 +1151,7 @@ class StoreQuery(_StoreQueryBase):
             Cells.variants(rows), observed_only=observed_only, expect_spaces=self._grid.spaces
         )
 
+    @_reading
     @_stamped
     def lookup(
         self, identifiers: list[str], analysis_ids: list[str], *, observed_only: bool = False
@@ -1217,17 +1237,20 @@ class StoreQuery(_StoreQueryBase):
             analysis_space=self._grid.spaces.analysis,
         )
 
+    @_reading
     def rho(self, *ids: str) -> dict[str, np.ndarray]:
         """Long-format pairwise Rho for a set of Analysis IDs (positional, or a
         single iterable of IDs); self-pairs excluded. Empty when the store has
         no Rho Matrix (opt-in, ADR 0025); an unknown ID raises `UnknownAnalysisError`."""
         return _rho_answer(self._rho_reader, self._rho_resolved(_rho_ids(ids)))
 
+    @_reading
     def rho_row(self, analysis_id: str) -> dict[str, np.ndarray]:
         """One Analysis's Rho and support against every other Analysis."""
         ((_, idx),) = self._rho_resolved([analysis_id])
         return _rho_row_answer(self._rho_reader, idx, self._analyses.all())
 
+    @_reading
     def rho_matrix(self, ids: list[str] | None = None) -> dict[str, np.ndarray]:
         """Wide-format Rho: the full symmetric matrix (diagonal 1.0), or the
         dense submatrix for a given vector of Analysis IDs, in that order."""
@@ -1306,6 +1329,7 @@ class RaggedStoreQuery(_StoreQueryBase):
     def close(self) -> None:
         self._variant_axis.close()
 
+    @_reading
     @_stamped
     def analysis(
         self,
@@ -1333,6 +1357,7 @@ class RaggedStoreQuery(_StoreQueryBase):
             n_members=self._kept_analyses,
         )
 
+    @_reading
     @_stamped
     def range_phewas(
         self, chromosome: str, start: int, end: int, *, observed_only: bool = False
@@ -1365,6 +1390,7 @@ class RaggedStoreQuery(_StoreQueryBase):
                 matches.append(index)
         return matches
 
+    @_reading
     @_stamped
     def range_by_analysis(
         self, chromosome: str, start: int, end: int, *, observed_only: bool = False
@@ -1429,6 +1455,7 @@ class RaggedStoreQuery(_StoreQueryBase):
         )
         return replace(found, n=n)
 
+    @_reading
     @_stamped
     def lookup(
         self, identifiers: list[str], analysis_ids: list[str], *, observed_only: bool = False
@@ -1582,13 +1609,16 @@ class HybridStoreQuery(_StoreQueryBase):
             return frozenset()
         return self._rho_reader.overflow_only(source=f"Rho Matrix of {self._dense_store.path}")
 
+    @_reading
     def rho(self, *ids: str) -> dict[str, np.ndarray]:
         return _rho_answer(self._rho_reader, self._rho_resolved(_rho_ids(ids)))
 
+    @_reading
     def rho_row(self, analysis_id: str) -> dict[str, np.ndarray]:
         ((_, idx),) = self._rho_resolved([analysis_id])
         return _rho_row_answer(self._rho_reader, idx, self._analyses.all(), self._rho_leave_out())
 
+    @_reading
     def rho_matrix(self, ids: list[str] | None = None) -> dict[str, np.ndarray]:
         resolved = None if ids is None else self._rho_resolved(ids)
         return _rho_matrix_answer(
@@ -1643,6 +1673,7 @@ class HybridStoreQuery(_StoreQueryBase):
         return np.concatenate((np.flatnonzero(on_panel), np.flatnonzero(~on_panel)))
 
     # ── public query surface ─────────────────────────────────────────────────
+    @_reading
     @_stamped
     def analysis(
         self,
@@ -1714,6 +1745,7 @@ class HybridStoreQuery(_StoreQueryBase):
         overflow = self._overflow_read(Cells.variants([index]), observed_only=observed_only)
         return replace(overflow, misses=resolved.misses, aliases=resolved.aliases)
 
+    @_reading
     @_stamped
     def range_phewas(
         self, chromosome: str, start: int, end: int, *, observed_only: bool = False
@@ -1730,6 +1762,7 @@ class HybridStoreQuery(_StoreQueryBase):
         overflow = self._overflow_read(Cells.variants(off_panel), observed_only=observed_only)
         return Associations.concat([dense, overflow])
 
+    @_reading
     @_stamped
     def lookup(
         self, identifiers: list[str], analysis_ids: list[str], *, observed_only: bool = False
@@ -1802,9 +1835,12 @@ class HybridStoreQuery(_StoreQueryBase):
 
 
 def query_release(store: StoreRelease) -> StoreQuery | RaggedStoreQuery | HybridStoreQuery:
-    """The layout-independent query facade over an opened release, by its layout."""
-    if store.manifest.primary_layout is PrimaryStorageLayout.RAGGED:
-        return RaggedStoreQuery(store)
-    if store.manifest.primary_layout is PrimaryStorageLayout.HYBRID:
-        return HybridStoreQuery(store)
-    return StoreQuery(store)
+    """The layout-independent query facade over an opened release, by its layout. A release
+    whose arrays or metadata are damaged raises `UnreadableRelease` here or at the read that
+    meets the damage (`_reading`)."""
+    with reading_release(store.path):
+        if store.manifest.primary_layout is PrimaryStorageLayout.RAGGED:
+            return RaggedStoreQuery(store)
+        if store.manifest.primary_layout is PrimaryStorageLayout.HYBRID:
+            return HybridStoreQuery(store)
+        return StoreQuery(store)
