@@ -51,13 +51,18 @@ class UnsupportedChromosome(VariantNormalisationError):
     """A chromosome no ALID can spell: a number outside 1-26 (ADR 0052). `fields` is what a
     reader of the Store Reader contract compares (#474); the message is for people."""
 
-    def __init__(self, chromosome: str) -> None:
+    def __init__(self, chromosome: str, *, identifier: str | None = None) -> None:
         self.chromosome = chromosome
+        #: The identifier as the caller asked it, when a query resolved one; else None.
+        self.identifier = identifier
         super().__init__(f"unsupported chromosome {chromosome!r}")
 
     @property
     def fields(self) -> dict[str, object]:
-        return {"chromosome": self.chromosome}
+        out: dict[str, object] = {"chromosome": self.chromosome}
+        if self.identifier is not None:
+            out["identifier"] = self.identifier
+        return out
 
 
 class MalformedIdentity(VariantNormalisationError):
@@ -70,6 +75,18 @@ class MalformedIdentity(VariantNormalisationError):
     """
 
     reason = ""
+
+    def __init__(self, *args: object, identifier: str | None = None) -> None:
+        super().__init__(*args)
+        #: The identifier as the caller asked it, when a query resolved one; else None.
+        self.identifier = identifier
+
+    @property
+    def fields(self) -> dict[str, object]:
+        out: dict[str, object] = {"reason": self.reason}
+        if self.identifier is not None:
+            out["identifier"] = self.identifier
+        return out
 
 
 class MissingChromosome(MalformedIdentity):
