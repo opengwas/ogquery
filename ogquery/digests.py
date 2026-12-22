@@ -1180,7 +1180,12 @@ def _walk(
                 yield question, answer, None
             else:
                 projected, own = projector.apply(question, answer)
+                answer = None
                 yield question, projected, own
+                # Let go of this answer before the next is asked: a whole tier's rows are
+                # gigabytes, and the walk holds one answer at a time (opengwasdb#599).
+                projected = own = None
+            answer = None
 
 
 def _whole_analysis(question: Question) -> str | None:
@@ -1450,13 +1455,20 @@ def projected_answers(
         yield ProjectedAnswer("tables", "analyses_table", columns)
         del columns
         walked = _walk(q, own_variants, path, reference, projector, workers)
-        for question, answer, _ in walked:
+        for question, answer, own in walked:
+            # Each answer let go of before the next is asked (`_walk`): one held at a time.
+            del own
             if question.section == "variant_reads" and isinstance(answer, dict):
                 columns, names = _table_columns(answer, "variant_index", named=True)
+                del answer
                 yield ProjectedAnswer(question.section, question.name, columns)
                 yield ProjectedAnswer("names", f"{question.section}/{question.name}", names)
+                del columns, names
             else:
-                yield ProjectedAnswer(question.section, question.name, _arrays_of(answer))
+                arrays = _arrays_of(answer)
+                del answer
+                yield ProjectedAnswer(question.section, question.name, arrays)
+                del arrays
 
 
 def _first_rows(variants: Mapping[int, Mapping[str, Any]]) -> Mapping[int, Mapping[str, Any]]:

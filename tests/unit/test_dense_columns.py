@@ -335,3 +335,31 @@ def _edges(start: int, stop: int, step: int) -> list[tuple[int, int]]:
         out.append((lo, min(hi, stop)))
         lo = hi
     return out
+
+
+def test_a_projected_walk_holds_one_answer_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`projected_answers` lets go of an answer -- the rows asked, projected and in the
+    release's own indices -- before it projects the next: a whole tier's answer is
+    gigabytes on a large release, and two at once were OGS-00011's peak (opengwasdb#599)."""
+    import gc
+    import weakref
+
+    release = BUNDLES["0.4.0"] / "releases" / "hybrid_completed"
+    with digests.open_query(release) as q:
+        reference = digests.reference_of(q)
+    yielded: list[weakref.ref[np.ndarray]] = []
+    apply = digests._Projector.apply
+
+    def checked(self: Any, question: Any, answer: Any) -> Any:
+        gc.collect()
+        assert not [r for r in yielded if r() is not None], f"held at {question.name}"
+        return apply(self, question, answer)
+
+    monkeypatch.setattr(digests._Projector, "apply", checked)
+    asked = 0
+    for _, _, arrays in digests.projected_answers(release, reference):
+        if isinstance(arrays, dict) and isinstance(arrays.get("z"), np.ndarray):
+            yielded.append(weakref.ref(arrays["z"]))
+            asked += 1
+        del arrays
+    assert asked > 20
