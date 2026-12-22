@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from ogquery.associations.dense_columns import BANDED_CELLS, read_n_cells
 from ogquery.encoding.codec import decode_sample_sizes
 from ogquery.encoding.plan import N_GRID_ARRAY, N_MISSING, NGridEncoding
 
@@ -105,6 +106,8 @@ class DenseNGrid:
                 codes = np.asarray(block)[urows[at_row] - lo, at_col]
             else:
                 codes = np.asarray(self._array.oindex[urows, ucols])[at_row, at_col]
+        elif len(rows) >= BANDED_CELLS:
+            codes = read_n_cells(self, rows, cols)
         else:
             codes = np.asarray(self._array.vindex[rows, cols])
         return decode_sample_sizes(codes, "uint32", source=self._source)

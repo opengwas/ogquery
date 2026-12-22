@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -284,3 +285,26 @@ def test_the_variant_columns_are_the_variant_table() -> None:
             assert list(got) == list(row), release.name
             for name, value in row.items():
                 assert type(got[name]) is type(value) and got[name] == value, (release.name, name)
+
+
+# ── n, scattered ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("workers", [1, 2], ids=["in-process", "forked"])
+def test_scattered_n_cells_read_by_band_are_the_coordinate_read(
+    tmp_path: Path, workers: int
+) -> None:
+    """`read_n_cells` -- a wide scatter's `n`, by band and chunk column group -- answers each
+    cell, in the order asked, as zarr's coordinate read does: across bands, groups, the
+    partial last band and group, repeated cells and an unsorted order."""
+    group = zarr.open_group(str(tmp_path / "n.zarr"), mode="w")
+    made = group.create_array("n", shape=(334, 5), chunks=(ROWS, 2), dtype="uint32")
+    made[...] = np.arange(334 * 5, dtype=np.uint32).reshape(334, 5) + 1
+    array = zarr.open_group(str(tmp_path / "n.zarr"), mode="r")["n"]
+    rng = np.random.default_rng(58)
+    rows = rng.integers(0, 334, 500)
+    cols = rng.integers(0, 5, 500)
+    rows[:3], cols[:3] = [333, 0, 333], [4, 0, 4]
+    want = np.asarray(array.vindex[rows, cols])
+    got = dense_columns.read_n_cells(SimpleNamespace(_array=array), rows, cols, workers=workers)
+    assert _same(got, want)

@@ -240,6 +240,59 @@ def read_n_columns(
     return {col: np.concatenate(pieces) for col, pieces in parts.items()}
 
 
+#: Cells below which a scattered `n` read is one coordinate read (`DenseNGrid.read`): above
+#: it, `read_n_cells` reads them by band, as zarr's coordinate read decodes and scatters each
+#: chunk's cells one chunk at a time, in one process (75 s for a 110 M-row top-hit answer on
+#: OGS-00011, opengwas/opengwasdb#599).
+BANDED_CELLS = 1 << 16
+
+
+def _band_cells(
+    array: Any, rows: np.ndarray, cols: np.ndarray, width: int, band: tuple[int, int]
+) -> np.ndarray:
+    """The codes of the cells of `rows` (sorted) and `cols` that fall in rows `band`, in their
+    order: each chunk column group holding one read once, as a window of the band."""
+    r0, r1 = band
+    lo, hi = np.searchsorted(rows, [r0, r1], side="left")
+    at_rows, at_cols = rows[lo:hi], cols[lo:hi]
+    out = np.empty(len(at_rows), dtype=array.dtype)
+    groups = at_cols // width
+    n_cols = int(array.shape[1])
+    for group in np.unique(groups).tolist():
+        mine = np.flatnonzero(groups == group)
+        first = group * width
+        block = np.asarray(array[r0:r1, first : min(first + width, n_cols)])
+        out[mine] = block[at_rows[mine] - r0, at_cols[mine] - first]
+    return out
+
+
+def read_n_cells(
+    n_grid: DenseNGrid, rows: np.ndarray, cols: np.ndarray, *, workers: int | None = None
+) -> np.ndarray:
+    """The raw codes of the `n` grid's cells ``(rows[i], cols[i])`` (its own column numbers),
+    in their order: by band, each chunk column group of a band holding a cell read once, the
+    bands on `workers` processes (`DEFAULT_WORKERS`). For a wide scatter of many cells -- a
+    whole-release top-hit answer's -- in place of a coordinate read."""
+    array = n_grid._array
+    rows = np.asarray(rows, dtype=np.int64)
+    cols = np.asarray(cols, dtype=np.int64)
+    order = np.argsort(rows, kind="stable")
+    sorted_rows, sorted_cols = rows[order], cols[order]
+    step = _row_unit(array)
+    held = np.unique(sorted_rows // step)
+    bands = [(int(b) * step, min((int(b) + 1) * step, int(array.shape[0]))) for b in held]
+    width = int(array.chunks[1])
+
+    def read(band: tuple[int, int]) -> np.ndarray:
+        return _band_cells(array, sorted_rows, sorted_cols, width, band)
+
+    out = np.empty(len(rows), dtype=array.dtype)
+    for band, codes in _pool(read, bands, DEFAULT_WORKERS if workers is None else workers):
+        lo, hi = np.searchsorted(sorted_rows, list(band), side="left")
+        out[order[lo:hi]] = codes
+    return out
+
+
 # ── held reads ───────────────────────────────────────────────────────────────
 
 
