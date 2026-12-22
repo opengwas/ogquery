@@ -445,6 +445,18 @@ def read_n_cells(
 # ── held reads ───────────────────────────────────────────────────────────────
 
 
+class Holding:
+    """What `holding` holds: `release_planes` lets the planes' columns go before the block
+    ends, keeping the `n` columns for the questions after it (a walk's top hits)."""
+
+    def __init__(self, reader: DenseGridReader, planes: ExitStack) -> None:
+        self._reader, self._planes = reader, planes
+
+    def release_planes(self) -> None:
+        self._reader.release()
+        self._planes.close()
+
+
 @contextmanager
 def holding(
     reader: DenseGridReader,
@@ -453,12 +465,14 @@ def holding(
     n_cols: Sequence[int] = (),
     *,
     workers: int | None = None,
-) -> Iterator[None]:
+) -> Iterator[Holding]:
     """`reader` answering each of `cols` from one grouped read (`read_columns`), and `n_grid`
     each of its columns `n_cols` (`read_n_columns`), until the block ends: what a walk that
-    asks several whole Analyses, each Observed-Only and not, holds while it asks them."""
+    asks several whole Analyses, each Observed-Only and not, holds while it asks them. The
+    planes may be let go sooner (`Holding.release_planes`)."""
     with ExitStack() as held:
-        columns = held.enter_context(read_columns(reader, cols, workers=workers))
+        planes = held.enter_context(ExitStack())
+        columns = planes.enter_context(read_columns(reader, cols, workers=workers))
         codes = None
         if n_grid is not None:
             codes = held.enter_context(read_n_columns(n_grid, n_cols, workers=workers))
@@ -466,7 +480,7 @@ def holding(
         if n_grid is not None and codes is not None:
             n_grid.hold(codes)
         try:
-            yield
+            yield Holding(reader, planes)
         finally:
             reader.release()
             if n_grid is not None:
@@ -475,7 +489,7 @@ def holding(
 
 def holding_analyses(
     q: Any, analysis_ids: Sequence[str], *, workers: int | None = None
-) -> AbstractContextManager[None]:
+) -> AbstractContextManager[Holding | None]:
     """`holding` for a query facade asked `analysis_ids` whole: its Dense grid -- a Dense
     release's, or a Hybrid's Dense Component's -- holding their columns, and its `n` grid the
     columns of those of them that are `variant_level`. An Analysis the release does not hold

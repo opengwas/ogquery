@@ -718,3 +718,49 @@ def test_a_band_reads_its_se_exceptions_once_for_every_column_group(
     for key, answer in alone.items():
         for name, values in answer.items():
             assert _same(values, held[key][name]), (key, name)
+
+
+# ── N read once per top-hit tier (round 6) ───────────────────────────────────
+
+
+def test_a_walk_reads_each_tier_s_n_once(
+    regrouped: Path, serial: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every top-hit question of one tier -- the whole release's and each Analysis's,
+    unrestricted and Observed-Only -- takes its `n` from one read between them: the cells
+    the first asks are kept for the rest, and the whole Analyses the walk holds keep their
+    `n` through the Observed-Only top hits. No `n` chunk is read twice for one tier."""
+    from ogquery.associations import dense_n
+
+    monkeypatch.setattr(dense_n, "KEPT_CELLS", 1)
+    # Two of the four Analyses asked, so held: the whole release's top hits read the others.
+    monkeypatch.setattr(digests, "N_ANALYSES_ASKED", 2)
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+    assert len(reference.ids) == 2
+    reads = store_reads(monkeypatch, lambda key: key.startswith("n/c/"))
+    by_tier: dict[str, list[str]] = {}
+    original = digests.questions
+
+    def tagging(*args: Any, **kwargs: Any) -> Iterator[digests.Question]:
+        for question in original(*args, **kwargs):
+            def ask(question: digests.Question = question) -> Any:
+                reads.clear()
+                try:
+                    return question.ask()
+                finally:
+                    if question.name.startswith("top_hits/"):
+                        tier = question.name.split("/")[1]
+                        by_tier.setdefault(tier, []).extend(
+                            p for p in reads if "/dense/" in p
+                        )
+
+            yield replace(question, ask=ask)
+
+    monkeypatch.setattr(digests, "questions", tagging)
+    for _ in digests.projected_answers(regrouped, reference):
+        pass
+    assert any(by_tier.values()), "the top hits read the n grid"
+    for tier, paths in by_tier.items():
+        again = sorted({p for p in paths if paths.count(p) > 1})
+        assert not again, f"tier {tier}: n chunks read again, e.g. {again[:3]}"

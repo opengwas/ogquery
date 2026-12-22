@@ -75,7 +75,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -87,6 +87,7 @@ from ogquery import banded
 from ogquery.analyses import UnknownAnalysisError
 from ogquery.associations import Associations
 from ogquery.associations.dense_columns import holding_analyses
+from ogquery.associations.dense_n import KeptN, keeping_n
 from ogquery.encoding import codec
 from ogquery.guard import IndexSpace, ReleaseIdentity
 from ogquery.identity import VariantNormalisationError
@@ -1190,21 +1191,30 @@ def _walk(
     with banded.budget(workers):
         asked = list(questions(q, variants, path, reference))
     whole = [k for k, question in enumerate(asked) if _whole_analysis(question) is not None]
-    # Each top-hit tier array read once for every question that asks it (`top_hits.sharing`).
+    top = {k for k, question in enumerate(asked) if _top_hit(question)}
+    # The held Analyses' `n` kept through the top hits, whose Analyses' slices read it.
+    last_n = max(whole[-1], max(top)) if whole and top else (whole[-1] if whole else -1)
+    # Each top-hit tier array read once for every question that asks it (`top_hits.sharing`),
+    # and each tier's `n` cells read once for both flags and every slice (`keeping_n`).
     tiers = SharedTiers()
+    kept_n = KeptN()
+    holding = None
     try:
         with ExitStack() as held:
             for k, question in enumerate(asked):
                 # Every read of the question within the walk's worker budget (`banded.budget`)
                 # and its shared tiers, set and reset around it: neither is left set while
                 # the caller runs.
-                with banded.budget(workers), sharing(tiers):
+                kept: AbstractContextManager[None] = (
+                    keeping_n(kept_n) if k in top else nullcontext()
+                )
+                with banded.budget(workers), sharing(tiers), kept:
                     if whole and k == whole[0]:
                         ids = [_whole_analysis(asked[at]) for at in whole]
                         # The grouped read is the release's, as a question's is: its damage
                         # is `UnreadableRelease`, read here or on workers (`banded._run`).
                         with reading_release(path):
-                            held.enter_context(
+                            holding = held.enter_context(
                                 holding_analyses(
                                     q, [a for a in ids if a is not None], workers=workers
                                 )
@@ -1213,7 +1223,9 @@ def _walk(
                         answer = question.ask()
                     except question.refusals as refused:
                         answer = refused
-                if whole and k == whole[-1]:
+                if whole and k == whole[-1] and holding is not None:
+                    holding.release_planes()
+                if k == last_n:
                     held.close()
                 if projector is None:
                     yield question, answer, None
@@ -1227,6 +1239,12 @@ def _walk(
                 answer = None
     finally:
         tiers.close()
+        kept_n.clear()
+
+
+def _top_hit(question: Question) -> bool:
+    """Whether a question is a ``shapes`` ``top_hits/...`` one (`_walk` keeps their `n`)."""
+    return question.section == "shapes" and question.name.startswith("top_hits/")
 
 
 def _whole_analysis(question: Question) -> str | None:

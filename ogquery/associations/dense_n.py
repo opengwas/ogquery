@@ -9,7 +9,9 @@ its sequence's `n` plane by the sequence's own reader (`RaggedCSRReader.pair_pos
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import numpy as np
@@ -22,6 +24,51 @@ from ogquery.encoding.plan import N_GRID_ARRAY, N_MISSING, NGridEncoding
 #: A cross of the cells' distinct rows and columns is read whole (`oindex`) when it holds no
 #: more than this many times the cells; a scatter wider than that is read point by point.
 _CROSS_FACTOR = 4
+
+#: Cells from which a read's codes are kept (`keeping_n`) for the reads after it.
+KEPT_CELLS = banded.BANDED_CELLS
+
+
+class KeptN:
+    """The `n` codes of each read of at least `KEPT_CELLS` cells, by grid, sorted by cell:
+    a later read whose every cell one of them holds is answered from it. What a walk's
+    top-hit questions share, so a tier's cells are read once for both flags and each
+    Analysis's slice (opengwas/opengwasdb#599)."""
+
+    def __init__(self) -> None:
+        self._by_grid: dict[DenseNGrid, list[tuple[np.ndarray, np.ndarray]]] = {}
+
+    def find(self, grid: DenseNGrid, cells: np.ndarray) -> np.ndarray | None:
+        """The codes of `cells` (flat: row x columns + column), or None where no read kept
+        holds them all."""
+        for keys, codes in self._by_grid.get(grid, []):
+            slot = np.searchsorted(keys, cells)
+            inside = slot < len(keys)
+            if inside.all() and np.array_equal(keys[slot], cells):
+                found: np.ndarray = codes[slot]
+                return found
+        return None
+
+    def keep(self, grid: DenseNGrid, cells: np.ndarray, codes: np.ndarray) -> None:
+        keys, first = np.unique(cells, return_index=True)
+        self._by_grid.setdefault(grid, []).append((keys, np.asarray(codes)[first]))
+
+    def clear(self) -> None:
+        self._by_grid.clear()
+
+
+_KEPT: ContextVar[KeptN | None] = ContextVar("ogquery_kept_n", default=None)
+
+
+@contextmanager
+def keeping_n(kept: KeptN) -> Iterator[None]:
+    """Every `DenseNGrid.read` in the block answered from `kept` where it can, and keeping
+    its codes there where it reads many cells."""
+    token = _KEPT.set(kept)
+    try:
+        yield
+    finally:
+        _KEPT.reset(token)
 
 
 class DenseNGrid:
@@ -104,17 +151,32 @@ class DenseNGrid:
                     gather(col, rows[at]) if gather is not None else self._held[col][rows[at]]
                 )
             return decode_sample_sizes(codes, "uint32", source=self._source)
+        kept = _KEPT.get()
+        cells = rows * len(self._columns) + cols if kept is not None else None
+        if kept is not None and cells is not None:
+            found = kept.find(self, cells)
+            if found is not None:
+                return decode_sample_sizes(found, "uint32", source=self._source)
+        codes = self._codes(rows, cols, ucols, at_col)
+        if kept is not None and cells is not None and len(rows) >= KEPT_CELLS:
+            kept.keep(self, cells, codes)
+        return decode_sample_sizes(codes, "uint32", source=self._source)
+
+    def _codes(
+        self, rows: np.ndarray, cols: np.ndarray, ucols: np.ndarray, at_col: np.ndarray
+    ) -> np.ndarray:
+        """The raw codes of the cells `(rows[i], cols[i])` (`read`), read from the store."""
         urows, at_row = np.unique(rows, return_inverse=True)
         if len(urows) * len(ucols) <= _CROSS_FACTOR * len(rows):
             span = int(urows[-1]) - int(urows[0]) + 1
             if span <= _CROSS_FACTOR * len(urows):
                 lo = int(urows[0])
                 block = self._array.oindex[slice(lo, lo + span), ucols]
-                codes = np.asarray(block)[urows[at_row] - lo, at_col]
-            else:
-                codes = np.asarray(self._array.oindex[urows, ucols])[at_row, at_col]
-        elif len(rows) >= banded.BANDED_CELLS:
-            codes = read_n_cells(self, rows, cols)
-        else:
-            codes = np.asarray(self._array.vindex[rows, cols])
-        return decode_sample_sizes(codes, "uint32", source=self._source)
+                codes: np.ndarray = np.asarray(block)[urows[at_row] - lo, at_col]
+                return codes
+            crossed: np.ndarray = np.asarray(self._array.oindex[urows, ucols])[at_row, at_col]
+            return crossed
+        if len(rows) >= banded.BANDED_CELLS:
+            scattered: np.ndarray = read_n_cells(self, rows, cols)
+            return scattered
+        return np.asarray(self._array.vindex[rows, cols])
