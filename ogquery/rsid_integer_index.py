@@ -47,6 +47,7 @@ import numpy as np
 from ogquery.cpra_query import RSID_NUMBER_MAX, rsid_number
 from ogquery.format import MalformedDbsnpProvenance
 from ogquery.guard import IndexSpace
+from ogquery.npy_sidecar import load_release_array
 from ogquery.rsid_index import MalformedRsidIndex, MissingRsidIndex, RsidIndex
 
 VARIANT_RSID_NUMBERS_FILENAME = "variant_rsid_index.npy"
@@ -340,7 +341,7 @@ def _map_rsid_indexes(store: Path, n_rows: int) -> tuple[RsidIntegerIndex, RsidA
     """Map and check the arrays after the rsid paths have been verified."""
     # NumPy resolves Path objects for memmap.filename, which stats each path again.
     numbers, rows, merged, current = (
-        np.load(str(store / name), mmap_mode="r") for name in RSID_FILENAMES
+        load_release_array(str(store / name)) for name in RSID_FILENAMES
     )
     index = RsidIntegerIndex(numbers, rows, n_rows)
     aliases = RsidAliasIndex(merged, current)

@@ -176,6 +176,24 @@ def holds_sidecar(store_path: str | Path, filenames: Sequence[str], what: str) -
     return bool(present)
 
 
+def load_release_array(path: str | Path) -> np.ndarray:
+    """The release's `.npy` file at `path`, memory-mapped: the one way a release's `.npy` file
+    is loaded. One that is truncated or not an `.npy` file -- numpy's `ValueError`, `EOFError`
+    or `OSError` -- is `ogquery.opening.UnreadableRelease` naming it, its cause numpy's error
+    (ogquery#69); a missing one stays `FileNotFoundError`, as its callers expect."""
+    try:
+        array: np.ndarray = np.load(path, mmap_mode="r")
+    except FileNotFoundError:
+        raise
+    except (ValueError, EOFError, OSError) as error:
+        # Imported here: this module imports numpy and the standard library only, and
+        # `ogquery.opening` imports zarr. Only a damaged file pays for the import.
+        from ogquery.opening import UnreadableRelease
+
+        raise UnreadableRelease(str(path), error) from error
+    return array
+
+
 def open_sidecar_arrays(
     store_path: str | Path, filenames: Sequence[str], what: str
 ) -> list[np.ndarray] | None:
@@ -184,7 +202,7 @@ def open_sidecar_arrays(
     if not holds_sidecar(store_path, filenames, what):
         return None
     store = Path(store_path)
-    return [np.load(store / name, mmap_mode="r") for name in filenames]
+    return [load_release_array(store / name) for name in filenames]
 
 
 def open_pair_or_none(
@@ -199,7 +217,7 @@ def open_pair_or_none(
     paths = [store / name for name in filenames]
     if not all(path.exists() for path in paths):
         return None
-    return [np.load(path, mmap_mode="r") for path in paths]
+    return [load_release_array(path) for path in paths]
 
 
 def invert_rows(rows: np.ndarray, n_rows: int, dtype: np.typing.DTypeLike) -> np.ndarray:

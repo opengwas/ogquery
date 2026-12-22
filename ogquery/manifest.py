@@ -12,8 +12,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from ogquery.encoding.plan import StoreEncoding, UnsupportedEncoding
 from ogquery.enums import (
     AssociationCoverage,
@@ -37,6 +35,7 @@ from ogquery.hybrid import (
     UnreadableHybridManifest,
     hybrid_manifest_of,
 )
+from ogquery.npy_sidecar import load_release_array
 
 
 def _encoding_from_dict(data: dict[str, Any]) -> StoreEncoding:
@@ -624,6 +623,6 @@ def _npy_length(path: Path) -> int | None:
     if not path.exists():
         return None
     try:
-        return int(np.load(path, mmap_mode="r").shape[0])
+        return int(load_release_array(path).shape[0])
     except (OSError, ValueError, IndexError) as error:
         raise _unreadable(path, f"{type(error).__name__}: {error}") from error

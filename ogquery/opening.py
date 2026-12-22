@@ -60,8 +60,9 @@ class UnreadableRelease(ValueError):
 
 
 #: The packages that read a release's bytes: an error of a `DAMAGE` type raised in one of their
-#: frames is the release's damage (`damaged`).
-READING_PACKAGES: Final = frozenset({"zarr", "numcodecs", "json"})
+#: frames is the release's damage (`damaged`). `codecs` decodes a manifest's text: bytes that are
+#: not UTF-8 raise `UnicodeDecodeError`, a `ValueError`, there.
+READING_PACKAGES: Final = frozenset({"zarr", "numcodecs", "json", "codecs"})
 #: What they raise on bytes they cannot read: a checksum that does not match, a `zarr.json`
 #: that is not JSON (`json.JSONDecodeError` is a `ValueError`), a chunk that will not decode
 #: (numcodecs' Blosc raises `RuntimeError`).
