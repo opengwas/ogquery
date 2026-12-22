@@ -233,6 +233,23 @@ class _Planes:
         _read_all(handle, out)
         return out
 
+    def gather(self, name: str, col: int, rows: np.ndarray) -> np.ndarray:
+        """`rows` of column `col` of plane `name`: indexed in memory, or, spilled, read from
+        the file's pages that hold them alone, never the column whole."""
+        j = self._at[col]
+        if name in self._memory:
+            gathered: np.ndarray = self._memory[name][j][rows]
+            return gathered
+        handle, dtype = self._files[name]
+        pages = np.memmap(
+            handle.name, dtype=dtype, mode="r", offset=j * self.n_rows * dtype.itemsize,
+            shape=(self.n_rows,),
+        )
+        try:
+            return np.array(pages[np.asarray(rows, dtype=np.int64)])
+        finally:
+            del pages
+
     def close(self) -> None:
         """Let go of every plane, and remove the files."""
         self._memory = {}
@@ -329,6 +346,13 @@ class HeldCodes(_Held[np.ndarray]):
         if col not in self:
             raise KeyError(col)
         return self._planes.column("n", col)
+
+    def gather(self, col: int, rows: np.ndarray) -> np.ndarray:
+        """`rows` of column `col`'s codes alone (`_Planes.gather`): what a question that
+        wants some rows of a held Analysis reads, never the column whole."""
+        if col not in self:
+            raise KeyError(col)
+        return self._planes.gather("n", col, rows)
 
 
 # ── n ────────────────────────────────────────────────────────────────────────

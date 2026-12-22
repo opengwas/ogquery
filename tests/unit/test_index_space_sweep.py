@@ -123,6 +123,15 @@ EXEMPT: dict[str, str] = {
         "release's spaces (`_stamped`); it reads nothing"
     ),
     "ogquery.associations.record.Inspection.take": _OWN,
+    "ogquery.top_hits.SharedTiers.slice_rows": (
+        "an Analysis's rows of a tier the walk has already read whole, asked only by "
+        "`TopHitTier.read` after its space check (`_require_space`) with the index it took"
+    ),
+    "ogquery.associations.dense_columns.HeldCodes.gather": (
+        "rows of a column `DenseNGrid.read` holds, asked only by it with the cells it was "
+        "given, whose Analyses it has checked against its own columns; it reads the hold, "
+        "never the store"
+    ),
     "ogquery.top_hits.SharedTiers.read": (
         "rows of a tier array the walk has already read whole, asked only by "
         "`TopHitTier._read` with the bounds `TopHitTier.read` took after its space check "

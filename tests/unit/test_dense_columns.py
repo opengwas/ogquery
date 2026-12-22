@@ -584,3 +584,79 @@ def test_a_walk_reads_each_top_hit_tier_chunk_once(
         counts[key] = counts.get(key, 0) + 1
     again = {key: n for key, n in counts.items() if n > 1}
     assert not again, f"{len(again)} tier chunks read more than once, e.g. {sorted(again)[:3]}"
+
+
+# ── sparse questions gather, never read a spilled column whole (round 5) ─────
+
+
+def test_a_sparse_question_gathers_its_rows_from_a_spilled_hold(
+    regrouped: Path, serial: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While whole Analyses are held on disk, a question that wants a few of their rows --
+    an Analysis's top hits, the whole release's -- reads those rows of the spilled `n`
+    column, never the column whole (97.55 MB a column on the Increment, asked 2,434 times
+    a walk), and answers as it does unheld."""
+    spill = tmp_path / "spill"
+    spill.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(spill))
+    monkeypatch.setattr(dense_columns, "HELD_BYTES", 1)
+    whole_reads: list[str] = []
+    column = dense_columns._Planes.column
+
+    def counted(self: Any, name: str, col: int) -> np.ndarray:
+        whole_reads.append(name)
+        return column(self, name, col)
+
+    monkeypatch.setattr(dense_columns._Planes, "column", counted)
+    with open_query(regrouped) as q:
+        ids = _ids(q)
+
+        def sparse() -> list[dict[str, Any]]:
+            asked = [q.top_hits(threshold=5e-4), q.top_hits(threshold=5e-4, observed_only=True)]
+            asked += [q.top_hits(analysis_id=a, threshold=5e-4) for a in ids]
+            return [dict(found) for found in asked]
+
+        unheld = sparse()
+        with holding_analyses(q, ids, workers=1):
+            assert q._n_grid._held.spilled
+            held = sparse()
+    assert "n" not in whole_reads, whole_reads
+    assert any(len(found["n"]) for found in unheld), "the questions read N"
+    for want, got in zip(unheld, held, strict=True):
+        for name, values in want.items():
+            assert _same(values, got[name]), name
+
+
+def test_a_legacy_tier_s_kept_files_are_read_once_a_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 0.3.0 `dense_completed` 5e-4 tier has no offsets: its Analyses' questions read
+    their own rows of the tier kept by Analysis, not the whole kept tier each. Across the
+    walk no kept file is read for more than twice its rows -- once a flag."""
+    from ogquery import top_hits
+
+    path = copy_release(BUNDLES["0.3.0"] / "releases" / "dense_completed", tmp_path)
+    with open_query(path) as q:
+        reference = digests.reference_of(q)
+    read_rows: dict[tuple[str, str], int] = {}
+    lengths: dict[tuple[str, str], int] = {}
+    read, keep = top_hits.SharedTiers.read, top_hits.SharedTiers.keep
+
+    def counted(self: Any, key: tuple[str, str], start: int, stop: int) -> Any:
+        found = read(self, key, start, stop)
+        if found is not None:
+            read_rows[key] = read_rows.get(key, 0) + len(found)
+        return found
+
+    def kept(self: Any, key: tuple[str, str], whole: np.ndarray) -> None:
+        lengths[key] = len(whole)
+        keep(self, key, whole)
+
+    monkeypatch.setattr(top_hits.SharedTiers, "read", counted)
+    monkeypatch.setattr(top_hits.SharedTiers, "keep", kept)
+    for _ in digests.projected_answers(path, reference):
+        pass
+    legacy = {key: n for key, n in read_rows.items() if "p_5e_04" in key[0]}
+    assert legacy, "the legacy tier's kept files are read"
+    over = {key: (n, lengths[key]) for key, n in legacy.items() if n > 2 * lengths[key]}
+    assert not over, f"kept files read for more than twice their rows: {over}"

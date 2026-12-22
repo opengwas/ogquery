@@ -95,9 +95,14 @@ class DenseNGrid:
         ucols, at_col = np.unique(cols, return_inverse=True)
         if self._held and all(int(c) in self._held for c in ucols):
             codes = np.empty(len(rows), dtype=np.uint32)
+            gather = getattr(self._held, "gather", None)
             for k, col in enumerate(ucols.tolist()):
                 at = at_col == k
-                codes[at] = self._held[col][rows[at]]
+                # A held column's rows alone (`HeldCodes.gather`): never a spilled column
+                # read whole for a question that wants some of its rows.
+                codes[at] = (
+                    gather(col, rows[at]) if gather is not None else self._held[col][rows[at]]
+                )
             return decode_sample_sizes(codes, "uint32", source=self._source)
         urows, at_row = np.unique(rows, return_inverse=True)
         if len(urows) * len(ucols) <= _CROSS_FACTOR * len(rows):

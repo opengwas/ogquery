@@ -272,6 +272,9 @@ class SharedTiers:
     def __init__(self) -> None:
         self._dir: str | None = None
         self._files: dict[tuple[str, str], tuple[str, np.dtype[Any], int]] = {}
+        #: Each tier without offsets kept by Analysis: its Analyses, where each starts, and
+        #: its rows (`keep_slices`).
+        self._slices: dict[str, tuple[np.ndarray, np.ndarray, int]] = {}
 
     def read(self, key: tuple[str, str], start: int, stop: int) -> np.ndarray | None:
         """Rows `[start, stop)` of the array `key`, or None where it was never kept."""
@@ -303,8 +306,42 @@ class SharedTiers:
                 view = view[handle.write(view) or 0 :]
         self._files[key] = (path, values.dtype, len(values))
 
+    # ── a tier without offsets, by Analysis ──────────────────────────────────
+
+    def has_slices(self, tier: str) -> bool:
+        """Whether `tier`'s rows are kept by Analysis (`keep_slices`)."""
+        return tier in self._slices
+
+    def keep_slices(self, tier: str, whole: TierRows) -> None:
+        """A tier without `analysis_offsets`, by Analysis: each field of `whole` kept in the
+        order of a stable sort on `analysis_index`, and where each Analysis's rows start. An
+        Analysis's rows are then one slice (`slice_rows`), in the order filtering the whole
+        tier gives them, where each Analysis once read the whole tier to filter it."""
+        order = np.argsort(whole.analysis_index, kind="stable")
+        analyses, starts = np.unique(whole.analysis_index[order], return_index=True)
+        for name, values in whole._asdict().items():
+            if values is not None:
+                self.keep((tier, f"{name}@by_analysis"), np.asarray(values)[order])
+        self._slices[tier] = (analyses.astype(np.int64), starts.astype(np.int64), len(order))
+
+    def slice_rows(self, tier: str, analysis_index: int) -> TierRows:
+        """The rows of `analysis_index` in `tier` (`keep_slices`), read from the kept files:
+        that slice alone."""
+        analyses, starts, total = self._slices[tier]
+        at = int(np.searchsorted(analyses, analysis_index))
+        held = at < len(analyses) and int(analyses[at]) == analysis_index
+        start = int(starts[at]) if held else 0
+        stop = (int(starts[at + 1]) if at + 1 < len(starts) else total) if held else 0
+
+        def field(name: str) -> np.ndarray | None:
+            return self.read((tier, f"{name}@by_analysis"), start, stop)
+
+        found = {name: field(name) for name in TierRows._fields}
+        return TierRows(**found)  # type: ignore[arg-type]
+
     def close(self) -> None:
         """Remove every kept array."""
+        self._slices = {}
         self._files = {}
         if self._dir is not None:
             shutil.rmtree(self._dir, ignore_errors=True)
@@ -508,6 +545,13 @@ class TopHitTier:
         self._require_space(analysis_index, expect_space)
         for name in require:
             self._required(name)
+        shared = _SHARED.get()
+        tier = str(self.group.store_path)
+        if analysis_index is not None and not self.has_offsets and shared is not None:
+            # Under `sharing`: the Analysis's slice of the tier kept by Analysis, read alone.
+            if not shared.has_slices(tier):
+                self.read(None, require=require)
+            return shared.slice_rows(tier, int(analysis_index))
         if analysis_index is not None and not self.has_offsets:
             whole = self.read(None, require=require)
             keep = whole.analysis_index == analysis_index
@@ -521,7 +565,7 @@ class TopHitTier:
             )
         bounds = self._bounds(analysis_index)
         mask = self.mask_name
-        return TierRows(
+        rows = TierRows(
             variant_index=self._read("variant_index", bounds, "int32"),
             analysis_index=self._read("analysis_index", bounds, "int32"),
             z=self._read("z", bounds, "float32"),
@@ -529,6 +573,14 @@ class TopHitTier:
             eaf=self._read_if_present("eaf", bounds, "float32"),
             imputed=None if mask is None else self._read(mask, bounds, "uint8"),
         )
+        if (
+            analysis_index is None and not self.has_offsets and shared is not None
+            and not shared.has_slices(tier)
+        ):
+            # The tier read whole, as its Analyses will ask it: kept by Analysis now, from
+            # this read, so no Analysis reads the whole tier again.
+            shared.keep_slices(tier, rows)
+        return rows
 
 
 def clumps_configuration_problem(group: Any) -> str | None:
