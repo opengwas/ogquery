@@ -33,10 +33,24 @@ class VariantKeys(Mapping[str, int]):
         if len(keys) != len(values):
             raise ValueError(f"{len(keys)} keys for {len(values)} values")
         data, offsets = _encoded(keys)
+        self._build(data, offsets, values)
+
+    @classmethod
+    def of_packed(cls, data: np.ndarray, offsets: np.ndarray, values: Any) -> VariantKeys:
+        """The keys a sidecar stores packed -- UTF-8 end to end, `offsets` one more than the
+        keys -- paired with `values`: no key made a `str`."""
+        values = np.asarray(values, dtype=np.int64)
+        if len(offsets) - 1 != len(values):
+            raise ValueError(f"{len(offsets) - 1} keys for {len(values)} values")
+        keys = cls.__new__(cls)
+        keys._build(np.asarray(data, dtype=np.uint8), np.asarray(offsets, dtype=np.int64), values)
+        return keys
+
+    def _build(self, data: np.ndarray, offsets: np.ndarray, values: np.ndarray) -> None:
         hashes = _hashes(data, offsets)
         # A repeated key keeps its first place and its last value, as a dict keeps them.
         first, last = _first_and_last(data, offsets, hashes)
-        if len(first) == len(keys):  # every key distinct: kept as encoded
+        if len(first) == len(values):  # every key distinct: kept as encoded
             self._data, self._offsets = data, offsets
         else:
             self._data, self._offsets = _taken(data, offsets, first)

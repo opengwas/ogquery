@@ -448,6 +448,10 @@ def _space_from_json(data: Mapping[str, str] | None) -> IndexSpace | None:
 def reference_of(q: Any, variants: Mapping[int, Mapping[str, Any]] | None = None) -> Reference:
     """The questions `q`'s release poses: the reference an unprojected release is its own
     of. `variants` is `q.variants_table()`, passed when the caller already read it."""
+    if variants is None:
+        native = _reference_of_sidecars(q)
+        if native is not None:
+            return native
     variants = variant_columns(q) if variants is None else variants
     analyses = q.analyses_table()
     if isinstance(variants, VariantColumns):
@@ -504,6 +508,55 @@ def _reference_of_columns(
     )
 
 
+def _reference_of_sidecars(q: Any) -> Reference | None:
+    """`reference_of` a native release from its sidecars (opengwas/opengwasdb#599): every
+    row's key from the packed key sidecar, its site from the position sidecar, and whole
+    rows for the variants the questions sample alone -- never the table's columns, which
+    split every key. None where `q` is no Store Reader facade over sidecars (the 0.2
+    series, an adapter), or its axis is empty: `reference_of` reads its table."""
+    from ogquery.facade import _StoreQueryBase
+
+    axis = getattr(q, "_variant_axis", None)
+    own = getattr(type(q), "variants_table", None) is _StoreQueryBase.variants_table
+    if not own or not hasattr(axis, "packed_keys"):
+        return None
+    packed, sites = axis.packed_keys(), axis.sites()  # type: ignore[union-attr]
+    if packed is None or sites is None or len(packed[1]) < 2:
+        return None
+    data, offsets = packed
+    chromosomes, positions = sites
+    n = len(offsets) - 1
+    analyses = q.analyses_table()
+    ordered = [row["analysis_id"] for _, row in sorted(analyses.items())]
+    narrowed = _narrowed_columns(chromosomes, positions, len(analyses))
+    spread = _spread_range(n, N_VARIANTS_ASKED)
+    rows = axis.rows_by_indices(  # type: ignore[union-attr]
+        np.asarray(sorted({0, n - 1, *spread}), dtype=np.int64),
+        expect_space=axis.index_space,  # type: ignore[union-attr]
+    )
+    first, last = rows[0], rows[n - 1]
+    if narrowed is not None:
+        last = {**last, "position": narrowed["end"]}
+    lengths = np.diff(offsets)
+
+    def key_at(at: int) -> str:
+        return bytes(data[offsets[at] : offsets[at + 1]]).decode("utf-8")
+
+    return Reference(
+        analyses={row["analysis_id"]: int(i) for i, row in analyses.items()},
+        variants=VariantKeys.of_packed(data, offsets, np.arange(n, dtype=np.int64)),
+        ids=_spread(ordered, N_ANALYSES_ASKED),
+        identifiers=_identifiers([rows[at] for at in spread]),
+        probed=_probed(lengths, key_at),
+        ranges=_range_questions_columns(chromosomes, positions),
+        first=first,
+        last=last,
+        narrowed=narrowed,
+        variant_space=q.variant_space,
+        analysis_space=q.analysis_space,
+    )
+
+
 def _sites(variants: VariantColumns) -> tuple[np.ndarray, np.ndarray]:
     """Each row's chromosome (`str`) and position (int64), in row order."""
     chromosomes = _text_column(variants, "chromosome")
@@ -536,12 +589,17 @@ def _probed_columns(keys: np.ndarray, lengths: np.ndarray | None = None) -> list
     """`probed_alids` over the rows' keys, `lengths` their UTF-8 lengths where the caller
     has them (`utf8_lengths`)."""
     lengths = utf8_lengths(keys) if lengths is None else lengths
+    return _probed(lengths, lambda at: str(keys[at]))
+
+
+def _probed(lengths: np.ndarray, key_at: Callable[[int], str]) -> list[str]:
+    """`probed_alids` over keys of UTF-8 `lengths`, each read (`key_at`) only if chosen."""
     by_length = np.argsort(-lengths, kind="stable")
-    chosen = [str(keys[i]) for i in by_length[:N_LONGEST_PROBED].tolist()]
+    chosen = [key_at(i) for i in by_length[:N_LONGEST_PROBED].tolist()]
     for length in PROBED_ALID_LENGTHS:
         at = np.flatnonzero(lengths == length)
-        if len(at) and str(keys[at[0]]) not in chosen:
-            chosen.append(str(keys[at[0]]))
+        if len(at) and key_at(int(at[0])) not in chosen:
+            chosen.append(key_at(int(at[0])))
     return chosen
 
 

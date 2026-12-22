@@ -113,3 +113,33 @@ def test_an_adapter_s_untyped_columns_are_still_made_text() -> None:
     )
     assert digests._sites(table)[0].tolist() == ["1", "1"]
     assert digests._key_column(table).tolist() == ["1:5:A:C", "1:6:G:T"]
+
+
+ALL_RELEASES = [
+    *RELEASES, *sorted((BUNDLES["0.3.0"] / "releases").iterdir())
+]
+
+
+@pytest.mark.parametrize(
+    "release", ALL_RELEASES, ids=[f"{r.parent.parent.name}/{r.name}" for r in ALL_RELEASES]
+)
+def test_a_native_reference_is_read_from_the_key_and_position_sidecars(
+    release: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a native release `reference_of(q)` reads every row's key and site from the
+    packed key and position sidecars, and whole rows for the variants it samples alone:
+    never the table's columns, which split every key in Python (47 M CPRAs on OGS-00011).
+    It is the Reference the columns give."""
+    from ogquery.variant_axis import VariantAxis
+
+    with open_query(release) as q:
+        want = digests.reference_of(q, digests.variant_columns(q))
+
+        def refused(self: Any, *args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("the whole table's columns are read")
+
+        if not q._variant_axis.reads_table:  # a 0.2-series table keeps no sidecars
+            monkeypatch.setattr(VariantAxis, "variant_columns", refused)
+        got = digests.reference_of(q)
+    assert got == want
+    assert got.to_json() == want.to_json()

@@ -972,6 +972,28 @@ class VariantAxis:
         text = [name for name in fields[1:] if name in IDENTITY_TEXT]
         return VariantColumns(np.arange(self.n_variants, dtype=np.int64), columns, text=text)
 
+    def packed_keys(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """Every row's key -- its CPRA on the 0.4 series, its ALID on 0.3.0 -- UTF-8 end to
+        end as the key sidecar stores it, and each row's offsets in it (int64): no key made a
+        `str`. None on the 0.2 series, which keeps no such sidecar."""
+        index = self._alid_index
+        if self.reads_table or not isinstance(index, AlidSidecar):
+            return None
+        return np.asarray(index.utf8), np.asarray(index.offsets, dtype=np.int64)
+
+    def sites(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """Every row's chromosome (`str`) and position (int64), in row order, from the
+        position sidecar: each chromosome's label decoded once and repeated over its rows.
+        None on the 0.2 series."""
+        sidecar = None if self.reads_table else self.position_sidecar
+        if sidecar is None:
+            return None
+        labels = np.empty(len(sidecar.chromosomes), dtype=object)
+        labels[:] = [bytes(label).decode("utf-8") for label in sidecar.chromosomes.tolist()]
+        bounds: np.ndarray = np.asarray(sidecar.offsets, dtype=np.int64)
+        counts: np.ndarray = bounds[1:] - bounds[:-1]
+        return np.repeat(labels, counts), np.asarray(sidecar.positions, dtype=np.int64)
+
     def rows_by_indices(
         self,
         rows: np.ndarray,
