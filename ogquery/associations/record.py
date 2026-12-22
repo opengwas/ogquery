@@ -387,7 +387,8 @@ class MissingSampleSize(ValueError):
     apply (opengwasdb#556, #579).
 
     `analysis_ids` is every such Analysis, in the release's Analysis order (ascending
-    `analysis_index`), complete (the message abbreviates; this does not); `fields` is what a reader of the contract compares."""
+    `analysis_index`), complete (the message abbreviates; this does not);
+    `fields` is what a reader of the contract compares."""
 
     def __init__(self, message: str, analysis_ids: tuple[str, ...] = ()) -> None:
         super().__init__(message)
