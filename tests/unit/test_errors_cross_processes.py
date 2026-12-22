@@ -19,10 +19,16 @@ import pytest
 
 from ogquery import banded
 from ogquery.analyses import UnknownAnalysisError
-from ogquery.associations.record import InvalidAssociations, State
+from ogquery.associations.record import InvalidAssociations, MissingSampleSize, State
 from ogquery.cpra_query import NotNormalCpra
 from ogquery.guard import IndexSpace, ReleaseIdentity, ReleaseMismatchError
-from ogquery.identity import UnsupportedChromosome
+from ogquery.identity import (
+    InvalidAllele,
+    MalformedIdentity,
+    MissingChromosome,
+    UnsupportedChromosome,
+)
+from ogquery.opening import UnreadableRelease
 from ogquery.release import VariantTableReaderRequired
 from ogquery.rho import OverflowOnlyAnalysisError
 from ogquery.top_hits import UnstoredThresholdError
@@ -42,7 +48,12 @@ ERRORS: dict[str, Callable[[], BaseException]] = {
     "unknown_analysis": lambda: UnknownAnalysisError("GCST000000"),
     "not_normal_cpra": lambda: NotNormalCpra("1:10:AC:AG", "1:11:C:G"),
     "release_mismatch": lambda: ReleaseMismatchError(_space("r1"), _space("r2"), "an index"),
-    "unsupported_chromosome": lambda: UnsupportedChromosome("Z"),
+    "unsupported_chromosome": lambda: UnsupportedChromosome("Z", identifier="Z:1:A:C"),
+    "missing_sample_size": lambda: MissingSampleSize("no reference N", ("a", "b")),
+    "unreadable_release": lambda: UnreadableRelease("/a/release/z", ValueError("bad chunk")),
+    "malformed_identity": lambda: MalformedIdentity("no ALID", identifier="1:1:N:C"),
+    "missing_chromosome": lambda: MissingChromosome("chromosome is missing", identifier=":1:A:C"),
+    "invalid_allele": lambda: InvalidAllele("allele 'N'", identifier="1:1:N:C"),
     "variant_table_reader": lambda: VariantTableReaderRequired(Path("/a/release"), "0.2.1"),
     "overflow_only": lambda: OverflowOnlyAnalysisError("d"),
     "unstored_threshold": lambda: UnstoredThresholdError(1e-3, [5e-8, 5e-6, 5e-4]),

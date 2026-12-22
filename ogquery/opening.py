@@ -28,6 +28,8 @@ import zarr
 from zarr.core.sync import sync as zarr_sync
 from zarr.storage import LocalStore, StorePath
 
+from ogquery.error_pickling import reduce_error
+
 #: The schemes `open_group` reads over the network, and what reading them imports: zarr
 #: opens an http(s) URL through fsspec's HTTP filesystem, which is async and runs on aiohttp.
 HTTP_SCHEMES: Final = ("http", "https")
@@ -57,6 +59,10 @@ class UnreadableRelease(ValueError):
     def fields(self) -> dict[str, object]:
         """What a client's condition carries: the `path` whose read failed."""
         return {"path": self.path}
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its args and attributes, not its __init__'s (`ogquery.error_pickling`).
+        return reduce_error(self)
 
 
 #: The packages that read a release's bytes: an error of a `DAMAGE` type raised in one of their
