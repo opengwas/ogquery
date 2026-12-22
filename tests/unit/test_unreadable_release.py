@@ -170,12 +170,13 @@ def test_info_refuses_a_release_whose_root_metadata_is_damaged(release: Path) ->
 
 
 def test_a_truncated_variant_sidecar_is_unreadable(release: Path) -> None:
-    """A release's `.npy` file one byte short: numpy cannot map it."""
+    """A release's `.npy` file one byte short: numpy cannot map it. The cause is numpy's
+    `ValueError` on POSIX and the `OSError` (WinError 8) Windows' mmap raises."""
     sidecar = release / "variant_cpra_keys.npy"
     sidecar.write_bytes(sidecar.read_bytes()[:-1])
     with pytest.raises(UnreadableRelease) as raised:
         open_query(release)
-    assert isinstance(raised.value.__cause__, ValueError)
+    assert isinstance(raised.value.__cause__, (ValueError, OSError))
     assert _posix(raised.value).endswith("variant_cpra_keys.npy")
 
 
