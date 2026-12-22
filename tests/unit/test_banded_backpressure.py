@@ -40,3 +40,37 @@ def test_a_paused_consumer_holds_at_most_the_window() -> None:
     rest = list(walk)
     assert [band for band, _ in [first, *rest]] == bands
     assert all(np.array_equal(values, np.full(4, band[0])) for band, values in [first, *rest])
+
+
+@needs_fork
+def test_a_worker_lost_mid_read_fails_the_read() -> None:
+    """A worker killed while it reads -- the kernel's OOM killer, a signal -- fails the read
+    within a bound, naming a band, where the pool would otherwise replace the worker and the
+    read wait forever for the band it lost. The pool is retired."""
+    import os
+    import signal
+    import threading
+
+    def read(band: tuple[int, int]) -> np.ndarray:
+        if band[0] == 3:
+            os.kill(os.getpid(), signal.SIGKILL)
+        time.sleep(0.05)
+        return np.full(4, band[0])
+
+    raised: list[BaseException] = []
+
+    def walk() -> None:
+        try:
+            list(banded.pooled(read, [(i, i + 1) for i in range(12)], 2))
+        except BaseException as error:  # the assertion below names it
+            raised.append(error)
+
+    thread = threading.Thread(target=walk, daemon=True)
+    started = time.monotonic()
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive(), "the read waits for a band a lost worker held"
+    assert time.monotonic() - started < 30
+    assert len(raised) == 1 and isinstance(raised[0], banded.WorkerLost), raised
+    assert "rows" in str(raised[0]) and "exited" in str(raised[0])
+    assert not [p for p in multiprocessing.active_children() if p.is_alive()]

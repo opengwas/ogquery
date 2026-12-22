@@ -147,6 +147,31 @@ def _run(band: Band) -> Any:
         raise UnreadableRelease(path, error) from error
 
 
+class WorkerLost(RuntimeError):
+    """A pool's worker exited while a banded read was under way: killed by a signal, or by
+    the kernel when memory ran out. The pool would start another and wait for ever for the
+    band the lost one held; the read fails instead, naming the band it was waiting for."""
+
+
+#: Seconds between checks, while a band is awaited, that every worker is still there.
+WORKER_CHECK = 0.2
+
+
+def _awaited(band: Band, result: Any, workers: list[Any]) -> Any:
+    """`result`'s value, checking while it waits that none of `workers` (the pool's own,
+    as it started them) has exited: one that has fails the read (`WorkerLost`)."""
+    while not result.ready():
+        result.wait(WORKER_CHECK)
+        lost = [w for w in workers if not w.is_alive()]
+        if lost and not result.ready():
+            codes = ", ".join(str(w.exitcode) for w in lost)
+            raise WorkerLost(
+                f"a worker exited (exit code {codes}: a signal, or out of memory) while rows "
+                f"{band[0]}-{band[1]} were awaited; the read is abandoned"
+            )
+    return result.get()
+
+
 #: Bands a pool's workers may hold read and not yet taken, per worker (`window`).
 WINDOW_PER_WORKER = 2
 
@@ -179,6 +204,8 @@ def pooled(
         pool = multiprocessing.get_context("fork").Pool(
             processes, initializer=_install, initargs=(read,)
         )
+    # The workers as the pool started them: one that exits is lost, never replaced.
+    started = list(pool._pool)  # type: ignore[attr-defined]
     try:
         waiting = iter(bands)
         pending: deque[tuple[Band, Any]] = deque(
@@ -187,7 +214,7 @@ def pooled(
         while pending:
             band, result = pending.popleft()
             try:
-                found = result.get()
+                found = _awaited(band, result, started)
             except BaseException as error:
                 raise restored(error) from error.__cause__
             following = next(waiting, None)
