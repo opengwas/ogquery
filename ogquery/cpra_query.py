@@ -182,7 +182,8 @@ def rsid_number(identifier: str) -> int:
     if not is_rsid(text) or digits.startswith("0"):
         raise MalformedIdentity(
             f"{text!r} is not an rsid: dbSNP spells one `rs` and a decimal number with no "
-            "leading zero, and rs0 names nothing (spec §4.0)"
+            "leading zero, and rs0 names nothing (spec §4.0)",
+            identifier=text,
         )
     return int(digits) if len(digits) <= len(str(RSID_NUMBER_MAX)) else RSID_NUMBER_MAX + 1
 
@@ -197,6 +198,15 @@ def parse_cpra(identifier: str) -> ParsedCpra:
     unchanged, or `NotNormalCpra`.
     """
     text = str(identifier)
+    try:
+        return _parse_cpra(text)
+    except (MalformedIdentity, UnsupportedChromosome) as refusal:
+        if refusal.identifier is None:
+            refusal.identifier = text
+        raise
+
+
+def _parse_cpra(text: str) -> ParsedCpra:
     parts = text.split(":")
     if len(parts) != 4:
         raise MalformedIdentity(f"{text!r} is not a CPRA, chrom:pos:REF:ALT")

@@ -31,8 +31,6 @@ from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
-
 from ogquery.arrays import open_group
 from ogquery.encoding.plan import UnsupportedEncoding
 from ogquery.enums import CompletionState, PrimaryStorageLayout
@@ -54,6 +52,8 @@ from ogquery.format import (
 from ogquery.guard import ReleaseIdUnknown
 from ogquery.hybrid import DENSE_SUBDIR, DENSE_TO_SHARED_FILENAME
 from ogquery.manifest import ReleaseScope, StoreManifest, release_scope_of
+from ogquery.npy_sidecar import load_release_array
+from ogquery.opening import UnreadableRelease, reading_release
 from ogquery.panel_axis import AnyVariantAxis, PanelVariantAxis
 from ogquery.rsid_index import MalformedRsidIndex
 from ogquery.rsid_integer_index import _rsid_paths, require_rsid_support_consistent
@@ -182,11 +182,13 @@ class ReleasePaths:
 #: among them), a manifest that is not JSON, a format this build cannot read
 #: (`UnsupportedFormatVersion`, and its `UnsupportedCpraNormalForm` and
 #: `MalformedDbsnpProvenance`), a manifest with no `encoding` block (`UnsupportedEncoding`), a
-#: release whose identity cannot be read (`ReleaseIdUnknown`) and a malformed rsid index
-#: (`MalformedRsidIndex`). Caught around `open_release` alone; anything else is a bug.
+#: release whose identity cannot be read (`ReleaseIdUnknown`), a malformed rsid index
+#: (`MalformedRsidIndex`) and damaged metadata (`UnreadableRelease`, ogquery#69). Caught around
+#: `open_release` alone; anything else is a bug.
 OPENING_REFUSALS = (
     OSError,
     json.JSONDecodeError,
+    UnreadableRelease,
     UnsupportedFormatVersion,
     UnsupportedEncoding,
     ReleaseIdUnknown,
@@ -359,7 +361,7 @@ class StoreRelease(ReleasePaths):
                 object.__setattr__(root, "_rsid_support", self._rsid_support)
             return PanelVariantAxis(
                 root.own_variant_axis(aliases=False),
-                np.load(self.path / DENSE_TO_SHARED_FILENAME, mmap_mode="r"),
+                load_release_array(self.path / DENSE_TO_SHARED_FILENAME),
             )
         return self.own_variant_axis(aliases=aliases)
 
@@ -419,24 +421,34 @@ def open_release(
     the rsid files are checked in both modes.
     """
     store_path = Path(path)
-    manifest = StoreManifest._load_file(store_path / "manifest.json")
+    manifest = _load_manifest(store_path)
     check_format_version(manifest.format_version, source=f"release at {store_path}")
     scope = release_scope_of(store_path, manifest=manifest)
     release = StoreRelease(store_path, manifest, legacy, _discovered_scope=scope)
-    partner = _check_release_envelope(release)
-    # Refused here when the entry is absent, present where it is forbidden, or not 0.4.0's.
-    try:
-        form = release.cpra_normal_form
-        if partner is not None and carries_cpra(manifest.format_version):
-            cpra_normal_form(partner)
-    except UnsupportedCpraNormalForm:
-        if refuse_declarations:
-            raise
-        return release
-    if carries_cpra(manifest.format_version):
-        _require_mask_arrays(release, partner)
+    # The open-time metadata pass -- the Hybrid pair, the Zarr preflight, the tiers and subsets
+    # enumerated -- raises a damaged `zarr.json` as `UnreadableRelease` (ogquery#69).
+    with reading_release(store_path):
+        partner = _check_release_envelope(release)
+        # Refused here when the entry is absent, present where it is forbidden, or not 0.4.0's.
+        try:
+            form = release.cpra_normal_form
+            if partner is not None and carries_cpra(manifest.format_version):
+                cpra_normal_form(partner)
+        except UnsupportedCpraNormalForm:
+            if refuse_declarations:
+                raise
+            return release
+        if carries_cpra(manifest.format_version):
+            _require_mask_arrays(release, partner)
     record_opened(form, manifest.release_id)
     return release
+
+
+def _load_manifest(directory: Path) -> StoreManifest:
+    """`directory`'s `manifest.json`; one that is not JSON is `UnreadableRelease`, naming it."""
+    location = directory / "manifest.json"
+    with reading_release(location):
+        return StoreManifest._load_file(location)
 
 
 def _require_mask_arrays(release: StoreRelease, partner: StoreManifest | None) -> None:
@@ -523,7 +535,7 @@ def _check_release_envelope(release: StoreRelease) -> StoreManifest | None:
     partner = None
     if release.manifest.primary_layout is PrimaryStorageLayout.HYBRID:
         component = root / DENSE_SUBDIR
-        component_manifest = StoreManifest._load_file(component / "manifest.json")
+        component_manifest = _load_manifest(component)
         _require_hybrid_envelope(root, root_manifest, component, component_manifest)
         partner = component_manifest
         component_scope = release_scope_of(

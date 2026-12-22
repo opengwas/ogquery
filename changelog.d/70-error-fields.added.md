@@ -1,0 +1,1 @@
+`MalformedIdentity` and `UnsupportedChromosome` carry the `identifier` a query was asked (keyword, default None; it joins `fields` only when set, so a range query's `UnsupportedChromosome.fields` is unchanged), `MalformedIdentity` gains `fields`, and `MissingSampleSize` carries `analysis_ids`, every Analysis lacking a usable N (#70).

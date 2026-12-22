@@ -117,6 +117,11 @@ EXEMPT: dict[str, str] = {
         "`analysis_index` of an imputed row of an answer already verified in this release's "
         "spaces (`_stamped`); it reads nothing"
     ),
+    "ogquery.analyses.AnalysesIndex.analysis_id_of": (
+        "names an Analysis in `MissingSampleSize.analysis_ids`, asked by `_with_scores` with "
+        "the `analysis_index` of an imputed row of an answer already verified in this "
+        "release's spaces (`_stamped`); it reads nothing"
+    ),
     "ogquery.associations.record.Inspection.take": _OWN,
     "ogquery.cpra.CpraSnvs.result": _OWN,
     "ogquery.csr.RaggedCSRReader.analysis_index_at": _POSITIONS,

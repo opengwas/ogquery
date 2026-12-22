@@ -119,7 +119,7 @@ def test_a_malformed_table_raises(genome: ByteGenome) -> None:
     with pytest.raises(TypeError):
         align(genome, ["1"], ["1"], ["G"], ["A"])  # a position that is text
     with pytest.raises(TypeError):
-        align(genome, ["1"], [1.0], ["G"], ["A"])
+        align(genome, ["1"], [1.5], ["G"], ["A"])  # a non-whole float is the caller's bug
     with pytest.raises(ValueError, match="one row each"):
         align(genome, ["1", "1"], [1, 2], ["G"], ["A", "C"])
     with pytest.raises(ValueError, match="one row each"):
@@ -178,7 +178,8 @@ def test_every_row_is_to_cpras_answer(genome: ByteGenome) -> None:
                       got.alt.tolist(), got.effect_is_alt.tolist(), strict=True))
     assert actual == expected
     # The table reached every status, and both orientations of an OK.
-    assert {a[0] for a in actual} == {s.value for s in AlignStatus}
+    # (position_missing is not a row of this table: it has its own tests below.)
+    assert {a[0] for a in actual} == {s.value for s in AlignStatus} - {"position_missing"}
     assert {a[4] for a in actual if a[0] == "ok"} == {True, False}
     # ... both ways: an SNV-only table (the bulk path) agrees, row for row.
     snvs = [(i, r) for i, r in enumerate(table)
@@ -202,3 +203,45 @@ def test_counts_and_types(genome: ByteGenome) -> None:
     assert sum(got.counts().values()) == 3
     # Statuses are the strings a manifest spells, and CpraStatus' five are among them.
     assert {s.value for s in CpraStatus} < {s.value for s in AlignStatus}
+
+
+_TABLE = (["1", "1", "1", "1"], ["G", "A", "T", "C"], ["A", "G", "C", "T"])
+
+
+def _check_missing_at_1(genome: ByteGenome, pos: object) -> None:
+    chrom, a1, a2 = _TABLE
+    got = align(genome, chrom, pos, a1, a2)  # type: ignore[arg-type]
+    assert got.status.tolist()[1] == AlignStatus.POSITION_MISSING
+    assert (got.cpra[1], got.ref[1], got.alt[1], got.effect_is_alt[1]) == (None,) * 4
+    rest = [0, 2, 3]
+    want = align(genome, [chrom[i] for i in rest], [1, 3, 4], [a1[i] for i in rest],
+                 [a2[i] for i in rest])
+    for name in ("cpra", "ref", "alt", "effect_is_alt", "status"):
+        assert getattr(got, name)[rest].tolist() == getattr(want, name).tolist()
+    assert got.counts()["position_missing"] == 1
+
+
+def test_a_nan_in_a_float_position_is_position_missing(genome: ByteGenome) -> None:
+    _check_missing_at_1(genome, np.array([1.0, np.nan, 3.0, 4.0]))
+
+
+def test_a_masked_or_none_position_is_position_missing(genome: ByteGenome) -> None:
+    _check_missing_at_1(genome, np.ma.masked_array([1, 0, 3, 4], mask=[0, 1, 0, 0]))
+    _check_missing_at_1(genome, [1, None, 3, 4])
+    _check_missing_at_1(genome, np.array([1, None, 3, 4], dtype=object))
+
+
+def test_a_missing_position_wins_over_a_bad_allele(genome: ByteGenome) -> None:
+    got = align(genome, ["1", "1"], [None, 1], ["X", "G"], ["A", "A"])
+    assert got.status.tolist() == [AlignStatus.POSITION_MISSING, AlignStatus.OK]
+    got = align(genome, ["chrUn", "1"], [np.nan, 1.0], ["G", "G"], ["A", "A"])
+    assert got.status[0] == AlignStatus.POSITION_MISSING
+
+
+def test_a_non_whole_position_is_a_type_error(genome: ByteGenome) -> None:
+    bad = ([1.5, np.nan], [1, "2"], [True, None], [1, "2", None], [1, 2.0, None],
+           np.array([1.0, np.inf]))
+    for pos in bad:
+        with pytest.raises(TypeError):
+            align(genome, ["1", "1"], pos, ["G", "G"], ["A", "A"])
+    assert _one(genome, "1", 1, "G", "A") == ("ok", "1:1:G:A", "G", "A", False)
