@@ -93,6 +93,7 @@ from ogquery.indexed import list_indexed_subsets
 from ogquery.rho import OverflowOnlyAnalysisError
 from ogquery.top_hits import UnstoredThresholdError
 from ogquery.variant_columns import VariantColumns
+from ogquery.variant_keys import VariantKeys
 
 #: Opens a release for its questions: the query facade over the release at a path.
 QueryOpener = Callable[[Path], Any]
@@ -372,7 +373,11 @@ class Reference:
         field, the index maps included, and `from_json` reads it back equal."""
         return {
             "analyses": dict(self.analyses),
-            "variants": dict(self.variants),
+            "variants": (
+                self.variants.as_dict()
+                if isinstance(self.variants, VariantKeys)
+                else dict(self.variants)
+            ),
             "ids": list(self.ids),
             "identifiers": list(self.identifiers),
             "probed": list(self.probed),
@@ -389,7 +394,9 @@ class Reference:
         """A reference written by `to_json`. A field it lacks is an error, not a default."""
         return cls(
             analyses={str(k): int(v) for k, v in data["analyses"].items()},
-            variants={str(k): int(v) for k, v in data["variants"].items()},
+            variants=VariantKeys.of_mapping(
+                {str(k): int(v) for k, v in data["variants"].items()}
+            ),
             ids=[str(a) for a in data["ids"]],
             identifiers=[str(i) for i in data["identifiers"]],
             probed=[str(a) for a in data["probed"]],
@@ -461,7 +468,7 @@ def _reference_of_columns(
     spread = _spread(list(range(n)), N_VARIANTS_ASKED)
     return Reference(
         analyses={row["analysis_id"]: int(i) for i, row in analyses.items()},
-        variants=dict(zip(keys.tolist(), variants.index.tolist(), strict=True)),
+        variants=VariantKeys(keys, variants.index),
         ids=_spread(ordered, N_ANALYSES_ASKED),
         identifiers=_identifiers([variants.row(at) for at in spread]),
         probed=_probed_columns(keys),
@@ -583,11 +590,10 @@ class _Projector:
     ) -> None:
         self.reference = reference
         if isinstance(variants, VariantColumns):
-            get = reference.variants.get
-            keys = _key_column(variants).tolist()
+            keys = _key_column(variants)
             self.variants = np.full(int(variants.index.max(initial=-1)) + 1, -1, dtype=np.int64)
-            self.variants[variants.index] = np.fromiter(
-                (get(k, -1) for k in keys), dtype=np.int64, count=len(keys)
+            self.variants[variants.index] = VariantKeys.of_mapping(reference.variants).lookup(
+                keys
             )
         else:
             self.variants = _index_map(
