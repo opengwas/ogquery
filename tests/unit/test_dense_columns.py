@@ -452,7 +452,9 @@ def banded_everywhere(monkeypatch: pytest.MonkeyPatch) -> None:
 def forks(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Each fork this process makes from now on."""
     made: list[int] = []
-    real = os.fork
+    real = getattr(os, "fork", None)
+    if real is None:  # Windows: nothing here can fork, and there is nothing to spy on
+        return made
 
     def counted() -> int:
         made.append(1)

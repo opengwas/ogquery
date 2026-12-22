@@ -105,7 +105,7 @@ def reading_release(location: str | os.PathLike[str]) -> Iterator[None]:
     except DAMAGE as error:
         if not damaged(error):
             raise
-        raise UnreadableRelease(_failed_path(error) or os.fspath(location), error) from error
+        raise UnreadableRelease(failed_path(error) or os.fspath(location), error) from error
 
 
 def _innermost(trace: TracebackType | None) -> TracebackType | None:
@@ -115,7 +115,7 @@ def _innermost(trace: TracebackType | None) -> TracebackType | None:
     return trace
 
 
-def _failed_path(error: BaseException) -> str | None:
+def failed_path(error: BaseException) -> str | None:
     """The file or array zarr was reading when it raised `error`: the innermost `StorePath` in
     the frames that raised it (a chunk's key, else its array's or group's), a local one as a
     path; None when no frame holds one (a Blosc error inside numcodecs' frames is still

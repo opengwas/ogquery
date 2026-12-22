@@ -27,12 +27,17 @@ import multiprocessing
 import operator
 import os
 import warnings
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from itertools import islice
 from typing import Any
 
 import numpy as np
+
+from ogquery.error_pickling import restored
+from ogquery.opening import DAMAGE, UnreadableRelease, damaged, failed_path
 
 #: Processes a banded read runs on unless its caller says: parallel by default, and bounded,
 #: as the host is shared (opengwas/opengwasdb#599 runs at most 16). 1 reads in this process.
@@ -128,15 +133,38 @@ def _install(read: Callable[[Band], Any]) -> None:
 
 
 def _run(band: Band) -> Any:
+    """`band` read by this worker's read. Damage to the release (`opening.damaged`) is
+    classified here, where its traceback is: a pool sends its parent the error alone, which
+    could no longer be told from a bug. It is sent as `UnreadableRelease`, naming the chunk
+    and keeping the error it was as its cause, as a read in the parent raises it."""
     assert _TASK is not None, "a band worker runs only under pooled"
-    return _TASK(band)
+    try:
+        return _TASK(band)
+    except DAMAGE as error:
+        if not damaged(error):
+            raise
+        path = failed_path(error) or f"rows {band[0]}-{band[1]} of the release"
+        raise UnreadableRelease(path, error) from error
+
+
+#: Bands a pool's workers may hold read and not yet taken, per worker (`window`).
+WINDOW_PER_WORKER = 2
+
+
+def window(workers: int) -> int:
+    """The bands `pooled` keeps submitted and not yet taken on `workers` processes: enough
+    to keep each busy while the caller takes one, few enough that a caller slower than the
+    workers -- writing a spilled hold to disk -- never queues more."""
+    return WINDOW_PER_WORKER * workers
 
 
 def pooled(
     read: Callable[[Band], Any], bands: list[Band], workers: int | None = None
 ) -> Iterator[tuple[Band, Any]]:
     """Each band with what `read` returns for it, in band order: on `worker_count(workers)`
-    forked processes where `forkable`, else in this process."""
+    forked processes where `forkable`, else in this process. Forked, at most `window`
+    bands are submitted and not yet taken: a band is submitted as one is taken, so a slow
+    caller holds a bounded number of bands, never every band read ahead."""
     count = worker_count(workers)
     if not forkable(count, len(bands)):
         for band in bands:
@@ -147,11 +175,26 @@ def pooled(
         # loop in the child (`zarr.core.sync`), and the pipeline holds no pool at one
         # worker (ADR 0056), so the child reads nothing the parent's threads hold.
         warnings.simplefilter("ignore", DeprecationWarning)
+        processes = min(count, len(bands))
         pool = multiprocessing.get_context("fork").Pool(
-            min(count, len(bands)), initializer=_install, initargs=(read,)
+            processes, initializer=_install, initargs=(read,)
         )
     try:
-        yield from zip(bands, pool.imap(_run, bands), strict=True)
+        waiting = iter(bands)
+        pending: deque[tuple[Band, Any]] = deque(
+            (band, pool.apply_async(_run, (band,))) for band in islice(waiting, window(processes))
+        )
+        while pending:
+            band, result = pending.popleft()
+            try:
+                found = result.get()
+            except BaseException as error:
+                raise restored(error) from error.__cause__
+            following = next(waiting, None)
+            if following is not None:
+                pending.append((following, pool.apply_async(_run, (following,))))
+            yield band, found
+            found = None
     except BaseException:
         # A worker's error, or a caller that stopped early: the rest is not read.
         pool.terminate()
