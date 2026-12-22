@@ -35,6 +35,7 @@ from ogquery.encoding.plan import (
 )
 from ogquery.format import carries_cpra
 from ogquery.guard import IndexSpace
+from ogquery.sorting import lexical_order
 from ogquery.stats import AssociationStatistics, association_statistics
 
 if TYPE_CHECKING:
@@ -797,7 +798,7 @@ class Associations(Mapping[str, np.ndarray]):
 
     def in_genomic_order(self) -> Associations:
         """Sorted by `(analysis_index, variant_index)`, ties in their current order."""
-        return self.take(np.lexsort((self.variant_index, self.analysis_index)))
+        return self.take(lexical_order(self.analysis_index, self.variant_index))
 
     @staticmethod
     def concat(parts: Sequence[Associations], *, with_n: bool = False) -> Associations:

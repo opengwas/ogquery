@@ -27,6 +27,12 @@ import numpy as np
 #: as the host is shared (opengwas/opengwasdb#599 runs at most 16). 1 reads in this process.
 DEFAULT_WORKERS = max(1, min(16, os.cpu_count() or 1))
 
+#: Cells from which a scattered read is read by band (`dense_columns.read_n_cells`, a
+#: Ragged sequence's `pair_positions`): below it, one read in this process. zarr's coordinate
+#: read decodes and scatters each chunk's cells one chunk at a time, in one process (75 s for
+#: a 110 M-row top-hit answer's `n` on OGS-00011, opengwas/opengwasdb#599).
+BANDED_CELLS = 1 << 16
+
 #: Elements from which `read_slice` reads a 1-D slice by band: a smaller one is one read.
 BANDED_SLICE = 1 << 22
 

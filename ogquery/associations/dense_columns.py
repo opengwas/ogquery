@@ -177,11 +177,6 @@ def read_n_columns(
     return {col: np.concatenate(pieces) for col, pieces in parts.items()}
 
 
-#: Cells below which a scattered `n` read is one coordinate read (`DenseNGrid.read`): above
-#: it, `read_n_cells` reads them by band, as zarr's coordinate read decodes and scatters each
-#: chunk's cells one chunk at a time, in one process (75 s for a 110 M-row top-hit answer on
-#: OGS-00011, opengwas/opengwasdb#599).
-BANDED_CELLS = 1 << 16
 
 
 def _band_cells(
