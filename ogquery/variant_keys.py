@@ -238,30 +238,32 @@ def _hashes(data: np.ndarray, offsets: np.ndarray) -> np.ndarray:
 
 
 def _window_hashes(data: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    """`_hashes` of one window's keys: a polynomial over each key's bytes, taken a byte
+    position at a time over the keys longest first, so that each step is a slice of the
+    keys still that long and no array of every byte's position is made."""
     bounds: np.ndarray = np.asarray(offsets, dtype=np.int64)
-    base = int(bounds[0])
-    starts: np.ndarray = bounds[:-1] - base
     lengths: np.ndarray = bounds[1:] - bounds[:-1]
+    order = np.argsort(-lengths, kind="stable")
+    starts = bounds[:-1][order]
+    by_length = lengths[order]
     h = np.zeros(len(lengths), dtype=np.uint64)
-    held = np.flatnonzero(lengths > 0)
-    if len(held):
-        span = np.asarray(data[base : int(bounds[-1])], dtype=np.uint64) + np.uint64(1)
-        within = np.arange(len(span), dtype=np.int64) - np.repeat(starts, lengths)
-        powers = np.ones(int(lengths.max()), dtype=np.uint64)
-        if len(powers) > 1:
-            powers[1:] = _P
-            with np.errstate(over="ignore"):
-                powers = np.cumprod(powers, dtype=np.uint64)
-        with np.errstate(over="ignore"):
-            h[held] = np.add.reduceat(span * powers[within], starts[held])
+    longest = int(by_length[0]) if len(by_length) else 0
+    # The keys at least `j + 1` bytes long, for each `j`: a prefix of `order`.
+    still = np.searchsorted(-by_length, -np.arange(1, longest + 1), side="right")
     with np.errstate(over="ignore"):
-        h ^= lengths.astype(np.uint64) * _M2
+        for j in range(longest):
+            c = int(still[j])
+            h[:c] *= _P
+            h[:c] += data[starts[:c] + j].astype(np.uint64) + np.uint64(1)
+        h ^= by_length.astype(np.uint64) * _M2
         h ^= h >> np.uint64(30)
         h *= _M1
         h ^= h >> np.uint64(27)
         h *= _M2
         h ^= h >> np.uint64(31)
-    return h.view(np.int64)
+    out = np.empty(len(lengths), dtype=np.uint64)
+    out[order] = h
+    return out.view(np.int64)
 
 
 def utf8_lengths(keys: Any) -> np.ndarray:
