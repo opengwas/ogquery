@@ -123,6 +123,11 @@ EXEMPT: dict[str, str] = {
         "release's spaces (`_stamped`); it reads nothing"
     ),
     "ogquery.associations.record.Inspection.take": _OWN,
+    "ogquery.top_hits.SharedTiers.read": (
+        "rows of a tier array the walk has already read whole, asked only by "
+        "`TopHitTier._read` with the bounds `TopHitTier.read` took after its space check "
+        "(`_require_space`); the array is keyed by the tier's own store path"
+    ),
     "ogquery.cpra.CpraSnvs.result": _OWN,
     "ogquery.csr.RaggedCSRReader.analysis_index_at": _POSITIONS,
     "ogquery.csr.RaggedCSRReader.eaf_at": _POSITIONS,
