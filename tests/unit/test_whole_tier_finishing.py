@@ -10,6 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from contract_reader import BUNDLES, open_query
+from forking import WORKERS
 
 from ogquery import banded
 from ogquery.sorting import lexical_order
@@ -76,7 +77,7 @@ def _old_pair_positions(csr, variant_index, analysis_index):  # type: ignore[no-
     return np.concatenate(slots), np.concatenate(found)
 
 
-@pytest.mark.parametrize("workers", [1, 2], ids=["in-process", "forked"])
+@pytest.mark.parametrize("workers", WORKERS)
 def test_many_pairs_are_placed_as_each_analysis_s_segment_places_them(
     monkeypatch: pytest.MonkeyPatch, workers: int
 ) -> None:

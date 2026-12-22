@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from forking import needs_fork
 
 from ogquery import banded
 from ogquery.analyses import UnknownAnalysisError
@@ -75,6 +76,7 @@ def _same(got: BaseException, want: BaseException) -> None:
             assert theirs == value, key
 
 
+@needs_fork
 @pytest.mark.parametrize("name", sorted(ERRORS))
 def test_a_walk_error_crosses_a_process_pool_intact(name: str) -> None:
     with multiprocessing.get_context("fork").Pool(1) as pool:
