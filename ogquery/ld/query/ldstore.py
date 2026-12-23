@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-from typing import Literal, cast
+from typing import Final, Literal, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -37,6 +37,10 @@ from ogquery.ld.store.location import OpenedStore
 from ogquery.ld.store.reader import StoreReader, opened_ld
 from ogquery.ld.store.tables import VariantRows
 from ogquery.opening import is_http, require_genotype
+
+#: Proxies' window when a caller gives none, in kb (ogld's); the LD operations cap it at a store's
+#: far_bp (`ogquery.ld.operations`).
+PROXIES_KB: Final = 10_000
 
 
 class LDStore:
@@ -149,7 +153,7 @@ class LDStore:
         alids: Sequence[str],
         *,
         r2: float | None = 0.8,
-        kb: float = 10_000,
+        kb: float = PROXIES_KB,
         release: FormHolder | None = None,
     ) -> Proxies:
         """Each key's proxies at r̂² ≥ r2 within kb × 1,000 bp, with signed r. `r2=None`

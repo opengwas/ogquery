@@ -21,8 +21,10 @@ from ogquery.ld.format import Refusal, RefusalReason
 from ogquery.ld.format.geometry import global_rows, local_rows
 from ogquery.ld.query.reader import Reader
 from ogquery.ld.query.requests import (
+    Window,
     absent_chromosomes,
     judge_chromosomes,
+    limits_of,
     own_r2_by_chromosome,
     r2_by_chromosome,
     window_before_lookup,
@@ -41,14 +43,16 @@ def clump(
     p: npt.ArrayLike | None = None,
     p1: float | None = None,
     p2: float | None = None,
+    window_bp: float | None = None,
 ) -> Clumps:
     """Clump the present `alids` by `score`, strongest first (ogld#6).
 
     `score` is |z| or −log10 p, one per ALID, finite and ≥ 0; never raw p, which
-    underflows to 0 past |z| ≈ 38. Judged by `ogquery.ld.query.requests.window_of` before a key
-    is looked up (`window_before_lookup`), or, in a Genotype Store that reads a chromosome from its
-    own sample mask, first by each chromosome the request names (`judge_chromosomes`) and then by
-    it. `window_of` asks
+    underflows to 0 past |z| ≈ 38. `window_bp` is the window in bp when the caller holds it
+    exactly, kb × 1,000 unset (`ogquery.ld.query.requests.Window`). Judged by
+    `ogquery.ld.query.requests.window_of` before a key is looked up (`window_before_lookup`),
+    or, in a Genotype Store that reads a chromosome from its own sample mask, first by each
+    chromosome the request names (`judge_chromosomes`) and then by it. `window_of` asks
     `ogquery.ld.format.judge_partner_request`: it refuses a store that holds no Partner Rows and
     a
     threshold below the store's own t_partner within `near_bp`, naming the store and both numbers,
@@ -69,11 +73,8 @@ def clump(
     more than once must give the same p each time. Given none of the three, nothing here differs
     from a clump that never heard of p.
     """
-    if r2 is None:
-        reader.require_partner_rows()
-        early = None
-    else:
-        early = window_before_lookup(reader, r2=r2, kb=kb)
+    limits, window = limits_of(reader), Window(kb, window_bp)
+    early = None if r2 is None else window_before_lookup(limits, r2=r2, window=window)
     scores = _checked_score(score, len(alids))
     with_p = not (p is None and p1 is None and p2 is None)
     p_values = _checked_p_values(p, p1, p2, len(alids)) if with_p else None
@@ -100,19 +101,19 @@ def clump(
     # Before any p filter: a hit the p filter drops still names its chromosome.
     named = [*chrom.tolist(), *absent_chromosomes(reader, absent)]
     if r2 is None:
-        thresholds, window = own_r2_by_chromosome(reader, named, kb=kb)
+        thresholds, window_bp = own_r2_by_chromosome(limits, named, window=window)
     else:
-        judge_chromosomes(reader, named, r2=r2, kb=kb)
-        window = window_of(reader, r2=r2, kb=kb) if early is None else early
-        thresholds = r2_by_chromosome(reader, named, r2)
+        judge_chromosomes(limits, named, r2=r2, window=window)
+        window_bp = window_of(limits, r2=r2, window=window) if early is None else early
+        thresholds = r2_by_chromosome(limits, named, r2)
     if p_values is not None:
         assert p1 is not None and p2 is not None
         return _clump_with_p(
             reader, names, scores, p_values[present], absent, hits, first, back, strength,
-            chrom, position, p1=p1, p2=p2, r2=r2, thresholds=thresholds, window=window,
+            chrom, position, p1=p1, p2=p2, r2=r2, thresholds=thresholds, window=window_bp,
         )  # fmt: skip
     lead, r_lead = _components(
-        reader, hits, strength, chrom, position, thresholds=thresholds, window=window
+        reader, hits, strength, chrom, position, thresholds=thresholds, window=window_bp
     )
     return Clumps(
         alid=names,
@@ -123,7 +124,7 @@ def clump(
         r=r_lead[back],
         absent=absent,
         r2=r2,
-        window_bp=window,
+        window_bp=window_bp,
         r2_by_chromosome=thresholds,
     )
 

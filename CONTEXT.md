@@ -129,6 +129,23 @@ absence; `rs0` and a leading zero are refused (`MalformedIdentity`). The rsid in
 cross-index checks by the validator (`VariantAxis.check_rsid_indexes`). TEMPORARY (epic #525): a
 0.4.0 release with neither rsid files nor `provenance.dbsnp` opens, and raises on any rsid.
 
+**LD Operation**:
+One of `matrix`, `clump`, `proxies` and `reflookup` as the Data API applies it to an LD Store or
+Genotype Store, from `ogquery.ld.operations` (ogquery#80): three stages, each public. `validate`
+judges the request alone (an `InputError`, the API's 400), `resolve` judges it against the store's
+**Limits** and sets its defaults (a `Refusal`, its 422), and `answer` reads it from the open store
+(a `Refusal`, a failed job). The values between them are plain, so each stage can run in its own
+process; the operation itself is the three composed. Its answer holds columns and the metadata the
+API reports.
+_Avoid_: LD endpoint (the API's), LD query (the reader's four methods).
+
+**Limits**:
+What an LD Operation's request is judged by, described once from an open store
+(`ogquery.ld.operations.describe`): the name a refusal gives it, its t_far, t_partner, near_bp and
+far_bp, the chromosomes it holds, each one's own t_far, and those read from a restricted sample
+mask. The reader's own judgement (`ogquery.ld.query.requests`) works from the same Limits, so a
+request is judged by one copy of each rule, with or without the store open.
+
 **Clean Install**:
 A fresh virtual environment into which `pip install ogquery` was run with source builds
 refused: it must hold ogquery, numpy, zarr, numcodecs and their own dependencies, and

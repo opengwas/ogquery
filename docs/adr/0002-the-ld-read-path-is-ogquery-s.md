@@ -15,6 +15,10 @@ what this record said of the Genotype Store reader and of the encoding's masks a
 "Amendment: Genotype Stores are ogquery's", below, records it, and the paragraphs it reverses say
 so where they stand.
 
+**Amended 23 December 2026** ([opengwas/ogquery#80](https://github.com/opengwas/ogquery/issues/80)):
+the request semantics the Data API applies to an LD request are ogquery's too; "Amendment: the LD
+operations are ogquery's", below.
+
 ## Context
 
 opengwasdb's `opengwasdb.ld` (formerly ogld) builds, validates and reads LD Stores: per-ancestry
@@ -267,3 +271,38 @@ git does not keep: a test reads a copy whose inputs it sets to the recorded mtim
   claim that ogquery's encoding raises `AttributeError` for them no longer holds.
 - A build that opens a pgen through `Genotypes` without pgenlib is now told to install
   `ogquery[genotype]`, not `opengwasdb[ld-build]`; opengwasdb's half decides what its build says.
+
+## Amendment: the LD operations are ogquery's (23 December 2026)
+
+**Context.** ogdb-api (`b1cd167`) shaped every LD answer with rules of its own beside ogquery's
+reader: validating a request's variants as canonical, distinct CPRAs; the default windows, capped by
+a store's far_bp and made exact with a float subclass; per-chromosome clump thresholds, one store
+call per threshold; and its coverage, Y-PAR and restricted-chromosome refusals. opengwasr's Local
+Source must answer as the API does, and could only by copying them (opengwas/ogquery#80).
+
+**Decision.** `ogquery.ld.operations` owns them, as `ogquery.top_hits` owns ranking and cuts. Each
+operation (`matrix`, `clump`, `proxies`, `reflookup`) is three public stages composed: `validate`
+(the request alone; `InputError`), `resolve` (against a store's `Limits`, which `describe` reads
+from an open store; `Refusal`) and `answer` (on the open store; `Refusal`, the reader's own key
+refusals turned `invalid`, chained), so the API can run them in three processes and a Local Source
+in one call. What passes between them is frozen dataclasses of plain values, picklable and JSON-able.
+Answers, reasons, order of checks and texts are `b1cd167`'s, with four exceptions: the rsID message
+names no endpoint; the API's load limits stay the API's; a refusal carries no store facts; and a
+store that is not CPRA-keyed is refused when described (`CpraNormalFormMismatch`), not per request.
+`RefusalReason` gains `chromosome_not_held` and `par_variant_on_y`. The HTTP body's shape stays
+ogdb-api's, whose pydantic models stay in front of `validate`: `validate` refuses a field the
+operation does not take, and a number sent as text, with an `InputError`.
+
+There is one copy of each rule: `query/requests.py` judges from `Limits`, which `limits_of` gives the
+reader path from its reader, so `LDStore` answers and refuses as before, texts included. A default
+window is exact without the float subclass: the query functions take the window in bp
+(`window_bp`), and `judge_partner_request` judges it while a window that is no distance is still
+named by its kb. A clump with `r2` unset is one `LDStore.clump(r2=None)` pass. The parity table
+(`tests/ld/operations/`) holds the composed operations to what `b1cd167`'s own code answers, from
+answers written once by `generate.py` over the base commit's ogquery.
+
+**Consequences.**
+- ogdb-api and opengwasr's Local Source call the same functions, so they cannot disagree; until
+  ogdb-api does, the rules exist twice.
+- `ogquery.ld.operations` imports `ogquery.top_hits` for `CLUMPS_KB`, the clump window's one copy;
+  `LDStore.proxies`' 10,000 kb is `PROXIES_KB`, now named.
