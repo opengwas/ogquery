@@ -99,11 +99,20 @@ class DenseZPlane:
             self._array[r0:r1], positions=positions_row_band(r0, self.n_analyses)
         )
 
-    def window(self, r0: int, r1: int, c0: int, c1: int, cols: np.ndarray) -> np.ndarray:
+    def raw_window(self, r0: int, r1: int, c0: int, c1: int) -> RawWindow:
+        """The raw codes of rows `[r0:r1)` of the columns `[c0:c1)`, for `window`'s `raw`."""
+        return RawWindow.read(self._array, r0, r1, c0, c1)
+
+    def window(
+        self, r0: int, r1: int, c0: int, c1: int, cols: np.ndarray, *, raw: RawWindow | None = None
+    ) -> np.ndarray:
         """Rows `[r0:r1)` of the analyses `cols`, which lie in `[c0:c1)`: one read of the
-        chunks of the window, and only `cols` decoded (`window_columns`)."""
-        raw, positions = window_columns(self._array, r0, r1, c0, c1, cols, self.n_analyses)
-        return self._codec.decode_z(raw, positions=positions)
+        chunks of the window, and only `cols` decoded (`window_columns`). `raw` is the
+        band's `raw_window` that holds it, read once for several windows."""
+        codes, positions = window_columns(
+            self._array, r0, r1, c0, c1, cols, self.n_analyses, raw
+        )
+        return self._codec.decode_z(codes, positions=positions)
 
     def column(self, col: int) -> np.ndarray:
         """One analysis, every variant."""
@@ -236,6 +245,10 @@ class DenseSePlane:
             raw, np.asarray(eaf, dtype=np.float32), ai, positions_row_band(r0, self.n_analyses)
         )
 
+    def raw_window(self, r0: int, r1: int, c0: int, c1: int) -> RawWindow:
+        """The raw codes of rows `[r0:r1)` of the columns `[c0:c1)`, for `window`'s `raw`."""
+        return RawWindow.read(self._array, r0, r1, c0, c1)
+
     def exceptions_between(self, low: int, high: int) -> SparseExactTable | None:
         """The exception table's entries at flat positions ``[low, high)``, read once (a row
         band's, every column's), for `window`; None where the plane has no table."""
@@ -252,12 +265,16 @@ class DenseSePlane:
         *,
         eaf: np.ndarray,
         exceptions: SparseExactTable | None = None,
+        raw: RawWindow | None = None,
     ) -> np.ndarray:
         """Rows `[r0:r1)` of the analyses `cols`, which lie in `[c0:c1)`; `eaf` is the decoded
         block of these cells, read with them (`DenseEafPlane.read_window`). `exceptions` is
-        the band's table (`exceptions_between`), searched in place of the plane's own."""
-        raw, positions = window_columns(self._array, r0, r1, c0, c1, cols, self.n_analyses)
-        ai = np.broadcast_to(np.asarray(cols, dtype=np.int64), raw.shape)
+        the band's table (`exceptions_between`), searched in place of the plane's own; `raw`
+        the band's `raw_window` that holds the window, read once for several windows."""
+        codes, positions = window_columns(
+            self._array, r0, r1, c0, c1, cols, self.n_analyses, raw
+        )
+        ai = np.broadcast_to(np.asarray(cols, dtype=np.int64), codes.shape)
         codec = self._codec
         if exceptions is not None:
             codec = StoreDecoder(
@@ -266,7 +283,7 @@ class DenseSePlane:
                 eaf_exceptions=codec.eaf_exceptions,
                 se_exceptions=exceptions,
             )
-        return self._decode(raw, np.asarray(eaf, dtype=np.float32), ai, positions, codec)
+        return self._decode(codes, np.asarray(eaf, dtype=np.float32), ai, positions, codec)
 
     def column(self, col: int, *, eaf: np.ndarray | None = None) -> np.ndarray:
         """One analysis, every variant. `eaf` is the pre-read block of these cells."""
@@ -339,18 +356,45 @@ class DenseSePlane:
         )
 
 
+class RawWindow(NamedTuple):
+    """A plane's raw codes of a band's rows and the columns from `c0`, read once for every
+    window within it (`window_columns`): a shard keeps its chunks in Morton order and the
+    store coalesces nearby byte ranges, so a read a chunk column group would also read its
+    neighbours' chunks, and the neighbours' own reads read them again (opengwasdb#599)."""
+
+    c0: int
+    values: np.ndarray
+
+    @classmethod
+    def read(cls, array: Any, r0: int, r1: int, c0: int, c1: int) -> RawWindow:
+        """Rows `[r0:r1)` of the columns `[c0:c1)` of `array`, one read."""
+        return cls(c0, np.asarray(array[r0:r1, c0:c1]))
+
+    def block(self, c0: int, c1: int) -> np.ndarray:
+        """The columns `[c0:c1)`, which lie within it, as their own read would give them."""
+        return np.ascontiguousarray(self.values[:, c0 - self.c0 : c1 - self.c0])
+
+
 def window_columns(
-    array: Any, r0: int, r1: int, c0: int, c1: int, cols: np.ndarray, n_analyses: int
+    array: Any,
+    r0: int,
+    r1: int,
+    c0: int,
+    c1: int,
+    cols: np.ndarray,
+    n_analyses: int,
+    raw: RawWindow | None = None,
 ) -> tuple[np.ndarray, Any]:
     """The raw codes of rows `[r0:r1)` of the columns `cols`, which lie in `[c0:c1)`, and
     their flat positions: the window `[c0:c1)` read whole -- each of its chunks decoded once,
-    as a chunk is the unit of a read -- and only `cols` kept, so only they are decoded."""
+    as a chunk is the unit of a read -- and only `cols` kept, so only they are decoded.
+    `raw` is a read of these rows that holds the window, taken from in place of a read."""
     cols = np.asarray(cols, dtype=np.int64)
-    block = np.asarray(array[r0:r1, c0:c1])
+    block = np.asarray(array[r0:r1, c0:c1]) if raw is None else raw.block(c0, c1)
     if len(cols) == c1 - c0 and np.array_equal(cols, np.arange(c0, c1)):
         return block, positions_window(r0, c0, c1 - c0, n_analyses)
-    raw = np.ascontiguousarray(block[:, cols - c0])
-    return raw, positions_rows_cols(np.arange(r0, r1, dtype=np.int64), cols, n_analyses)
+    kept = np.ascontiguousarray(block[:, cols - c0])
+    return kept, positions_rows_cols(np.arange(r0, r1, dtype=np.int64), cols, n_analyses)
 
 
 def _require_plane(encoding: EafEncoding, array: Any, baseline: Any) -> None:
@@ -703,17 +747,20 @@ class DenseEafPlane(_EafPlaneBase):
         exceptions: SparseExactTable | None = None,
         baseline: np.ndarray | None = None,
         reference: np.ndarray | None = None,
+        raw: tuple[RawWindow | None, RawWindow | None] | None = None,
     ) -> EafRead:
         """Rows `[r0:r1)` of the analyses `cols`, which lie in `[c0:c1)`, with the imputed
         mask: one read of the chunks of the window, only `cols` decoded. `exceptions` is the
         band's table (`exceptions_between`), searched in place of the plane's own; `baseline`
-        and `reference` the band's per-row values, read once for every window of the band.
+        and `reference` the band's per-row values, read once for every window of the band;
+        `raw` the band's `raw_windows` that hold the window, read once for several windows.
         Each is read here when not given."""
         width = len(cols)
+        values_raw, imputed_raw = (None, None) if raw is None else raw
         imputed = (
-            window_columns(self._imputed, r0, r1, c0, c1, cols, self.n_analyses)[0].astype(
-                np.uint8
-            )
+            window_columns(
+                self._imputed, r0, r1, c0, c1, cols, self.n_analyses, imputed_raw
+            )[0].astype(np.uint8)
             if self._read_imputed_mask(want_imputed)
             else None
         )
@@ -734,9 +781,11 @@ class DenseEafPlane(_EafPlaneBase):
                 se_exceptions=self._codec.se_exceptions,
             )
         )
-        raw, positions = window_columns(self._array, r0, r1, c0, c1, cols, self.n_analyses)
+        codes, positions = window_columns(
+            self._array, r0, r1, c0, c1, cols, self.n_analyses, values_raw
+        )
         values = codec.decode_eaf(
-            raw,
+            codes,
             baseline=None if per_row is None else per_row[:, None].repeat(width, axis=1),
             positions=positions,
             imputed=imputed,
@@ -744,6 +793,18 @@ class DenseEafPlane(_EafPlaneBase):
             reference=panel,
         )
         return EafRead(values, imputed)
+
+    def raw_windows(
+        self, r0: int, r1: int, c0: int, c1: int, *, want_imputed: bool = False
+    ) -> tuple[RawWindow | None, RawWindow | None]:
+        """The raw codes of rows `[r0:r1)` of the columns `[c0:c1)` of the plane and of its
+        mask, each None where `read_window` reads none, for `read_window`'s `raw`."""
+        return (
+            None if self._array is None else RawWindow.read(self._array, r0, r1, c0, c1),
+            RawWindow.read(self._imputed, r0, r1, c0, c1)
+            if self._read_imputed_mask(want_imputed)
+            else None,
+        )
 
     def band_baseline(self, r0: int, r1: int) -> tuple[np.ndarray | None, np.ndarray | None]:
         """The per-row baseline and reference of rows `[r0:r1)`, each None where the plane has

@@ -47,13 +47,19 @@ PLANES = ("z", "se", "eaf", "r2_pred", "n")
 EDGE_COLS = (0, COLS - 1)
 
 
-def _rewrite(group: Any, name: str, values: np.ndarray, chunks: tuple[int, ...]) -> None:
+def _rewrite(
+    group: Any,
+    name: str,
+    values: np.ndarray,
+    chunks: tuple[int, ...],
+    shards: tuple[int, ...] | None = None,
+) -> None:
     old = group[name]
     fill, attributes = old.fill_value, dict(old.attrs)
     del group[name]
     made = group.create_array(
-        name, shape=values.shape, dtype=values.dtype, chunks=chunks, fill_value=fill,
-        attributes=attributes,
+        name, shape=values.shape, dtype=values.dtype, chunks=chunks, shards=shards,
+        fill_value=fill, attributes=attributes,
     )
     made[...] = values
 
@@ -805,15 +811,12 @@ def test_a_walk_asking_more_whole_analyses_than_a_batch_holds_them_in_batches(
     assert len(reference.ids) == 4
     one = list(digests.projected_answers(regrouped, reference))
 
-    # The budget of two columns: the bands in flight of two columns fill `HELD_BYTES`.
+    # The budget of two columns: two columns' spill fills `SPILL_BYTES`.
     with open_query(regrouped) as q:
-        grid = q._dense._grid
-        per_column = (
-            banded.window(1) * banded.row_unit(grid._z.array) * dense_columns.COLUMN_ROW_BYTES
-        )
-    monkeypatch.setattr(dense_columns, "HELD_BYTES", 2 * per_column)
+        per_column = q._dense._grid.n_variants * dense_columns.COLUMN_ROW_BYTES
+    monkeypatch.setattr(dense_columns, "SPILL_BYTES", 2 * per_column)
     with open_query(regrouped) as q:
-        assert dense_columns.hold_batch_columns(q._dense._grid, 1) == 2
+        assert dense_columns.hold_batch_columns(q._dense._grid) == 2
 
     held: list[list[int]] = []
     reads_by_hold: list[list[str]] = []
@@ -945,3 +948,100 @@ def test_a_worker_s_damaged_read_is_an_unreadable_release(regrouped: Path) -> No
     # Raised while the whole Analyses were asked, at the same question either way.
     assert wholes[0] == wholes[1] < 2 * len(reference.ids), wholes
     assert paths[0] == paths[1] and paths[0].endswith("ragged/z/c/0"), paths
+
+
+# ── a spilled walk's whole Analyses held once (round 10) ─────────────────────
+
+
+def test_a_walk_holds_its_spilled_whole_analyses_once_each_chunk_read_once(
+    regrouped: Path, serial: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whole Analyses spilled to disk are held together, however many: a spilled hold's
+    bands are written into its files group by group, so what a band holds in memory does not
+    grow with the columns asked. Each plane's chunk is read once a walk, and the EAF
+    exceptions every column's band shares in one pass, never once a batch (1,166 GB read
+    for the splice's Increment, its 23.6 GB of exceptions read 14 times)."""
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+    monkeypatch.setattr(dense_columns, "HELD_BYTES", 1)  # every hold spills
+
+    def keep(key: str) -> bool:
+        parts = key.split("/")
+        return parts[0] in (*PLANES, "eaf_exception_index", "eaf_exception_value") and (
+            parts[-1] != "zarr.json"
+        )
+
+    reads = store_reads(monkeypatch, keep)
+    held: list[list[int]] = []
+    by_hold: list[list[str]] = []
+    real = dense_columns.read_columns
+
+    def counting(reader: Any, cols: Any, **kwargs: Any) -> Any:
+        reads.clear()
+        held.append(sorted(cols))
+        try:
+            return real(reader, cols, **kwargs)
+        finally:
+            by_hold.append([p for p in reads if "/n/" not in p])
+
+    monkeypatch.setattr(dense_columns, "read_columns", counting)
+    alone = list(digests.projected_answers(regrouped, reference))
+    assert held == [[0, 1, 2, 3]], held
+    paths = by_hold[0]
+    # The exceptions are read by row band, every column's at once: each band's span found by
+    # a bisect of the index, whose chunks neighbouring bands share.
+    assert any("eaf_exception" in p for p in paths), "the hold reads the exceptions"
+    planes = [p for p in paths if "eaf_exception" not in p]
+    again = sorted({p for p in planes if planes.count(p) > 1})
+    assert not again, f"a chunk read twice in the hold, e.g. {again[:3]}"
+    monkeypatch.setattr(dense_columns, "read_columns", real)
+    monkeypatch.setattr(dense_columns, "HELD_BYTES", 4 << 30)
+    together = list(digests.projected_answers(regrouped, reference))
+    assert digests.array_differences(_arrays(together), _arrays(alone)) == []
+
+
+def test_a_hold_reads_each_shard_s_bytes_once(
+    regrouped: Path, serial: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A band reads a shard's wanted chunk column groups in one read, not one read a group:
+    a shard keeps its chunks in Morton order and the store coalesces nearby byte ranges, so a
+    read a group also reads its neighbours' chunks, and the next group's read reads them again
+    (the splice's staged release: 128 MB of `z` a band where its chunks hold 37 MB). Each
+    shard's bytes are read at most once a hold, its index included, and the columns held are
+    those each column's own read gives."""
+    import zarr.storage._local as local
+
+    group = zarr.open_group(str(regrouped / "dense" / "data.zarr"), mode="r+")
+    sharded = [name for name in ("z", "se", "eaf", "r2_pred") if name in group]
+    for name in sharded:
+        values = np.asarray(group[name][:])
+        _rewrite(group, name, values, (ROWS, 1), (ROWS, values.shape[1]))
+    with open_query(regrouped) as q:
+        grid = q._dense._grid
+        cols = list(range(grid.n_analyses))
+        assert len(chunk_groups(cols, int(grid._z.array.chunks[1]))) > 1
+        alone = {}
+        for col in cols:
+            with dense_columns.read_columns(grid, [col]) as held:
+                alone[col] = held[col]
+        read: dict[str, int] = {}
+        real = local._get
+
+        def counting(path: Any, prototype: Any, byte_range: Any) -> Any:
+            out = real(path, prototype, byte_range)
+            key = str(path).replace("\\", "/").split("/data.zarr/")[-1]
+            if key.split("/")[0] in sharded and "/c/" in key:
+                read[str(path)] = read.get(str(path), 0) + len(out)
+            return out
+
+        monkeypatch.setattr(local, "_get", counting)
+        with dense_columns.read_columns(grid, cols) as held:
+            together = {col: held[col] for col in cols}
+    assert read, "the hold reads the shards"
+    again = {Path(p).relative_to(regrouped).as_posix(): (n, Path(p).stat().st_size)
+             for p, n in read.items() if n > Path(p).stat().st_size}
+    assert not again, f"a shard's bytes read more than once: {again}"
+    for col in cols:
+        for a, b in zip(alone[col], together[col], strict=True):
+            assert (a is None and b is None) or _same(a, b), col
+

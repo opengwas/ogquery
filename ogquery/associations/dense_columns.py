@@ -70,6 +70,33 @@ def chunk_groups(cols: Sequence[int], width: int) -> list[tuple[int, int, list[i
     return [(first, first + width, members) for first, members in groups.items()]
 
 
+def shard_runs(
+    array: Any, groups: list[tuple[int, int, list[int]]], n_cols: int
+) -> list[tuple[int, int, list[tuple[int, int, list[int]]]]]:
+    """`groups` (`chunk_groups`) as runs read together: ``(c0, c1, groups)``, each run the
+    adjacent groups within one shard of `array`, its window `[c0:c1)` clipped to `n_cols`.
+    A shard keeps its chunks in Morton order and the store coalesces nearby byte ranges, so
+    a read a group would also read its neighbours' chunks, and their own reads read them
+    again: 128 MB of `z` a band where the splice's Increment's chunks hold 37 MB, 42 MB read
+    a run (opengwasdb#599). Unsharded, each group is a run of its own."""
+    shards = getattr(array, "shards", None)
+    width = None if shards is None else int(shards[1])
+    runs: list[tuple[int, int, list[tuple[int, int, list[int]]]]] = []
+    for group in groups:
+        first, stop, _ = group
+        if (
+            width is not None
+            and runs
+            and runs[-1][1] == first
+            and runs[-1][0] // width == first // width
+        ):
+            c0, _, members = runs[-1]
+            runs[-1] = (c0, min(stop, n_cols), [*members, group])
+        else:
+            runs.append((first, min(stop, n_cols), [group]))
+    return runs
+
+
 def reads_in_parallel(reader: DenseGridReader, workers: int | None = None) -> bool:
     """Whether `read_columns` reads `reader`'s bands on several processes."""
     n_bands = -(-reader.n_variants // row_unit(reader._z.array))
@@ -84,25 +111,59 @@ def _band_columns(
 ) -> dict[int, Column]:
     """Rows `band` of each wanted column: one read of each group's window of each plane, the
     band's EAF and SE exceptions, baseline and reference read once for all of them."""
+    out: dict[int, Column] = {}
+    for part in _band_groups(reader, groups, band):
+        out.update(part)
+    return out
+
+
+def _band_groups(
+    reader: DenseGridReader, groups: list[tuple[int, int, list[int]]], band: tuple[int, int]
+) -> Iterator[dict[int, Column]]:
+    """`_band_columns`, a chunk column group at a time: what a spilled hold's worker writes
+    as it goes, holding one group's columns of the band, however many groups it reads."""
     r0, r1 = band
     n_analyses = reader.n_analyses
     eaf = reader._eaf
     exceptions = eaf.exceptions_between(r0 * n_analyses, r1 * n_analyses)
     se_exceptions = reader._se.exceptions_between(r0 * n_analyses, r1 * n_analyses)
     baseline, reference = eaf.band_baseline(r0, r1)
-    out: dict[int, Column] = {}
-    for first, stop, cols in groups:
-        c1 = min(stop, n_analyses)
+    for c0, c1, run in shard_runs(reader._z.array, groups, n_analyses):
+        raw_z = reader._z.raw_window(r0, r1, c0, c1)
+        raw_se = reader._se.raw_window(r0, r1, c0, c1)
+        raw_eaf = eaf.raw_windows(r0, r1, c0, c1, want_imputed=True)
+        yield from _decoded_groups(
+            reader, run, band, (raw_z, raw_se, raw_eaf),
+            (exceptions, se_exceptions, baseline, reference),
+        )
+        del raw_z, raw_se, raw_eaf  # let go of the run before the next is read
+
+
+def _decoded_groups(
+    reader: DenseGridReader,
+    run: list[tuple[int, int, list[int]]],
+    band: tuple[int, int],
+    raws: tuple[Any, Any, Any],
+    shared: tuple[Any, Any, Any, Any],
+) -> Iterator[dict[int, Column]]:
+    """Each group of `run`, decoded from the run's raw windows `raws`, one group at a time."""
+    r0, r1 = band
+    raw_z, raw_se, raw_eaf = raws
+    exceptions, se_exceptions, baseline, reference = shared
+    eaf = reader._eaf
+    for first, stop, cols in run:
+        c1 = min(stop, reader.n_analyses)
         at = np.asarray(cols, dtype=np.int64)
-        z = reader._z.window(r0, r1, first, c1, at)
+        z = reader._z.window(r0, r1, first, c1, at, raw=raw_z)
         read = eaf.read_window(
             r0, r1, first, c1, at, want_imputed=True,
-            exceptions=exceptions, baseline=baseline, reference=reference,
+            exceptions=exceptions, baseline=baseline, reference=reference, raw=raw_eaf,
         )
         se = reader._se.window(
-            r0, r1, first, c1, at, eaf=read.values, exceptions=se_exceptions
+            r0, r1, first, c1, at, eaf=read.values, exceptions=se_exceptions, raw=raw_se
         )
         values = np.asarray(read.values)
+        out: dict[int, Column] = {}
         for j, col in enumerate(cols):
             out[col] = Column(
                 np.ascontiguousarray(z[:, j]),
@@ -110,7 +171,7 @@ def _band_columns(
                 np.ascontiguousarray(values[:, j]),
                 None if read.imputed is None else np.ascontiguousarray(read.imputed[:, j]),
             )
-    return out
+        yield out
 
 
 def read_columns(
@@ -128,7 +189,7 @@ def read_columns(
     width = int(reader._z.array.chunks[1])
     groups = chunk_groups(wanted, width)
     bands = bands_of(n_rows, row_unit(reader._z.array))
-    _fill(held, _bound(_band_columns, reader, groups), bands, workers)
+    _fill(held, _bound(_band_groups, reader, groups), bands, workers)
     return held
 
 
@@ -143,18 +204,28 @@ def _bound(
 
 def _fill(
     held: _Held[Any],
-    read: Callable[[tuple[int, int]], Any],
+    parts: Callable[[tuple[int, int]], Iterator[dict[int, Any]]],
     bands: list[tuple[int, int]],
     workers: int | None,
 ) -> None:
     """`held` filled band by band, each band in its place, then checked whole (`finished`).
+    `parts` reads a band's columns a chunk column group at a time.
 
     The first band is read here: it says each plane's dtype, and whether the planes spill.
-    Spilled, each other band is written into the files by the worker that read it
-    (`_Held.write`), and only the cells it wrote come back: a band's decoded columns never
-    cross a pipe, which the parent would read a page at a time (47 s of a 62-column hold on
-    the splice's staged release, opengwas/opengwasdb#599). Held in memory, each band is sent
-    back and put in place. `held` is closed if the read fails."""
+    Spilled, each other band is written into the files by the worker that read it, group by
+    group as it reads them (`_Held.write`), and only the cells it wrote come back: a band's
+    decoded columns never cross a pipe, which the parent would read a page at a time (47 s
+    of a 62-column hold on the splice's staged release, opengwas/opengwasdb#599), and a
+    worker holds one group's columns of its band, however many columns the hold holds. Held
+    in memory, each band is sent back whole and put in place. `held` is closed if the read
+    fails."""
+
+    def read(band: tuple[int, int]) -> dict[int, Any]:
+        out: dict[int, Any] = {}
+        for part in parts(band):
+            out.update(part)
+        return out
+
     try:
         if bands:
             held.put(bands[0][0], read(bands[0]))
@@ -162,7 +233,11 @@ def _fill(
         if held.spilled:
 
             def write(band: tuple[int, int]) -> dict[str, int]:
-                return held.write(band[0], read(band))
+                written: dict[str, int] = {}
+                for part in parts(band):
+                    for name, cells in held.write(band[0], part).items():
+                        written[name] = written.get(name, 0) + cells
+                return written
 
             for _, written in pooled(write, rest, workers):
                 held.count(written)
@@ -191,20 +266,20 @@ HELD_BYTES = 4 << 30
 #: mask (one byte) and a `variant_level` Analysis's `n` (`uint32`).
 COLUMN_ROW_BYTES = 4 + 4 + 4 + 1 + 4
 
+#: Bytes of decoded columns one hold may write to disk (``TMPDIR``): the splice's Increment
+#: asks 435 Analyses of 24.4 M rows whole, 180 GB, which one hold reads in one pass of the
+#: grid -- each chunk, and the 23.6 GB of EAF exceptions every band shares, read once a walk
+#: rather than once a batch (opengwas/opengwasdb#599).
+SPILL_BYTES = 256 << 30
 
-def hold_batch_columns(reader: DenseGridReader, workers: int | None = None) -> int:
-    """The most columns one hold reads together (a walk's batch, `digests._walk`): as many
-    as keep the bands it has decoded and not yet written -- `banded.window` of them a read,
-    on `banded.worker_count(workers)` processes, each `row_unit` rows of every column --
-    within `HELD_BYTES`, the memory a hold may keep. At least one. On the splice's staged
-    release (bands of 100,000 rows, 16 workers) that is 78 columns, where its Increment asks
-    435 whole (opengwas/opengwasdb#599); a walk of OGS-00011 asks 8."""
-    in_flight = (
-        banded.window(banded.worker_count(workers))
-        * row_unit(reader._z.array)
-        * COLUMN_ROW_BYTES
-    )
-    return max(1, HELD_BYTES // in_flight)
+
+def hold_batch_columns(reader: DenseGridReader) -> int:
+    """The most columns one hold reads together (a walk's batch, `digests._walk`): as many as
+    spill within `SPILL_BYTES`. A hold's memory does not bound it: one held in memory is
+    within `HELD_BYTES` whole, and a spilled one's workers each hold one chunk column group
+    of their band (`_fill`). At least one. On the splice's staged release that is 663
+    columns, where its Increment asks 435 whole; a walk of OGS-00011 asks 8."""
+    return max(1, SPILL_BYTES // (reader.n_variants * COLUMN_ROW_BYTES))
 
 
 class _Planes:
@@ -454,15 +529,16 @@ class HeldCodes(_Held[np.ndarray]):
 # ── n ────────────────────────────────────────────────────────────────────────
 
 
-def _band_n(array: Any, groups: list[tuple[int, int, list[int]]], band: tuple[int, int]) -> Any:
+def _band_n(
+    array: Any, groups: list[tuple[int, int, list[int]]], band: tuple[int, int]
+) -> Iterator[dict[int, np.ndarray]]:
+    """The `n` codes of rows `band` of each wanted column, a chunk column group at a time."""
     r0, r1 = band
     n_cols = int(array.shape[1])
-    out: dict[int, np.ndarray] = {}
-    for first, stop, cols in groups:
-        block = np.asarray(array[r0:r1, first : min(stop, n_cols)])
-        for col in cols:
-            out[col] = np.ascontiguousarray(block[:, col - first])
-    return out
+    for c0, c1, run in shard_runs(array, groups, n_cols):
+        block = np.asarray(array[r0:r1, c0:c1])
+        for _, _, cols in run:
+            yield {col: np.ascontiguousarray(block[:, col - c0]) for col in cols}
 
 
 def read_n_columns(

@@ -1372,7 +1372,7 @@ def _hold_batches(
         return []
     ids = [cast(str, _whole_analysis(asked[k])) for k in whole]
     column = _columns_of(q, ids)
-    capacity = _hold_capacity(q, workers)
+    capacity = _hold_capacity(q)
     distinct = {c for c in column.values() if c is not None}
     if capacity is None or len(distinct) <= capacity[0]:
         kept_until = max(whole[-1], max(top)) if top else whole[-1]
@@ -1435,7 +1435,7 @@ def _columns_of(q: Any, ids: Sequence[str]) -> dict[str, int | None]:
     return out
 
 
-def _hold_capacity(q: Any, workers: int | None) -> tuple[int, int] | None:
+def _hold_capacity(q: Any) -> tuple[int, int] | None:
     """The most columns one hold of `q`'s Dense grid reads together, and its chunks'
     column width; None where `q` has no Dense grid, and so holds nothing."""
     from ogquery.associations.dense import DenseGridReader
@@ -1444,7 +1444,7 @@ def _hold_capacity(q: Any, workers: int | None) -> tuple[int, int] | None:
     reader = getattr(dense if dense is not None else q, "_grid", None)
     if not isinstance(reader, DenseGridReader):
         return None
-    return hold_batch_columns(reader, workers), int(reader._z.array.chunks[1])
+    return hold_batch_columns(reader), int(reader._z.array.chunks[1])
 
 
 #: Bytes a worker asking and projecting a whole-Analysis answer takes of its own, per row of
