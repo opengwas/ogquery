@@ -9,4 +9,4 @@
   gains `chromosome_not_held` and `par_variant_on_y`; `judge_partner_request` takes an exact
   `window_bp`. `LDStore`'s answers, refusals and signatures are unchanged. On the HGDP+1kGP EUR
   Genotype Store, validating and resolving a 400,000-variant clump takes 1.99 s, each variant
-  parsed once, and a 3,020-variant clump over 22, Y and MT adds 0.02 s to `LDStore.clump`'s 0.09 s.
+  validated once, and a 3,020-variant clump over 22, Y and MT adds 0.02 s to `LDStore.clump`'s 0.09 s.

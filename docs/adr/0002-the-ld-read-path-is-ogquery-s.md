@@ -289,7 +289,9 @@ in one call. What passes between them is frozen dataclasses of plain values, pic
 Answers, reasons, order of checks and texts are `b1cd167`'s, with four exceptions: the rsID message
 names no endpoint; the API's load limits stay the API's; a refusal carries no store facts; and a
 store that is not CPRA-keyed is refused when described (`CpraNormalFormMismatch`), not per request.
-`RefusalReason` gains `chromosome_not_held` and `par_variant_on_y`.
+`RefusalReason` gains `chromosome_not_held` and `par_variant_on_y`. The HTTP body's shape stays
+ogdb-api's, whose pydantic models stay in front of `validate`: `validate` refuses a field the
+operation does not take, and a number sent as text, with an `InputError`.
 
 There is one copy of each rule: `query/requests.py` judges from `Limits`, which `limits_of` gives the
 reader path from its reader, so `LDStore` answers and refuses as before, texts included. A default

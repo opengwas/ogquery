@@ -226,6 +226,23 @@ def test_proxies_r2_is_0_8_when_left_out_and_never_none() -> None:
         operations.validate("proxies", {"variants": ONE[:1], "r2": None})
 
 
+@pytest.mark.parametrize(
+    "scores", [[1.0, None], ["NaN"], ["1.5"], [True], [1.0, True], [None]], ids=repr
+)
+def test_a_score_that_is_not_a_number_is_an_input_error(scores: list[Any]) -> None:
+    variants = [f"1:{600_001 + i}:T:A" for i in range(len(scores))]
+    with pytest.raises(InputError, match="scores: a list of numbers"):
+        operations.validate("clump", {"variants": variants, "scores": scores})
+
+
+@pytest.mark.parametrize("score", [math.nan, math.inf])
+def test_a_score_that_is_a_number_but_not_finite_is_judged_by_resolve(score: float) -> None:
+    request = operations.validate("clump", {"variants": ONE[:2], "scores": [1.0, score]})
+    with pytest.raises(Refusal) as refused:
+        operations.resolve(request, limits())
+    assert refused.value.reason is RefusalReason.INVALID
+
+
 def test_a_field_the_operation_does_not_take_is_an_input_error() -> None:
     with pytest.raises(InputError, match="scores"):
         operations.validate("matrix", {"variants": ONE[:1], "scores": [1.0]})

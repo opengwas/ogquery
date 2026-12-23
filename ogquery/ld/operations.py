@@ -11,8 +11,9 @@ processes, as the Data API does, or in one call, as a Local Source does:
 
 and `matrix`, `clump`, `proxies` and `reflookup` are the three composed. `Request`, `Limits` and
 `Resolved` are frozen dataclasses of plain values: each crosses a process by pickle or by JSON
-(`type(value)(**json.loads(...))`), and no stage repeats the one before it: a variant is parsed
-once, in `validate`, and `resolve` needs no open store.
+(`type(value)(**json.loads(...))`), and no stage repeats the one before it: a variant is
+validated once, in `validate` (the reader still parses a key it does not hold, to refuse a
+swapped one), and `resolve` needs no open store.
 
 `validate` judges the request alone: its variants canonical, distinct CPRAs (`chr1` is `1`, and
 alleles are upper-cased), a `fill` that is finite, and each operation's own fields. `resolve`
@@ -175,17 +176,25 @@ def _number(request: Mapping[str, Any], name: str) -> float | None:
 
 
 def _scores(values: Any) -> tuple[float, ...]:
-    """A clump's scores as floats; whether there is one finite score ≥ 0 per variant is judged
-    with the store's limits (`resolve`), as the Data API judges it."""
+    """A clump's scores as floats, each a number: None, text and a bool are refused here, as the
+    Data API refuses them. Whether there is one finite score ≥ 0 per variant is judged with the
+    store's limits (`resolve`), as the Data API judges it, so a float NaN or infinity passes.
+
+    The dtype numpy infers says whether every score is a number: an integer or a float, never
+    an object (a None among them), a string or a bool. A bool among floats is coerced, so a list
+    is also searched for one."""
+    refused = "scores: a list of numbers, one per variant"
     if isinstance(values, str) or not isinstance(values, Sequence | np.ndarray) or not len(values):
-        raise InputError("scores: a list of numbers, one per variant")
+        raise InputError(refused)
     try:
-        scores = np.asarray(values, dtype=np.float64)
+        scores = np.asarray(values)
     except (TypeError, ValueError):
-        raise InputError("scores: a list of numbers, one per variant") from None
-    if scores.ndim != 1:
-        raise InputError("scores: a list of numbers, one per variant")
-    return tuple(scores.tolist())
+        raise InputError(refused) from None
+    if scores.ndim != 1 or scores.dtype.kind not in "iuf":
+        raise InputError(refused)
+    if not isinstance(values, np.ndarray) and any(isinstance(v, bool | np.bool_) for v in values):
+        raise InputError(refused)
+    return tuple(scores.astype(np.float64).tolist())
 
 
 def _cpras(values: Sequence[Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
