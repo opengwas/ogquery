@@ -1286,6 +1286,12 @@ def _walk(
     tiers = SharedTiers()
     kept_n = KeptN()
     upcoming = list(holds)
+    # Each run of a tier's per-Analysis top hits asked on workers (`_Answering`), forked as
+    # its first is asked: the tier's whole-release question before it has read the tier and
+    # its `n` here (`sharing`, `keeping_n`), and each worker inherits them.
+    slice_runs = [run for run in _runs([k for k, x in enumerate(asked) if _top_hit_slice(x)])
+                  if len(run) > 1]
+    slicing: _Answering | None = None
     # The exceptions every hold's bands share, read once a walk where it holds more than
     # once (`KeptExceptions`).
     kept_exceptions = _kept_exceptions(q, holds)
@@ -1320,8 +1326,18 @@ def _walk(
                             )
                             stack.callback(answering.close)
                         open_holds.append((batch, stack, holding))
+                    if slice_runs and k == slice_runs[0][0]:
+                        slicing = _Answering(
+                            asked, slice_runs.pop(0), projector, owned,
+                            banded.worker_count(workers),
+                        )
                     if answering is not None and k in answering:
                         found = answering.take(k)
+                    elif slicing is not None and k in slicing:
+                        found = slicing.take(k)
+                        if slicing.done:
+                            slicing.close()
+                            slicing = None
                     else:
                         try:
                             answer = question.ask()
@@ -1348,10 +1364,23 @@ def _walk(
                     projected = own = None
                 answer = None
     finally:
+        if slicing is not None:
+            slicing.close()
         tiers.close()
         kept_n.clear()
         if kept_exceptions is not None:
             kept_exceptions.close()
+
+
+def _runs(ks: list[int]) -> list[list[int]]:
+    """`ks` (ascending) cut into runs of consecutive positions."""
+    runs: list[list[int]] = []
+    for k in ks:
+        if runs and k == runs[-1][-1] + 1:
+            runs[-1].append(k)
+        else:
+            runs.append([k])
+    return runs
 
 
 def _kept_exceptions(q: Any, holds: Sequence[_HoldBatch]) -> KeptExceptions | None:
@@ -1512,6 +1541,7 @@ class _Answering:
         workers: int,
     ) -> None:
         self._ks = list(ks)
+        self._asked = frozenset(self._ks)
         self._last = self._ks[-1] if self._ks else -1
         self._directory = tempfile.mkdtemp(prefix="ogquery-answers-")
         parent = os.getpid()
@@ -1540,7 +1570,12 @@ class _Answering:
         )
 
     def __contains__(self, k: object) -> bool:
-        return k in self._ks
+        return k in self._asked
+
+    @property
+    def done(self) -> bool:
+        """Whether every question has been taken."""
+        return self._results is None
 
     def take(self, k: int) -> tuple[Any, Any]:
         """Question `k`'s answer: `(projected, own)`, as the walk yields it."""
@@ -1585,6 +1620,13 @@ def _derive(answer: Any) -> None:
 def _top_hit(question: Question) -> bool:
     """Whether a question is a ``shapes`` ``top_hits/...`` one (`_walk` keeps their `n`)."""
     return question.section == "shapes" and question.name.startswith("top_hits/")
+
+
+def _top_hit_slice(question: Question) -> bool:
+    """Whether a question is one Analysis's top hits in a tier --
+    ``top_hits/<threshold>/<analysis_id>/<flag>`` -- which `_walk` asks on workers, a run of
+    a tier's at a time, once the tier's whole-release question has read it here."""
+    return _top_hit(question) and question.name.count("/") == 3
 
 
 def _whole_analysis(question: Question) -> str | None:

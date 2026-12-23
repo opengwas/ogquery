@@ -881,6 +881,9 @@ def test_a_walk_asks_a_hold_s_whole_analyses_on_workers_in_order(
 
     monkeypatch.setattr(digests, "taken", counting)
     monkeypatch.setattr(digests, "_answer_workers", lambda q, workers: 2)
+    # The whole Analyses' answers alone are handed: a tier's per-Analysis top hits are
+    # asked here (their own test asks them on workers).
+    monkeypatch.setattr(digests, "_top_hit_slice", lambda question: False)
     together = list(digests.projected_answers(regrouped, reference, workers=4))
 
     whole = [a for a in together if a.section == "shapes" and a.name.startswith("analysis/")]
@@ -1191,3 +1194,37 @@ def test_a_projected_walk_reads_its_variant_table_on_workers(
         assert sorted(mine) == sorted(theirs)
         for column in mine:
             assert _same(mine[column], theirs[column]), column
+
+
+# ── a tier's per-Analysis top hits asked on workers (round 11) ───────────────
+
+
+@needs_fork
+def test_a_walk_asks_a_tier_s_per_analysis_top_hits_on_workers(
+    regrouped: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each run of one tier's per-Analysis top-hit questions is asked on the walk's workers,
+    forked once the tier's whole-release question has read the tier here, and taken in
+    question order: the answers, and their order, those asked in this process give."""
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+        facade = type(q)
+    alone = list(digests.projected_answers(regrouped, reference, workers=1))
+
+    seen = tmp_path / "pids"
+    seen.mkdir()
+    real = facade.top_hits
+
+    def top_hits(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("analysis_id") in reference.ids:  # not a refusal's absent Analysis
+            (seen / f"{os.getpid()}-{kwargs['analysis_id']}-{kwargs['threshold']}").touch()
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(facade, "top_hits", top_hits)
+    together = list(digests.projected_answers(regrouped, reference, workers=4))
+
+    pids = {int(p.name.split("-")[0]) for p in seen.iterdir()}
+    assert pids, "the walk asks per-Analysis top hits"
+    assert os.getpid() not in pids, pids
+    assert [(a.section, a.name) for a in together] == [(a.section, a.name) for a in alone]
+    assert digests.array_differences(_arrays(alone), _arrays(together)) == []
