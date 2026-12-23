@@ -235,6 +235,7 @@ def judge_partner_request(
     far_bp: int,
     t_partner: float,
     store: str,
+    window_bp: float | None = None,
 ) -> Decision:
     """Answered or refused, for `clump` and `proxies`, which read the Partner Rows (ld-store §9).
 
@@ -247,12 +248,17 @@ def judge_partner_request(
     the missing component. `store` is where the store is, and the refusal names it: a user with
     two stores needs to know which one refused, and the way out is either a threshold this one
     supports or one derived at a lower Partner Threshold (§9).
+
+    `window_bp` is the window in bp when the caller holds it exactly, as a default capped at
+    `far_bp` is (`ogquery.ld.operations`; ogquery#80): kb × 1,000 in floating point falls a few
+    ulps short of some far_bp (1,001, 2,031, 8,002), and a pair at far_bp would be dropped. Unset,
+    the window is kb × 1,000. `kb` is still what a refusal of a window that is no distance names.
     """
     if not (math.isfinite(kb) and kb >= 0):
         return _invalid(r2, kb)
     return _judged_window(
         r2=r2,
-        window=kb * 1000,
+        window=kb * 1000 if window_bp is None else window_bp,
         t_far=t_far,
         near_bp=near_bp,
         far_bp=far_bp,
