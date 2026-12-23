@@ -72,6 +72,7 @@ opengwasdb passes `query_store`, which also reads a 0.2.x release's Variant Tabl
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import math
 import os
@@ -685,12 +686,14 @@ class _Projector:
         variants: Mapping[int, Mapping[str, Any]] | None,
         analyses: dict[int, dict[str, str]],
         packed: tuple[np.ndarray, np.ndarray] | None = None,
+        workers: int | None = None,
     ) -> None:
         """`packed`, a Variant Axis's keys as its sidecar stores them (`packed_keys`), maps
-        every row of the axis in place of `variants`' key column: no key made a `str`."""
+        every row of the axis in place of `variants`' key column: no key made a `str`. Its
+        rows are mapped a slice at a time on `workers` processes (`_looked_up`)."""
         self.reference = reference
         if packed is not None:
-            self.variants = VariantKeys.of_mapping(reference.variants).lookup_packed(*packed)
+            self.variants = _looked_up(VariantKeys.of_mapping(reference.variants), packed, workers)
         elif variants is None:
             raise ValueError("a projection maps a variant table or an axis's packed keys")
         elif isinstance(variants, VariantColumns):
@@ -1283,6 +1286,12 @@ def _walk(
     tiers = SharedTiers()
     kept_n = KeptN()
     upcoming = list(holds)
+    # Each run of a tier's per-Analysis top hits asked on workers (`_Answering`), forked as
+    # its first is asked: the tier's whole-release question before it has read the tier and
+    # its `n` here (`sharing`, `keeping_n`), and each worker inherits them.
+    slice_runs = [run for run in _runs([k for k, x in enumerate(asked) if _top_hit_slice(x)])
+                  if len(run) > 1]
+    slicing: _Answering | None = None
     # The exceptions every hold's bands share, read once a walk where it holds more than
     # once (`KeptExceptions`).
     kept_exceptions = _kept_exceptions(q, holds)
@@ -1317,8 +1326,18 @@ def _walk(
                             )
                             stack.callback(answering.close)
                         open_holds.append((batch, stack, holding))
+                    if slice_runs and k == slice_runs[0][0]:
+                        slicing = _Answering(
+                            asked, slice_runs.pop(0), projector, owned,
+                            banded.worker_count(workers),
+                        )
                     if answering is not None and k in answering:
                         found = answering.take(k)
+                    elif slicing is not None and k in slicing:
+                        found = slicing.take(k)
+                        if slicing.done:
+                            slicing.close()
+                            slicing = None
                     else:
                         try:
                             answer = question.ask()
@@ -1345,10 +1364,23 @@ def _walk(
                     projected = own = None
                 answer = None
     finally:
+        if slicing is not None:
+            slicing.close()
         tiers.close()
         kept_n.clear()
         if kept_exceptions is not None:
             kept_exceptions.close()
+
+
+def _runs(ks: list[int]) -> list[list[int]]:
+    """`ks` (ascending) cut into runs of consecutive positions."""
+    runs: list[list[int]] = []
+    for k in ks:
+        if runs and k == runs[-1][-1] + 1:
+            runs[-1].append(k)
+        else:
+            runs.append([k])
+    return runs
 
 
 def _kept_exceptions(q: Any, holds: Sequence[_HoldBatch]) -> KeptExceptions | None:
@@ -1509,6 +1541,7 @@ class _Answering:
         workers: int,
     ) -> None:
         self._ks = list(ks)
+        self._asked = frozenset(self._ks)
         self._last = self._ks[-1] if self._ks else -1
         self._directory = tempfile.mkdtemp(prefix="ogquery-answers-")
         parent = os.getpid()
@@ -1537,7 +1570,12 @@ class _Answering:
         )
 
     def __contains__(self, k: object) -> bool:
-        return k in self._ks
+        return k in self._asked
+
+    @property
+    def done(self) -> bool:
+        """Whether every question has been taken."""
+        return self._results is None
 
     def take(self, k: int) -> tuple[Any, Any]:
         """Question `k`'s answer: `(projected, own)`, as the walk yields it."""
@@ -1582,6 +1620,13 @@ def _derive(answer: Any) -> None:
 def _top_hit(question: Question) -> bool:
     """Whether a question is a ``shapes`` ``top_hits/...`` one (`_walk` keeps their `n`)."""
     return question.section == "shapes" and question.name.startswith("top_hits/")
+
+
+def _top_hit_slice(question: Question) -> bool:
+    """Whether a question is one Analysis's top hits in a tier --
+    ``top_hits/<threshold>/<analysis_id>/<flag>`` -- which `_walk` asks on workers, a run of
+    a tier's at a time, once the tier's whole-release question has read it here."""
+    return _top_hit(question) and question.name.count("/") == 3
 
 
 def _whole_analysis(question: Question) -> str | None:
@@ -1846,6 +1891,82 @@ def projected_answers(
     return _projected_answers(path, reference, query, workers, reference_ns)
 
 
+#: Rows of a projected walk's variant table one worker reads at a time (`_in_slices`): its
+#: keys mapped onto the reference, or its kept rows' columns read from the sidecars.
+TABLE_ROWS = 1 << 20
+
+
+def _in_slices(read: Callable[[int, int], Any], n: int, workers: int | None) -> Iterator[Any]:
+    """``read(lo, hi)`` of each slice of `TABLE_ROWS` of `n` rows, in order: on the walk's
+    workers (`banded.pooled`), each handed back through a file (`hand`), or here where the
+    workers cannot fork. The parent's thread would otherwise read the whole variant table
+    alone: 130 s of the splice's staged release walked on a quiet host, 620 s on a loaded
+    one, with every worker idle (opengwas/opengwasdb#599)."""
+    bands = banded.bands_of(n, TABLE_ROWS)
+    parent = os.getpid()
+    directory = tempfile.mkdtemp(prefix="ogquery-table-")
+
+    def work(band: banded.Band) -> Any:
+        value = read(*band)
+        return value if os.getpid() == parent else hand(value, directory)
+
+    try:
+        for _, value in banded.pooled(work, bands, workers):
+            yield taken(value) if isinstance(value, Handed) else value
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def _looked_up(
+    keys: VariantKeys, packed: tuple[np.ndarray, np.ndarray], workers: int | None
+) -> np.ndarray:
+    """`keys.lookup_packed(*packed)`, a slice of rows at a time (`_in_slices`): the keys'
+    index built here, once, and each worker's searches made against it."""
+    data, offsets = packed
+    n = len(offsets) - 1
+    keys.prepare()
+
+    def read(lo: int, hi: int) -> np.ndarray:
+        first, stop = int(offsets[lo]), int(offsets[hi])
+        return keys.lookup_packed(data[first:stop], offsets[lo : hi + 1] - first)
+
+    out = np.full(max(n, 0), -1, dtype=np.int64)
+    at = 0
+    for found in _in_slices(read, n, workers):
+        out[at : at + len(found)] = found
+        at += len(found)
+    return out
+
+
+def _variant_columns_in_slices(
+    axis: Any, rows: np.ndarray, space: IndexSpace, workers: int | None
+) -> VariantColumns:
+    """`axis.variant_columns_of(rows)`, a slice of rows at a time (`_in_slices`), each
+    slice's columns put in place as it comes: every row's value is read alone, from the
+    sidecars, so the slices joined are the table read whole."""
+    if len(rows) == 0:
+        return cast(VariantColumns, axis.variant_columns_of(rows, expect_space=space))
+
+    def read(lo: int, hi: int) -> VariantColumns:
+        return cast(VariantColumns, axis.variant_columns_of(rows[lo:hi], expect_space=space))
+
+    columns: dict[str, np.ndarray] = {}
+    text: frozenset[str] = frozenset()
+    at = 0
+    for part in _in_slices(read, len(rows), workers):
+        if not columns:
+            text = part.text
+            columns = {
+                name: np.empty(len(rows), dtype=values.dtype)
+                for name, values in part.columns.items()
+            }
+        for name, values in part.columns.items():
+            columns[name][at : at + len(values)] = values
+        at += len(part)
+        part = None
+    return VariantColumns(rows, columns, text=text)
+
+
 def _projected_answers(
     path: str | Path,
     reference: Reference,
@@ -1861,11 +1982,11 @@ def _projected_answers(
         if packed is not None:
             # Each row mapped by its packed key, and only the rows the reference keeps read
             # as columns: the variant table is the reference's rows (opengwas/opengwasdb#599).
-            projector = _Projector(reference, None, own_analyses, packed=packed)
+            projector = _Projector(reference, None, own_analyses, packed=packed, workers=workers)
             del packed
             space = axis.index_space
-            kept = axis.variant_columns_of(
-                np.flatnonzero(projector.variants >= 0), expect_space=space
+            kept = _variant_columns_in_slices(
+                axis, np.flatnonzero(projector.variants >= 0), space, workers
             )
             variants, analyses = projector.tables(kept, own_analyses)
             del kept
@@ -2082,6 +2203,11 @@ def _array_fields_differing(
     return out
 
 
+#: Rows of two arrays `array_differences` compares at a time: each block's masks and float64
+#: pairs stay in cache, and nothing a whole array long is allocated.
+COMPARED_ROWS = 1 << 16
+
+
 def _bits_agree(a: np.ndarray, b: np.ndarray) -> bool:
     """Whether `a` and `b` hold the same bytes, as a Rho answer must (ADR 0109 §8b)."""
     if a.dtype != b.dtype or a.shape != b.shape:
@@ -2110,62 +2236,186 @@ def _finite_pairs(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]
     return a[finite], b[finite]
 
 
+def _float_blocks(
+    a: np.ndarray, b: np.ndarray
+) -> Iterator[tuple[np.ndarray, np.ndarray, bool]]:
+    """Two float arrays of one shape, flattened, `COMPARED_ROWS` at a time, each block with
+    whether its two halves hold the same bytes: one dtype, every value's bits alike."""
+    fa, fb = a.reshape(-1), b.reshape(-1)
+    width = a.itemsize if a.dtype == b.dtype and a.itemsize in (2, 4, 8) else 0
+    for lo in range(0, fa.size, COMPARED_ROWS):
+        x, y = fa[lo : lo + COMPARED_ROWS], fb[lo : lo + COMPARED_ROWS]
+        same = bool(width) and np.array_equal(x.view(f"u{width}"), y.view(f"u{width}"))
+        yield x, y, same
+
+
 def _logit_agree(a: np.ndarray, b: np.ndarray, tolerance: float) -> bool:
     """Whether frequencies `a` and `b` agree within `tolerance` in logit (ADR 0109 §5 / D2).
 
     The special-value rules are `_finite_pairs`'; 0 and 1 agree only with the same value; a
     finite value outside [0, 1] agrees with nothing, tested in the array's own dtype before
     any widening, so a value just above 1 cannot round onto it. A float wider than float64
-    is never compared (it differs), and neither is a dtype that is not floating."""
+    is never compared (it differs), and neither is a dtype that is not floating.
+
+    Compared a block at a time (`_float_blocks`): a block whose bytes are alike agrees but
+    for a finite value outside [0, 1]; in any other, a pair of equal values is 0 apart in
+    logit, so only the pairs that differ are taken to logit."""
     if a.dtype.kind != "f" or b.dtype.kind != "f" or max(a.itemsize, b.itemsize) > 8:
         return False
-    pairs = _finite_pairs(a, b)
-    if pairs is None:
+    if a.shape != b.shape:
         return False
-    x, y = pairs
-    if np.any((x < 0) | (x > 1) | (y < 0) | (y > 1)):
-        return False
-    x, y = x.astype("float64"), y.astype("float64")
-    inside = (x > 0) & (x < 1) & (y > 0) & (y < 1)
-    if not np.array_equal(x[~inside], y[~inside]):
-        return False
-    gap = np.abs(codec.logit(x[inside]) - codec.logit(y[inside]))
-    return bool(np.all(gap <= tolerance))
+    for x, y, same in _float_blocks(a, b):
+        if same:
+            if np.any(((x < 0) | (x > 1)) & np.isfinite(x)):
+                return False
+            continue
+        pairs = _finite_pairs(x, y)
+        if pairs is None:
+            return False
+        u, v = pairs
+        if np.any((u < 0) | (u > 1) | (v < 0) | (v > 1)):
+            return False
+        u, v = u.astype("float64"), v.astype("float64")
+        inside = (u > 0) & (u < 1) & (v > 0) & (v < 1)
+        if not np.array_equal(u[~inside], v[~inside]):
+            return False
+        apart = inside & (u != v)
+        gap = np.abs(codec.logit(u[apart]) - codec.logit(v[apart]))
+        if not np.all(gap <= tolerance):
+            return False
+    return True
 
 
 def _arrays_agree(a: np.ndarray, b: np.ndarray, tolerance: float) -> bool:
+    """Whether `a` and `b` agree (`array_differences`): compared a block of `COMPARED_ROWS`
+    at a time, in numpy, so nothing a whole array long is made."""
     if a.shape != b.shape:
         return False
     if a.dtype.kind == "f" and b.dtype.kind == "f":
-        pairs = _finite_pairs(a, b)
-        if pairs is None:
-            return False
-        return bool(np.all(np.abs(pairs[0].astype("float64") - pairs[1]) <= tolerance))
+        for x, y, same in _float_blocks(a, b):
+            if same:
+                continue
+            pairs = _finite_pairs(x, y)
+            if pairs is None:
+                return False
+            if not np.all(np.abs(pairs[0].astype("float64") - pairs[1]) <= tolerance):
+                return False
+        return True
     if a.dtype.kind == "O" or b.dtype.kind == "O":
         texts = _texts_agree(a, b)
         if texts is not None:
             return texts
         return all(_values_equal(x, y) for x, y in zip(a.ravel(), b.ravel(), strict=True))
-    return bool(np.array_equal(a, b))
+    fa, fb = a.reshape(-1), b.reshape(-1)
+    return all(
+        np.array_equal(fa[lo : lo + COMPARED_ROWS], fb[lo : lo + COMPARED_ROWS])
+        for lo in range(0, fa.size, COMPARED_ROWS)
+    )
 
 
 #: The types `_texts_agree` compares as whole arrays.
 _TEXT_TYPES = frozenset({str, type(None)})
 
+#: The distinct objects `_TextObjects` checks one by one before it checks every element.
+_DISTINCT_TEXTS = 64
+
+#: The distinct objects `_TextObjects.codes` codes a pass each over the pointers asked, rather
+#: than by a search: an answer's labels are two to five.
+_CODED_BY_PASSES = 8
+
+
+def _object_pointers(values: np.ndarray) -> np.ndarray:
+    """The address of each element of a C-contiguous 1-D object array, as an integer: a view
+    of the array's own buffer, valid while `values` is alive. Two equal addresses are one
+    object."""
+    if values.size == 0:
+        return np.empty(0, dtype=np.uintp)
+    buffer = (ctypes.c_char * values.nbytes).from_address(values.ctypes.data)
+    return np.frombuffer(buffer, dtype=np.uintp)
+
+
+class _TextObjects:
+    """Whether blocks of an object array hold `str` and None alone, and a code for each
+    element's value. An answer's labels are a few objects repeated (`STATUS_LABELS`), so each
+    distinct object is checked once, by its address, and given the code of its value in
+    `codes` (shared by the two arrays compared: equal values, one code). An array of more
+    distinct objects than `_DISTINCT_TEXTS` -- a variant table's names -- has every
+    element's type checked, and gives no codes."""
+
+    def __init__(self, codes: dict[Any, int]) -> None:
+        self._known = np.empty(0, dtype=np.uintp)
+        self._codes = np.empty(0, dtype=np.int64)
+        self._of = codes
+        self._every = False
+
+    def hold_text(self, values: np.ndarray, pointers: np.ndarray, lo: int, hi: int) -> bool:
+        if self._every:
+            return set(map(type, values[lo:hi].tolist())) <= _TEXT_TYPES
+        block = pointers[lo:hi]
+        unseen = np.ones(len(block), dtype=bool)
+        for known in self._known.tolist():  # at most `_DISTINCT_TEXTS`, a pass each
+            unseen &= block != known
+        unknown = np.flatnonzero(unseen)
+        if not len(unknown):
+            return True
+        found, first = np.unique(block[unknown], return_index=True)
+        if len(found) + len(self._known) > _DISTINCT_TEXTS:
+            self._every = True
+            return self.hold_text(values, pointers, lo, hi)
+        objects = values[lo + unknown[first]].tolist()
+        if not set(map(type, objects)) <= _TEXT_TYPES:
+            return False
+        codes = np.asarray([self._of.setdefault(o, len(self._of)) for o in objects], np.int64)
+        merged = np.concatenate([self._known, found])
+        order = np.argsort(merged, kind="stable")
+        self._known, self._codes = merged[order], np.concatenate([self._codes, codes])[order]
+        return True
+
+    def codes(self, pointers: np.ndarray) -> np.ndarray | None:
+        """The code of each of `pointers`' values (each checked by `hold_text`), or None
+        where this array's elements are checked one by one."""
+        if self._every:
+            return None
+        if len(self._known) > _CODED_BY_PASSES:
+            return self._codes[np.searchsorted(self._known, pointers)]
+        out = np.empty(len(pointers), dtype=np.int64)
+        for known, code in zip(self._known.tolist(), self._codes.tolist(), strict=True):
+            out[pointers == known] = code
+        return out
+
 
 def _texts_agree(a: np.ndarray, b: np.ndarray) -> bool | None:
     """`_values_equal` of every pair, for two object arrays of `str` and None alone -- a
-    variant table's names, an answer's labels -- as whole arrays, in numpy's loop rather than
-    a Python call a pair (215 s of a splice proof's walk, opengwas/opengwasdb#599). None
-    where either holds anything else -- `np.str_`, bytes, a number, NaN -- which
-    `_values_equal` compares pair by pair. The rule is the same: of two such values, equal
-    ones are of one type (None is equal to None alone), and neither is NaN."""
-    if a.dtype.kind != "O" or b.dtype.kind != "O":
+    variant table's names, an answer's labels -- in numpy, a block of `COMPARED_ROWS` at a
+    time, rather than a Python call a pair (215 s of a splice proof's walk,
+    opengwas/opengwasdb#599). None where either holds anything else -- `np.str_`, bytes, a
+    number, NaN -- which `_values_equal` compares pair by pair. The rule is the same: of two
+    such values, equal ones are of one type (None is equal to None alone), and neither is
+    NaN. A pair of one object is equal; any other pair is compared by its values' codes
+    (`_TextObjects`), or as values."""
+    if a.dtype.kind != "O" or b.dtype.kind != "O" or a.shape != b.shape:
         return None
-    for values in (a, b):
-        if not set(map(type, values.ravel().tolist())) <= _TEXT_TYPES:
+    fa, fb = np.ascontiguousarray(a).reshape(-1), np.ascontiguousarray(b).reshape(-1)
+    pa, pb = _object_pointers(fa), _object_pointers(fb)
+    codes: dict[Any, int] = {}
+    texts_a, texts_b = _TextObjects(codes), _TextObjects(codes)
+    for lo in range(0, fa.size, COMPARED_ROWS):
+        hi = lo + COMPARED_ROWS
+        if not (texts_a.hold_text(fa, pa, lo, hi) and texts_b.hold_text(fb, pb, lo, hi)):
             return None
-    return bool(np.all(a == b))
+        block_a, block_b = pa[lo:hi], pb[lo:hi]
+        if np.array_equal(block_a, block_b):
+            continue
+        code_a, code_b = texts_a.codes(block_a), texts_b.codes(block_b)
+        if code_a is None or code_b is None:
+            apart = lo + np.flatnonzero(block_a != block_b)
+            agree = bool(np.all(fa[apart] == fb[apart]))
+        else:
+            agree = bool(np.array_equal(code_a, code_b))
+        if not agree:
+            # A pair of texts that differ: `_values_equal` finds it too, whatever follows.
+            return False
+    return True
 
 
 def _values_equal(a: Any, b: Any) -> bool:

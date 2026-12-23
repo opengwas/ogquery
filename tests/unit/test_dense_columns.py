@@ -881,6 +881,9 @@ def test_a_walk_asks_a_hold_s_whole_analyses_on_workers_in_order(
 
     monkeypatch.setattr(digests, "taken", counting)
     monkeypatch.setattr(digests, "_answer_workers", lambda q, workers: 2)
+    # The whole Analyses' answers alone are handed: a tier's per-Analysis top hits are
+    # asked here (their own test asks them on workers).
+    monkeypatch.setattr(digests, "_top_hit_slice", lambda question: False)
     together = list(digests.projected_answers(regrouped, reference, workers=4))
 
     whole = [a for a in together if a.section == "shapes" and a.name.startswith("analysis/")]
@@ -1137,3 +1140,133 @@ def test_a_walk_of_several_holds_reads_the_exceptions_once(
         assert not again, f"a hold reads a column's chunk twice, e.g. {again[:3]}"
     assert [(a.section, a.name) for a in batched] == [(a.section, a.name) for a in one]
     assert digests.array_differences(_arrays(one), _arrays(batched)) == []
+
+
+# ── a projected walk's variant table read on workers (round 11) ──────────────
+
+
+@needs_fork
+def test_a_projected_walk_reads_its_variant_table_on_workers(
+    regrouped: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The variant table a projected walk yields first is read on the walk's workers, in
+    slices of rows (`digests.TABLE_ROWS`) -- each row's key mapped onto the reference, and
+    the kept rows' columns read from the sidecars -- and joined here: the same table, and
+    the same answers, as read in this process."""
+    from ogquery.variant_axis import VariantAxis
+    from ogquery.variant_keys import VariantKeys
+
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+    alone = list(digests.projected_answers(regrouped, reference, workers=1))
+
+    seen = tmp_path / "pids"
+    seen.mkdir()
+
+    def recorded(real: Any, kind: str) -> Any:
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            (seen / f"{kind}-{os.getpid()}-{threading.get_ident()}").touch()
+            return real(*args, **kwargs)
+
+        return spy
+
+    monkeypatch.setattr(
+        VariantAxis, "variant_columns_of", recorded(VariantAxis.variant_columns_of, "columns")
+    )
+    monkeypatch.setattr(
+        VariantKeys, "lookup_packed", recorded(VariantKeys.lookup_packed, "keys")
+    )
+    monkeypatch.setattr(digests, "TABLE_ROWS", 40)
+    together = list(digests.projected_answers(regrouped, reference, workers=4))
+
+    def pids(kind: str) -> set[int]:
+        return {int(p.name.split("-")[1]) for p in seen.iterdir() if p.name.startswith(kind)}
+
+    # The walk's own first row is read here; the table's rows on workers.
+    assert len(pids("columns") - {os.getpid()}) >= 2, pids("columns")
+    assert len(pids("keys") - {os.getpid()}) >= 2, pids("keys")
+    assert os.getpid() not in pids("keys")
+    assert [(a.section, a.name) for a in together] == [(a.section, a.name) for a in alone]
+    assert digests.array_differences(_arrays(alone), _arrays(together)) == []
+    for name in ("variants_table",):
+        mine = next(a.answer for a in together if a.name == name)
+        theirs = next(a.answer for a in alone if a.name == name)
+        assert sorted(mine) == sorted(theirs)
+        for column in mine:
+            assert _same(mine[column], theirs[column]), column
+
+
+# ── a tier's per-Analysis top hits asked on workers (round 11) ───────────────
+
+
+@needs_fork
+def test_a_walk_asks_a_tier_s_per_analysis_top_hits_on_workers(
+    regrouped: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each run of one tier's per-Analysis top-hit questions is asked on the walk's workers,
+    forked once the tier's whole-release question has read the tier here, and taken in
+    question order: the answers, and their order, those asked in this process give."""
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+        facade = type(q)
+    alone = list(digests.projected_answers(regrouped, reference, workers=1))
+
+    seen = tmp_path / "pids"
+    seen.mkdir()
+    real = facade.top_hits
+
+    def top_hits(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("analysis_id") in reference.ids:  # not a refusal's absent Analysis
+            (seen / f"{os.getpid()}-{kwargs['analysis_id']}-{kwargs['threshold']}").touch()
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(facade, "top_hits", top_hits)
+    together = list(digests.projected_answers(regrouped, reference, workers=4))
+
+    pids = {int(p.name.split("-")[0]) for p in seen.iterdir()}
+    assert pids, "the walk asks per-Analysis top hits"
+    assert os.getpid() not in pids, pids
+    assert [(a.section, a.name) for a in together] == [(a.section, a.name) for a in alone]
+    assert digests.array_differences(_arrays(alone), _arrays(together)) == []
+
+
+def test_a_hold_reads_the_kept_exceptions_of_its_own_column_groups(
+    regrouped: Path, serial: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exceptions a walk keeps are kept by chunk column group: a later hold reads the
+    entries of its own groups' columns, never every held column's. The planes are chunked a
+    column wide here, so each column is a group of its own."""
+    _with_se_exceptions(regrouped)
+    group = zarr.open_group(str(regrouped / "dense" / "data.zarr"), mode="r+")
+    for name in ("z", "se", "eaf", "r2_pred"):
+        if name in group:
+            _rewrite(group, name, np.asarray(group[name][:]), (ROWS, 1))
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+        grid = q._dense._grid
+        n_analyses = grid.n_analyses
+        width = int(grid._z.array.chunks[1])
+        per_column = grid.n_variants * dense_columns.COLUMN_ROW_BYTES
+    monkeypatch.setattr(dense_columns, "SPILL_BYTES", 2 * per_column)
+    found: list[tuple[set[int], set[int]]] = []
+    holding: list[set[int]] = []
+    real = dense_columns.KeptExceptions.band
+    real_read = dense_columns.read_columns
+
+    def read_columns(reader: Any, cols: Any, **kwargs: Any) -> Any:
+        holding.append({int(c) // width for c in cols})
+        return real_read(reader, cols, **kwargs)
+
+    def band(self: Any, *args: Any) -> Any:
+        tables = real(self, *args)
+        got = {int(p) % n_analyses // width for t in tables if t is not None for p in t.index}
+        found.append((holding[-1], got))
+        return tables
+
+    monkeypatch.setattr(dense_columns, "read_columns", read_columns)
+    monkeypatch.setattr(dense_columns.KeptExceptions, "band", band)
+    for _ in digests.projected_answers(regrouped, reference):
+        pass
+    assert found and all(len(held) < n_analyses for held, _ in found), found
+    for held, got in found:
+        assert got <= held, (held, got)

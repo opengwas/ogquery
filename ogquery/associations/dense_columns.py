@@ -132,7 +132,7 @@ def _band_groups(
     r0, r1 = band
     eaf = reader._eaf
     exceptions, se_exceptions = (
-        _exceptions_of(reader, band) if kept is None else kept.band(reader, band)
+        _exceptions_of(reader, band) if kept is None else kept.band(reader, band, groups)
     )
     baseline, reference = eaf.band_baseline(r0, r1)
     for c0, c1, run in shard_runs(reader._z.array, groups, reader.n_analyses):
@@ -163,37 +163,54 @@ class KeptExceptions:
     A band's exceptions are every column's (`exceptions_between`): on the splice's staged
     release the EAF table is 2.02 B entries, which each of the Increment's 14 holds read
     again, 40 GB a hold against 1.4 GB of its planes (opengwas/opengwasdb#599). The first
-    hold to read a band keeps the entries at `cols` alone, about an eighth of them there, in
-    a file of its own; each later hold reads that file. A band's file is written whole, by
-    the one process that reads the band, and renamed into place, so a hold never reads
-    part of one. The files are removed when the walk ends (`close`). Kept or read, a band's
-    lookups find the same entries: the answers are the same."""
+    hold to read a band keeps the entries at `cols` alone, in a file for each chunk column
+    group of them, and each later hold reads its own groups' files: the Increment's columns
+    hold most of the table's entries, 13 GB kept, which a hold of 64 of 435 columns would
+    otherwise read whole. A band's files are each written whole and renamed into place, by
+    the one process that reads the band, and the band marked kept last, so a hold never
+    reads part of one. The files are removed when the walk ends (`close`). Kept or read, a
+    band's lookups find the same entries: the answers are the same."""
 
     def __init__(self, cols: Sequence[int]) -> None:
         self.cols = frozenset(int(c) for c in cols)
         self._wanted = np.asarray(sorted(self.cols), dtype=np.int64)
         self._directory = tempfile.mkdtemp(prefix="ogquery-exceptions-")
 
-    def band(self, reader: DenseGridReader, band: tuple[int, int]) -> tuple[Any, Any]:
-        """Rows `band`'s EAF and SE exceptions at `cols`: kept, or read and kept."""
-        path = os.path.join(self._directory, f"{band[0]}-{band[1]}")
-        try:
-            with open(path, "rb") as handle:
-                return cast(tuple[Any, Any], pickle.load(handle))
-        except FileNotFoundError:
-            pass
+    def band(
+        self,
+        reader: DenseGridReader,
+        band: tuple[int, int],
+        groups: Sequence[tuple[int, int, list[int]]],
+    ) -> tuple[Any, Any]:
+        """Rows `band`'s EAF and SE exceptions in the chunk column groups `groups` (as
+        `chunk_groups` gives them) of `cols`: kept, or read and kept."""
+        width = int(reader._z.array.chunks[1])
+        stem = os.path.join(self._directory, f"{band[0]}-{band[1]}")
+        if not os.path.exists(f"{stem}.kept"):
+            self._keep(reader, band, width, stem)
+        parts: list[tuple[Any, Any]] = []
+        for c0, _, _ in groups:
+            with open(f"{stem}.{c0 // width}", "rb") as handle:
+                parts.append(pickle.load(handle))
+        return cast(tuple[Any, Any], tuple(_joined([part[i] for part in parts]) for i in (0, 1)))
+
+    def _keep(
+        self, reader: DenseGridReader, band: tuple[int, int], width: int, stem: str
+    ) -> None:
+        """Rows `band`'s entries at `cols`, read from the release, a file a group."""
         n_analyses = reader.n_analyses
-        mask = np.zeros(n_analyses, dtype=bool)
-        mask[self._wanted[self._wanted < n_analyses]] = True
-        tables = tuple(
-            None if table is None else _kept_entries(table, mask, n_analyses)
-            for table in _exceptions_of(reader, band)
-        )
-        partial = f"{path}.{os.getpid()}"
-        with open(partial, "wb") as handle:
-            pickle.dump(tables, handle, protocol=pickle.HIGHEST_PROTOCOL)
-        os.replace(partial, path)
-        return cast(tuple[Any, Any], tables)
+        wanted = self._wanted[self._wanted < n_analyses]
+        tables = _exceptions_of(reader, band)
+        for group in np.unique(wanted // width).tolist():
+            mask = np.zeros(n_analyses, dtype=bool)
+            mine = wanted[wanted // width == group]
+            mask[mine] = True
+            kept = tuple(
+                None if table is None else _kept_entries(table, mask, n_analyses)
+                for table in tables
+            )
+            _write_whole(f"{stem}.{group}", kept)
+        _write_whole(f"{stem}.kept", None)
 
     def close(self) -> None:
         shutil.rmtree(self._directory, ignore_errors=True)
@@ -203,6 +220,27 @@ class KeptExceptions:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+def _write_whole(path: str, value: Any) -> None:
+    """`value` pickled to `path`, written under another name and renamed into place."""
+    partial = f"{path}.{os.getpid()}"
+    with open(partial, "wb") as handle:
+        pickle.dump(value, handle, protocol=pickle.HIGHEST_PROTOCOL)
+    os.replace(partial, path)
+
+
+def _joined(tables: list[Any]) -> Any:
+    """Several groups' entries of one band as one table, in flat-position order; None
+    where the plane has no table."""
+    if not tables or tables[0] is None:
+        return None
+    if len(tables) == 1:
+        return tables[0]
+    index = np.concatenate([t.index for t in tables])
+    value = np.concatenate([t.value for t in tables])
+    order = np.argsort(index, kind="stable")
+    return SparseExactTable(index=index[order], value=value[order])
 
 
 def _kept_entries(table: SparseExactTable, mask: np.ndarray, n_analyses: int) -> Any:
