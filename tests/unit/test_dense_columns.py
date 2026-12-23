@@ -1228,3 +1228,45 @@ def test_a_walk_asks_a_tier_s_per_analysis_top_hits_on_workers(
     assert os.getpid() not in pids, pids
     assert [(a.section, a.name) for a in together] == [(a.section, a.name) for a in alone]
     assert digests.array_differences(_arrays(alone), _arrays(together)) == []
+
+
+def test_a_hold_reads_the_kept_exceptions_of_its_own_column_groups(
+    regrouped: Path, serial: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exceptions a walk keeps are kept by chunk column group: a later hold reads the
+    entries of its own groups' columns, never every held column's. The planes are chunked a
+    column wide here, so each column is a group of its own."""
+    _with_se_exceptions(regrouped)
+    group = zarr.open_group(str(regrouped / "dense" / "data.zarr"), mode="r+")
+    for name in ("z", "se", "eaf", "r2_pred"):
+        if name in group:
+            _rewrite(group, name, np.asarray(group[name][:]), (ROWS, 1))
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+        grid = q._dense._grid
+        n_analyses = grid.n_analyses
+        width = int(grid._z.array.chunks[1])
+        per_column = grid.n_variants * dense_columns.COLUMN_ROW_BYTES
+    monkeypatch.setattr(dense_columns, "SPILL_BYTES", 2 * per_column)
+    found: list[tuple[set[int], set[int]]] = []
+    holding: list[set[int]] = []
+    real = dense_columns.KeptExceptions.band
+    real_read = dense_columns.read_columns
+
+    def read_columns(reader: Any, cols: Any, **kwargs: Any) -> Any:
+        holding.append({int(c) // width for c in cols})
+        return real_read(reader, cols, **kwargs)
+
+    def band(self: Any, *args: Any) -> Any:
+        tables = real(self, *args)
+        got = {int(p) % n_analyses // width for t in tables if t is not None for p in t.index}
+        found.append((holding[-1], got))
+        return tables
+
+    monkeypatch.setattr(dense_columns, "read_columns", read_columns)
+    monkeypatch.setattr(dense_columns.KeptExceptions, "band", band)
+    for _ in digests.projected_answers(regrouped, reference):
+        pass
+    assert found and all(len(held) < n_analyses for held, _ in found), found
+    for held, got in found:
+        assert got <= held, (held, got)
