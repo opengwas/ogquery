@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -249,20 +249,18 @@ class DenseGridReader:
         keep = np.ones(state.shape, dtype=bool) if grid.elementwise else state != Status.MISSING
         if observed_only:
             keep &= state != Status.IMPUTED
-        rows, cols = self._coordinates(grid, keep)
+        rows, cols, values = self._selected(grid, keep)
         return Associations(
             rows,
             cols,
-            self._values(grid, grid.z, keep),
-            self._values(grid, grid.se, keep),
-            self._values(grid, grid.eaf, keep),
-            self._values(grid, state, keep),
+            values(grid.z),
+            values(grid.se),
+            values(grid.eaf),
+            values(state),
             variant_space=self.spaces.variant,
             analysis_space=self.spaces.analysis,
             r2_code=(
-                self._values(grid, grid.flags, keep)
-                if self.scored and grid.flags is not None
-                else None
+                values(grid.flags) if self.scored and grid.flags is not None else None
             ),
         )
 
@@ -372,6 +370,25 @@ class DenseGridReader:
         points = self._eaf.read_points(rows, cols, want_imputed=True)
         se = self._se.points(rows, cols, eaf=points.values)
         return _Grid(rows, cols, z, se, np.asarray(points.values), points.imputed, False, True)
+
+    @classmethod
+    def _selected(
+        cls, grid: _Grid, mask: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, Callable[[np.ndarray], np.ndarray]]:
+        """`_coordinates` of the selected cells, and `_values` of each plane asked of them.
+        One whole column -- a whole-Analysis read -- finds its selected rows once, and takes
+        each plane's at them: the mask is not searched again a plane (0.2 s each on a 24 M-row
+        column, opengwas/opengwasdb#599). The values are the same either way."""
+        if grid.elementwise or not grid.analysis_major or np.shape(mask)[1] != 1:
+            rows, cols = cls._coordinates(grid, mask)
+            return rows, cols, lambda values: cls._values(grid, values, mask)
+        at = np.flatnonzero(mask[:, 0])
+
+        def values(plane: np.ndarray) -> np.ndarray:
+            taken: np.ndarray = np.asarray(plane)[:, 0][at]
+            return taken
+
+        return grid.rows[at], grid.cols[np.zeros(len(at), dtype=np.intp)], values
 
     @staticmethod
     def _coordinates(grid: _Grid, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

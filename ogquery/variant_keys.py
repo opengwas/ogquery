@@ -98,17 +98,35 @@ class VariantKeys(Mapping[str, int]):
             out[lo : lo + _WINDOW] = self._lookup(keys[lo : lo + _WINDOW])
         return out
 
+    def lookup_packed(self, data: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+        """`lookup` of keys packed as a sidecar stores them -- UTF-8 end to end, `offsets`
+        one more than the keys -- no key made a `str`."""
+        data = np.asarray(data, dtype=np.uint8)
+        offsets = np.asarray(offsets, dtype=np.int64)
+        n = len(offsets) - 1
+        out = np.full(n, -1, dtype=np.int64)
+        for lo in range(0, n, _WINDOW):
+            hi = min(lo + _WINDOW, n)
+            first, stop = int(offsets[lo]), int(offsets[hi])
+            out[lo:hi] = self._lookup_encoded(data[first:stop], offsets[lo : hi + 1] - first)
+        return out
+
     def _lookup(self, keys: np.ndarray) -> np.ndarray:
+        if len(keys) == 0:
+            return np.full(0, -1, dtype=np.int64)
+        return self._lookup_encoded(*_utf8(keys))
+
+    def _lookup_encoded(self, asked: np.ndarray, asked_offsets: np.ndarray) -> np.ndarray:
         order, sorted_hashes = self._index()
-        out = np.full(len(keys), -1, dtype=np.int64)
-        if len(keys) == 0 or len(order) == 0:
+        n_keys = len(asked_offsets) - 1
+        out = np.full(n_keys, -1, dtype=np.int64)
+        if n_keys == 0 or len(order) == 0:
             return out
-        asked, asked_offsets = _utf8(keys)
         hashes = _hashes(asked, asked_offsets)
         # The needles searched in their own order: a search of sorted needles walks the
         # index once, where random ones miss the cache at each (ten times slower on 47 M).
         by_hash = np.argsort(hashes)
-        lo = np.empty(len(keys), dtype=np.intp)
+        lo = np.empty(n_keys, dtype=np.intp)
         lo[by_hash] = np.searchsorted(sorted_hashes, hashes[by_hash], side="left")
         last = len(sorted_hashes) - 1
         found = sorted_hashes[np.minimum(lo, last)] == hashes

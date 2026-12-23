@@ -944,12 +944,33 @@ class VariantAxis:
         arrays, never a record per row (opengwas/opengwasdb#599). `position` is int64; every
         other column an object array of the values a row holds. On the 0.2 series the table's
         rows, as columns."""
+        return self._variant_columns(None)
+
+    def variant_columns_of(
+        self, rows: np.ndarray, *, expect_space: IndexSpace
+    ) -> VariantColumns:
+        """`variant_columns` of `rows` alone (ascending variant indices, in `expect_space`,
+        which must be this axis's), indexed by them: what a projection that keeps only a
+        reference's variants reads (`digests._Projector`)."""
+        require_space(self.index_space, expect_space, "a variant index")
+        return self._variant_columns(np.asarray(rows, dtype=np.int64))
+
+    def _variant_columns(self, rows: np.ndarray | None) -> VariantColumns:
+        """`variant_columns`, or `variant_columns_of` `rows`."""
         if self.reads_table:
-            return VariantColumns.of_table(self.variants_table())
+            if rows is None:
+                return VariantColumns.of_table(self.variants_table())
+            at = np.asarray(rows, dtype=np.int64)
+            return VariantColumns.of_table(self.rows_by_indices(at, expect_space=self.index_space))
+        wanted = (
+            np.arange(self.n_variants, dtype=np.int64)
+            if rows is None
+            else np.asarray(rows, dtype=np.int64)
+        )
         fields = CPRA_RECORD_FIELDS if self._cpra else RECORD_FIELDS
         parts: dict[str, list[np.ndarray]] = {name: [] for name in fields[1:]}
-        for start in range(0, self.n_variants, WINDOW_ROWS):
-            rows = np.arange(start, min(start + WINDOW_ROWS, self.n_variants), dtype=np.int64)
+        for start in range(0, len(wanted), WINDOW_ROWS):
+            rows = wanted[start : start + WINDOW_ROWS]
             identity = self.identity_by_indices(rows, expect_space=self.index_space)
             named = {
                 **identity,
@@ -970,7 +991,7 @@ class VariantAxis:
         }
         # The identity fields an ALID or CPRA spells are `str` (`_identity_of`), every row.
         text = [name for name in fields[1:] if name in IDENTITY_TEXT]
-        return VariantColumns(np.arange(self.n_variants, dtype=np.int64), columns, text=text)
+        return VariantColumns(wanted, columns, text=text)
 
     def packed_keys(self) -> tuple[np.ndarray, np.ndarray] | None:
         """Every row's key -- its CPRA on the 0.4 series, its ALID on 0.3.0 -- UTF-8 end to
@@ -1439,8 +1460,22 @@ def _split_keys(
     if not keys.size:
         empty = np.empty(0, dtype=object)
         return empty, np.empty(0, dtype="int64"), empty, empty
-    parts = np.array([key.split(":") for key in keys], dtype=object)
-    return parts[:, 0], parts[:, 1].astype("int64"), parts[:, 2], parts[:, 3]
+    if not hasattr(np.strings, "partition"):  # numpy before 2.2: a split a key
+        parts = np.array([key.split(":") for key in keys], dtype=object)
+        return parts[:, 0], parts[:, 1].astype("int64"), parts[:, 2], parts[:, 3]
+    # Split in numpy's string loops, not a Python `split` a key: 2.4 times faster, and the
+    # same `str` objects in object arrays (opengwas/opengwasdb#599).
+    text = np.dtypes.StringDType()
+    sep = np.array(":", dtype=text)
+    chromosome, _, rest = np.strings.partition(np.asarray(keys).astype(text), sep)
+    position, _, rest = np.strings.partition(rest, sep)
+    first, _, second = np.strings.partition(rest, sep)
+    return (
+        chromosome.astype(object),
+        position.astype("int64"),
+        first.astype(object),
+        second.astype(object),
+    )
 
 
 #: The fields `_identity_of` spells as `str`, every row.

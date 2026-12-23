@@ -528,6 +528,67 @@ def test_aligned_nans_in_a_table_column_are_equal() -> None:
     assert digests.array_differences(found, {"tables": {"t": {"c": moved}}}) == ["tables/t/c"]
 
 
+def _objects(*values: Any) -> np.ndarray:
+    out = np.empty(len(values), dtype=object)
+    out[:] = list(values)
+    return out
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "same"),
+    [
+        pytest.param(("a", None, "b"), ("a", None, "b"), True, id="str-and-none"),
+        pytest.param(("a", None), ("a", "None"), False, id="none-vs-its-text"),
+        pytest.param((None,), (float("nan"),), False, id="none-vs-nan"),
+        pytest.param((float("nan"),), (np.float64("nan"),), True, id="nan-vs-numpy-nan"),
+        pytest.param(("a",), (b"a",), False, id="str-vs-bytes"),
+        pytest.param(("a",), (np.str_("a"),), False, id="str-vs-numpy-str"),
+        pytest.param((1,), (1.0,), False, id="int-vs-float"),
+        pytest.param((1,), (True,), False, id="int-vs-bool"),
+        pytest.param(("a", 1, None), ("a", 1, None), True, id="mixed"),
+        pytest.param(("a", 1, None), ("a", 2, None), False, id="mixed-differing"),
+        pytest.param(("a", "b"), ("a", "c"), False, id="str-differing"),
+        pytest.param((), (), True, id="empty"),
+    ],
+)
+def test_an_object_column_is_equal_only_value_for_value_and_type_for_type(
+    ours: tuple[Any, ...], theirs: tuple[Any, ...], same: bool
+) -> None:
+    """An object column agrees where each value is of the same type and equal, NaN with NaN:
+    None is not NaN or its text, a str not bytes nor a numpy str, an int not a float or a
+    bool."""
+    found = digests.array_differences(
+        {"tables": {"t": {"c": _objects(*ours)}}}, {"tables": {"t": {"c": _objects(*theirs)}}}
+    )
+    assert found == ([] if same else ["tables/t/c"])
+
+
+def test_a_text_column_is_compared_whole_not_value_by_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A column of str and None alone -- a variant table's names, an answer's labels -- is
+    compared as one array, not a Python comparison a row (387 s of a splice proof's walk,
+    opengwas/opengwasdb#599)."""
+    calls: list[int] = []
+    real = digests._values_equal
+
+    def counted(a: Any, b: Any) -> bool:
+        calls.append(1)
+        return real(a, b)
+
+    monkeypatch.setattr(digests, "_values_equal", counted)
+    column = _objects(*(["1:1:A:C", None, "rs1"] * 1000))
+    other = column.copy()
+    assert digests.array_differences(
+        {"tables": {"t": {"c": column}}}, {"tables": {"t": {"c": other}}}
+    ) == []
+    other[1500] = "rs2"
+    assert digests.array_differences(
+        {"tables": {"t": {"c": column}}}, {"tables": {"t": {"c": other}}}
+    ) == ["tables/t/c"]
+    assert not calls
+
+
 # ── 5. the per-Analysis sample sizes follow the projected analysis_index ─────────
 
 
@@ -632,3 +693,42 @@ def test_a_pruned_variant_s_optional_field_adds_no_column(name: str) -> None:
     base, noted = projected
     assert "note" not in noted.columns
     assert list(noted.columns) == list(base.columns) and len(noted) == len(base)
+
+
+def test_a_projected_variant_table_reads_only_the_rows_the_reference_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Projected onto a reference that keeps some of the release's variants, the variant
+    table's columns are read for those rows alone, mapped by the axis's packed keys -- and
+    every answer is the one the whole table, mapped by its key column, gives."""
+    from ogquery.variant_axis import VariantAxis
+
+    path = RELEASES / "hybrid_completed"
+    with digests.open_query(path) as q:
+        own = digests.reference_of(q)
+        n_variants = q._variant_axis.n_variants
+    kept = dict(list(own.variants.items())[::2])
+    reference = replace(own, variants=kept)
+
+    read: list[int] = []
+    columns = VariantAxis._variant_columns
+
+    def counting(self: Any, rows: Any) -> Any:
+        read.append(self.n_variants if rows is None else len(rows))
+        return columns(self, rows)
+
+    monkeypatch.setattr(VariantAxis, "_variant_columns", counting)
+    packed = list(digests.projected_answers(path, reference))
+    assert read and max(read) <= len(kept) < n_variants, (read, len(kept), n_variants)
+
+    monkeypatch.setattr(VariantAxis, "packed_keys", lambda self: None)
+    whole = list(digests.projected_answers(path, reference))
+    assert [(a.section, a.name) for a in packed] == [(a.section, a.name) for a in whole]
+
+    def arrays(answers: list[Any]) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for answer in answers:
+            out.setdefault(answer.section, {})[answer.name] = answer.answer
+        return out
+
+    assert digests.array_differences(arrays(whole), arrays(packed)) == []

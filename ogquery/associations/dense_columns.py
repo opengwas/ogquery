@@ -128,14 +128,7 @@ def read_columns(
     width = int(reader._z.array.chunks[1])
     groups = chunk_groups(wanted, width)
     bands = bands_of(n_rows, row_unit(reader._z.array))
-    read = _bound(_band_columns, reader, groups)
-    try:
-        for band, found in pooled(read, bands, workers):
-            held.put(band[0], found)
-        held.finished()
-    except BaseException:
-        held.close()
-        raise
+    _fill(held, _bound(_band_columns, reader, groups), bands, workers)
     return held
 
 
@@ -146,6 +139,40 @@ def _bound(
         return read(reader, groups, band)
 
     return at
+
+
+def _fill(
+    held: _Held[Any],
+    read: Callable[[tuple[int, int]], Any],
+    bands: list[tuple[int, int]],
+    workers: int | None,
+) -> None:
+    """`held` filled band by band, each band in its place, then checked whole (`finished`).
+
+    The first band is read here: it says each plane's dtype, and whether the planes spill.
+    Spilled, each other band is written into the files by the worker that read it
+    (`_Held.write`), and only the cells it wrote come back: a band's decoded columns never
+    cross a pipe, which the parent would read a page at a time (47 s of a 62-column hold on
+    the splice's staged release, opengwas/opengwasdb#599). Held in memory, each band is sent
+    back and put in place. `held` is closed if the read fails."""
+    try:
+        if bands:
+            held.put(bands[0][0], read(bands[0]))
+        rest = bands[1:]
+        if held.spilled:
+
+            def write(band: tuple[int, int]) -> dict[str, int]:
+                return held.write(band[0], read(band))
+
+            for _, written in pooled(write, rest, workers):
+                held.count(written)
+        else:
+            for band, found in pooled(read, rest, workers):
+                held.put(band[0], found)
+        held.finished()
+    except BaseException:
+        held.close()
+        raise
 
 
 # ── held columns, in memory or on disk ───────────────────────────────────────
@@ -220,6 +247,12 @@ class _Planes:
 
     def put(self, col: int, r0: int, planes: dict[str, np.ndarray]) -> None:
         """Rows `r0`... of column `col` of each plane."""
+        self.count(self.write(col, r0, planes))
+
+    def write(self, col: int, r0: int, planes: dict[str, np.ndarray]) -> dict[str, int]:
+        """`put`, uncounted: the cells written of each plane, for `count`. A spilled plane is
+        written at its offset (`_write_at`), so a forked worker writes its band into the
+        parent's files itself, and the parent counts what it says it wrote."""
         if self.names is None:
             self._make(planes)
         if tuple(planes) != self.names:
@@ -230,9 +263,17 @@ class _Planes:
                 self._memory[name][j, r0 : r0 + len(values)] = values
             else:
                 handle, dtype = self._files[name]
-                handle.seek((j * self.n_rows + r0) * dtype.itemsize)
-                _write_all(handle, np.ascontiguousarray(values, dtype=dtype))
-            self._written[name] += len(values)
+                _write_at(
+                    handle,
+                    np.ascontiguousarray(values, dtype=dtype),
+                    (j * self.n_rows + r0) * dtype.itemsize,
+                )
+        return {name: len(values) for name, values in planes.items()}
+
+    def count(self, written: Mapping[str, int]) -> None:
+        """Cells `write` wrote, of each plane."""
+        for name, cells in written.items():
+            self._written[name] += cells
 
     def finished(self) -> None:
         """Every row of every column written, or the read is refused."""
@@ -252,8 +293,7 @@ class _Planes:
             return block
         handle, dtype = self._files[name]
         out = np.empty(self.n_rows, dtype=dtype)
-        handle.seek(j * self.n_rows * dtype.itemsize)
-        _read_all(handle, out)
+        _read_at(handle, out, j * self.n_rows * dtype.itemsize)
         return out
 
     def gather(self, name: str, col: int, rows: np.ndarray) -> np.ndarray:
@@ -284,20 +324,32 @@ class _Planes:
             self._dir = None
 
 
-def _write_all(handle: BinaryIO, values: np.ndarray) -> None:
+def _write_at(handle: BinaryIO, values: np.ndarray, offset: int) -> None:
+    """`values` written at `offset`: by position (`os.pwrite`), which moves no file offset a
+    forked process shares; seeking where there is none (a platform without `fork`, where
+    one process writes)."""
     view = memoryview(values).cast("B")
     while view:
-        done = handle.write(view)
-        view = view[done or 0 :]
+        if hasattr(os, "pwrite"):
+            done = os.pwrite(handle.fileno(), view, offset)
+        else:  # pragma: no cover - Windows
+            handle.seek(offset)
+            done = handle.write(view) or 0
+        view, offset = view[done:], offset + done
 
 
-def _read_all(handle: BinaryIO, out: np.ndarray) -> None:
+def _read_at(handle: BinaryIO, out: np.ndarray, offset: int) -> None:
+    """`out` filled from `offset`, by position (`os.preadv`) as `_write_at` writes."""
     view = memoryview(out).cast("B")
     while view:
-        done = handle.readinto(view)  # type: ignore[attr-defined]
+        if hasattr(os, "preadv"):
+            done = os.preadv(handle.fileno(), [view], offset)
+        else:  # pragma: no cover - Windows
+            handle.seek(offset)
+            done = handle.readinto(view) or 0  # type: ignore[attr-defined]
         if not done:
             raise RuntimeError("a held column's file ends before the column")
-        view = view[done:]
+        view, offset = view[done:], offset + done
 
 
 class _Held(Mapping[int, _T]):
@@ -318,6 +370,25 @@ class _Held(Mapping[int, _T]):
 
     def finished(self) -> None:
         self._planes.finished()
+
+    def _planes_of(self, found: Any) -> Iterator[tuple[int, dict[str, np.ndarray]]]:
+        raise NotImplementedError
+
+    def put(self, r0: int, found: Any) -> None:
+        """A band's columns, from row `r0`, each in its place."""
+        for col, planes in self._planes_of(found):
+            self._planes.put(col, r0, planes)
+
+    def write(self, r0: int, found: Any) -> dict[str, int]:
+        """`put`, uncounted (`_Planes.write`): what a forked worker writes of a spilled hold."""
+        written: dict[str, int] = {}
+        for col, planes in self._planes_of(found):
+            for name, cells in self._planes.write(col, r0, planes).items():
+                written[name] = written.get(name, 0) + cells
+        return written
+
+    def count(self, written: Mapping[str, int]) -> None:
+        self._planes.count(written)
 
     def close(self) -> None:
         self._planes.close()
@@ -341,12 +412,12 @@ class _Held(Mapping[int, _T]):
 class HeldColumns(_Held[Column]):
     """`read_columns`' Analyses, each assembled as a `Column` when it is asked."""
 
-    def put(self, r0: int, found: dict[int, Column]) -> None:
+    def _planes_of(self, found: dict[int, Column]) -> Iterator[tuple[int, dict[str, np.ndarray]]]:
         for col, part in found.items():
             planes = {"z": part.z, "se": part.se, "eaf": part.eaf}
             if part.flags is not None:
                 planes["flags"] = np.asarray(part.flags)
-            self._planes.put(col, r0, planes)
+            yield col, planes
 
     def __getitem__(self, col: int) -> Column:
         if col not in self:
@@ -361,9 +432,11 @@ class HeldColumns(_Held[Column]):
 class HeldCodes(_Held[np.ndarray]):
     """`read_n_columns`' raw `n` codes, each column read when it is asked."""
 
-    def put(self, r0: int, found: dict[int, np.ndarray]) -> None:
+    def _planes_of(
+        self, found: dict[int, np.ndarray]
+    ) -> Iterator[tuple[int, dict[str, np.ndarray]]]:
         for col, codes in found.items():
-            self._planes.put(col, r0, {"n": codes})
+            yield col, {"n": codes}
 
     def __getitem__(self, col: int) -> np.ndarray:
         if col not in self:
@@ -405,14 +478,7 @@ def read_n_columns(
         return held
     groups = chunk_groups(wanted, int(array.chunks[1]))
     bands = bands_of(int(array.shape[0]), row_unit(array))
-    read = _bound(_band_n, array, groups)
-    try:
-        for band, found in pooled(read, bands, workers):
-            held.put(band[0], found)
-        held.finished()
-    except BaseException:
-        held.close()
-        raise
+    _fill(held, _bound(_band_n, array, groups), bands, workers)
     return held
 
 

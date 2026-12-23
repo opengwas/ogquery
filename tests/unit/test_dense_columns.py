@@ -845,3 +845,103 @@ def test_a_walk_asking_more_whole_analyses_than_a_batch_holds_them_in_batches(
         return out
 
     assert digests.array_differences(arrays(one), arrays(batched)) == []
+
+
+# ── a hold's whole Analyses asked on workers (round 9) ───────────────────────
+
+
+def _arrays(answers: list[Any]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for answer in answers:
+        out.setdefault(answer.section, {})[answer.name] = answer.answer
+    return out
+
+
+@needs_fork
+def test_a_walk_asks_a_hold_s_whole_analyses_on_workers_in_order(
+    regrouped: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole-Analysis questions a hold holds are asked on forked workers and handed back
+    through files: the walk yields the answers a walk in this process gives, in the same
+    order, and never has more answered and not taken than its window."""
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+    alone = list(digests.projected_answers(regrouped, reference, workers=1))
+
+    waiting: list[int] = []
+    real = digests.taken
+
+    def counting(handed: Any) -> Any:
+        if handed.path is not None:
+            waiting.append(len(os.listdir(os.path.dirname(handed.path))))
+        return real(handed)
+
+    monkeypatch.setattr(digests, "taken", counting)
+    monkeypatch.setattr(digests, "_answer_workers", lambda q, workers: 2)
+    together = list(digests.projected_answers(regrouped, reference, workers=4))
+
+    whole = [a for a in together if a.section == "shapes" and a.name.startswith("analysis/")]
+    assert len(waiting) == len(whole) == 2 * len(reference.ids), waiting
+    assert max(waiting) <= banded.window(2), waiting
+    assert [(a.section, a.name) for a in together] == [(a.section, a.name) for a in alone]
+    assert digests.array_differences(_arrays(alone), _arrays(together)) == []
+
+
+@needs_fork
+def test_a_worker_s_refusal_is_the_question_s_answer(
+    regrouped: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole-Analysis question a worker asks that refuses as the question expects answers
+    with the refusal, as asked in this process."""
+    from ogquery.top_hits import UnstoredThresholdError
+
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+    refused = f"analysis/{reference.ids[1]}/"
+    shapes, expected = digests.query_shapes, digests.expects_refusal
+
+    def refusing() -> Any:
+        raise UnstoredThresholdError(1e-9, [5e-8])
+
+    def posed(*args: Any, **kwargs: Any) -> Any:
+        asked = shapes(*args, **kwargs)
+        return {name: refusing if name.startswith(refused) else ask for name, ask in asked.items()}
+
+    monkeypatch.setattr(digests, "query_shapes", posed)
+    monkeypatch.setattr(
+        digests, "expects_refusal", lambda q, name: name.startswith(refused) or expected(q, name)
+    )
+    alone = _arrays(list(digests.projected_answers(regrouped, reference, workers=1)))
+    together = _arrays(list(digests.projected_answers(regrouped, reference, workers=4)))
+    names = [n for n in together["shapes"] if n.startswith(refused)]
+    assert len(names) == 2
+    for name in names:
+        assert isinstance(together["shapes"][name], UnstoredThresholdError)
+        assert digests.refusal_digest(together["shapes"][name]) == digests.refusal_digest(
+            alone["shapes"][name]
+        )
+
+
+@needs_fork
+def test_a_worker_s_damaged_read_is_an_unreadable_release(regrouped: Path) -> None:
+    """Damage a worker meets asking a whole Analysis -- an Overflow chunk, which no hold
+    reads -- fails the walk as `UnreadableRelease`, naming the chunk, as asked here."""
+    from ogquery.opening import UnreadableRelease
+
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+    chunk = regrouped / "data.zarr" / "ragged" / "z" / "c" / "0"
+    data = bytearray(chunk.read_bytes())
+    data[-1] ^= 0xFF
+    chunk.write_bytes(bytes(data))
+    paths, wholes = [], []
+    for workers in (1, 4):
+        whole = 0
+        with pytest.raises(UnreadableRelease) as raised:
+            for answer in digests.projected_answers(regrouped, reference, workers=workers):
+                whole += answer.section == "shapes" and answer.name.startswith("analysis/")
+        paths.append(Path(raised.value.path).as_posix())
+        wholes.append(whole)
+    # Raised while the whole Analyses were asked, at the same question either way.
+    assert wholes[0] == wholes[1] < 2 * len(reference.ids), wholes
+    assert paths[0] == paths[1] and paths[0].endswith("ragged/z/c/0"), paths

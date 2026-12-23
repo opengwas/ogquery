@@ -135,3 +135,15 @@ def test_keys_are_hashed_and_encoded_in_bounded_batches(monkeypatch: pytest.Monk
     assert list(keys.items()) == list(want.items())
     asked = np.array([*KEYS, "1:10:A:G", "x"], dtype=object)
     assert keys.lookup(asked).tolist() == [want.get(k, -1) for k in asked]
+
+
+def test_packed_keys_are_looked_up_as_their_text_is() -> None:
+    """Keys asked as a sidecar packs them -- UTF-8 end to end, with offsets -- answer as the
+    same keys asked as text: held, repeated, absent, empty and non-ASCII alike."""
+    keys = VariantKeys(KEYS, VALUES)
+    asked = ["6:1:ä:ö", "absent", "1:10:A:C", "", "1:12:G:TT", "1:12:G:T", "9:9:ö:ä"]
+    encoded = [key.encode("utf-8") for key in asked]
+    offsets = np.zeros(len(asked) + 1, dtype=np.int64)
+    np.cumsum([len(key) for key in encoded], out=offsets[1:])
+    data = np.frombuffer(b"".join(encoded), dtype=np.uint8)
+    assert keys.lookup_packed(data, offsets).tolist() == keys.lookup(asked).tolist()

@@ -23,6 +23,7 @@ bounds every banded read under it -- whole Analyses, a whole top-hit tier, a wid
 
 from __future__ import annotations
 
+import gc
 import multiprocessing
 import operator
 import os
@@ -131,6 +132,10 @@ def _install(read: Callable[[Band], Any]) -> None:
     through the fork with the worker's arguments, never pickled."""
     global _TASK
     _TASK = read
+    # Out of every collection: what the parent made before the fork. A collection that
+    # walked it would write to each object's header, copying every page of the parent's
+    # heap -- tens of gigabytes a worker under a splice proof -- into the worker.
+    gc.freeze()
 
 
 def _run(band: Band) -> Any:
@@ -218,12 +223,17 @@ def window(workers: int) -> int:
 
 
 def pooled(
-    read: Callable[[Band], Any], bands: list[Band], workers: int | None = None
+    read: Callable[[Band], Any],
+    bands: list[Band],
+    workers: int | None = None,
+    *,
+    waiting: int | None = None,
 ) -> Iterator[tuple[Band, Any]]:
     """Each band with what `read` returns for it, in band order: on `worker_count(workers)`
-    forked processes where `forkable`, else in this process. Forked, at most `window`
-    bands are submitted and not yet taken: a band is submitted as one is taken, so a slow
-    caller holds a bounded number of bands, never every band read ahead."""
+    forked processes where `forkable`, else in this process. Forked, at most `waiting`
+    bands -- `window` of the workers unless given -- are submitted and not yet taken: a band
+    is submitted as one is taken, so a slow caller holds a bounded number of bands, never
+    every band read ahead."""
     count = worker_count(workers)
     if not forkable(count, len(bands)):
         for band in bands:
@@ -241,9 +251,10 @@ def pooled(
     # The workers as the pool started them: one that exits is lost, never replaced.
     started = list(pool._pool)  # type: ignore[attr-defined]
     try:
-        waiting = iter(bands)
+        queued = iter(bands)
         pending: deque[tuple[Band, Any]] = deque(
-            (band, pool.apply_async(_run, (band,))) for band in islice(waiting, window(processes))
+            (band, pool.apply_async(_run, (band,)))
+            for band in islice(queued, window(processes) if waiting is None else max(1, waiting))
         )
         while pending:
             band, result = pending.popleft()
@@ -251,7 +262,7 @@ def pooled(
                 found = _awaited(band, result, started)
             except BaseException as error:
                 raise restored(error) from error.__cause__
-            following = next(waiting, None)
+            following = next(queued, None)
             if following is not None:
                 pending.append((following, pool.apply_async(_run, (following,))))
             yield band, found
