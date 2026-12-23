@@ -162,16 +162,31 @@ def _decoded_groups(
         se = reader._se.window(
             r0, r1, first, c1, at, eaf=read.values, exceptions=se_exceptions, raw=raw_se
         )
-        values = np.asarray(read.values)
+        z_by, se_by, eaf_by = (by_column(block) for block in (z, se, read.values))
+        flags_by = None if read.imputed is None else by_column(read.imputed)
         out: dict[int, Column] = {}
         for j, col in enumerate(cols):
             out[col] = Column(
-                np.ascontiguousarray(z[:, j]),
-                np.ascontiguousarray(se[:, j]),
-                np.ascontiguousarray(values[:, j]),
-                None if read.imputed is None else np.ascontiguousarray(read.imputed[:, j]),
+                z_by[j], se_by[j], eaf_by[j], None if flags_by is None else flags_by[j]
             )
         yield out
+
+
+#: Rows a band's block is turned column-major by at a time (`by_column`): a slab of them, in
+#: every column of a chunk column group, stays in cache while it is written out.
+_TRANSPOSE_ROWS = 512
+
+
+def by_column(block: Any) -> np.ndarray:
+    """`block` (rows by columns) as columns by rows, each column one contiguous row of the
+    result: copied a slab of `_TRANSPOSE_ROWS` rows at a time. A column copied out of a
+    row-major block alone touches a cache line an element (56% of a hold's worker on the
+    splice's staged release, opengwasdb#599); a slab's lines are each read once."""
+    block = np.asarray(block)
+    out = np.empty(block.shape[::-1], dtype=block.dtype)
+    for r in range(0, block.shape[0], _TRANSPOSE_ROWS):
+        out[:, r : r + _TRANSPOSE_ROWS] = block[r : r + _TRANSPOSE_ROWS].T
+    return out
 
 
 def read_columns(
@@ -536,9 +551,9 @@ def _band_n(
     r0, r1 = band
     n_cols = int(array.shape[1])
     for c0, c1, run in shard_runs(array, groups, n_cols):
-        block = np.asarray(array[r0:r1, c0:c1])
+        block = by_column(array[r0:r1, c0:c1])
         for _, _, cols in run:
-            yield {col: np.ascontiguousarray(block[:, col - c0]) for col in cols}
+            yield {col: block[col - c0] for col in cols}
 
 
 def read_n_columns(
