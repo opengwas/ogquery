@@ -686,12 +686,14 @@ class _Projector:
         variants: Mapping[int, Mapping[str, Any]] | None,
         analyses: dict[int, dict[str, str]],
         packed: tuple[np.ndarray, np.ndarray] | None = None,
+        workers: int | None = None,
     ) -> None:
         """`packed`, a Variant Axis's keys as its sidecar stores them (`packed_keys`), maps
-        every row of the axis in place of `variants`' key column: no key made a `str`."""
+        every row of the axis in place of `variants`' key column: no key made a `str`. Its
+        rows are mapped a slice at a time on `workers` processes (`_looked_up`)."""
         self.reference = reference
         if packed is not None:
-            self.variants = VariantKeys.of_mapping(reference.variants).lookup_packed(*packed)
+            self.variants = _looked_up(VariantKeys.of_mapping(reference.variants), packed, workers)
         elif variants is None:
             raise ValueError("a projection maps a variant table or an axis's packed keys")
         elif isinstance(variants, VariantColumns):
@@ -1847,6 +1849,82 @@ def projected_answers(
     return _projected_answers(path, reference, query, workers, reference_ns)
 
 
+#: Rows of a projected walk's variant table one worker reads at a time (`_in_slices`): its
+#: keys mapped onto the reference, or its kept rows' columns read from the sidecars.
+TABLE_ROWS = 1 << 20
+
+
+def _in_slices(read: Callable[[int, int], Any], n: int, workers: int | None) -> Iterator[Any]:
+    """``read(lo, hi)`` of each slice of `TABLE_ROWS` of `n` rows, in order: on the walk's
+    workers (`banded.pooled`), each handed back through a file (`hand`), or here where the
+    workers cannot fork. The parent's thread would otherwise read the whole variant table
+    alone: 130 s of the splice's staged release walked on a quiet host, 620 s on a loaded
+    one, with every worker idle (opengwas/opengwasdb#599)."""
+    bands = banded.bands_of(n, TABLE_ROWS)
+    parent = os.getpid()
+    directory = tempfile.mkdtemp(prefix="ogquery-table-")
+
+    def work(band: banded.Band) -> Any:
+        value = read(*band)
+        return value if os.getpid() == parent else hand(value, directory)
+
+    try:
+        for _, value in banded.pooled(work, bands, workers):
+            yield taken(value) if isinstance(value, Handed) else value
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def _looked_up(
+    keys: VariantKeys, packed: tuple[np.ndarray, np.ndarray], workers: int | None
+) -> np.ndarray:
+    """`keys.lookup_packed(*packed)`, a slice of rows at a time (`_in_slices`): the keys'
+    index built here, once, and each worker's searches made against it."""
+    data, offsets = packed
+    n = len(offsets) - 1
+    keys.prepare()
+
+    def read(lo: int, hi: int) -> np.ndarray:
+        first, stop = int(offsets[lo]), int(offsets[hi])
+        return keys.lookup_packed(data[first:stop], offsets[lo : hi + 1] - first)
+
+    out = np.full(max(n, 0), -1, dtype=np.int64)
+    at = 0
+    for found in _in_slices(read, n, workers):
+        out[at : at + len(found)] = found
+        at += len(found)
+    return out
+
+
+def _variant_columns_in_slices(
+    axis: Any, rows: np.ndarray, space: IndexSpace, workers: int | None
+) -> VariantColumns:
+    """`axis.variant_columns_of(rows)`, a slice of rows at a time (`_in_slices`), each
+    slice's columns put in place as it comes: every row's value is read alone, from the
+    sidecars, so the slices joined are the table read whole."""
+    if len(rows) == 0:
+        return cast(VariantColumns, axis.variant_columns_of(rows, expect_space=space))
+
+    def read(lo: int, hi: int) -> VariantColumns:
+        return cast(VariantColumns, axis.variant_columns_of(rows[lo:hi], expect_space=space))
+
+    columns: dict[str, np.ndarray] = {}
+    text: frozenset[str] = frozenset()
+    at = 0
+    for part in _in_slices(read, len(rows), workers):
+        if not columns:
+            text = part.text
+            columns = {
+                name: np.empty(len(rows), dtype=values.dtype)
+                for name, values in part.columns.items()
+            }
+        for name, values in part.columns.items():
+            columns[name][at : at + len(values)] = values
+        at += len(part)
+        part = None
+    return VariantColumns(rows, columns, text=text)
+
+
 def _projected_answers(
     path: str | Path,
     reference: Reference,
@@ -1862,11 +1940,11 @@ def _projected_answers(
         if packed is not None:
             # Each row mapped by its packed key, and only the rows the reference keeps read
             # as columns: the variant table is the reference's rows (opengwas/opengwasdb#599).
-            projector = _Projector(reference, None, own_analyses, packed=packed)
+            projector = _Projector(reference, None, own_analyses, packed=packed, workers=workers)
             del packed
             space = axis.index_space
-            kept = axis.variant_columns_of(
-                np.flatnonzero(projector.variants >= 0), expect_space=space
+            kept = _variant_columns_in_slices(
+                axis, np.flatnonzero(projector.variants >= 0), space, workers
             )
             variants, analyses = projector.tables(kept, own_analyses)
             del kept

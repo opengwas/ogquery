@@ -25,24 +25,35 @@ from typing import Any, NamedTuple
 ALIGN = 64
 
 
+#: A pickle head longer than this goes in the file with the buffers, not through the pipe:
+#: an object array's values are in the head (a variant table's names, opengwas/opengwasdb#599).
+HEAD_BYTES = 1 << 20
+
+
 class Handed(NamedTuple):
     """A value handed (`hand`): its pickle's head, the file holding its buffers (None where
-    it has none), and each buffer's offset and length there, in the head's order."""
+    it has none), and each buffer's offset and length there, in the head's order; where
+    the head is longer than `HEAD_BYTES`, its offset and length in the file (`head_span`),
+    and `head` empty."""
 
     head: bytes
     path: str | None
     spans: tuple[tuple[int, int], ...]
+    head_span: tuple[int, int] | None = None
 
 
 def hand(value: Any, directory: str) -> Handed:
-    """`value`, its buffers written to a new file in `directory`."""
+    """`value`, its buffers -- and its head, where long -- written to a new file in
+    `directory`."""
     buffers: list[pickle.PickleBuffer] = []
     head = pickle.dumps(value, protocol=5, buffer_callback=buffers.append)
-    if not buffers:
+    long = len(head) > HEAD_BYTES
+    if not buffers and not long:
         return Handed(head, None, ())
     fd, path = tempfile.mkstemp(dir=directory, prefix="handed-")
     spans: list[tuple[int, int]] = []
     at = 0
+    head_span = None
     try:
         for buffer in buffers:
             raw = buffer.raw()
@@ -50,9 +61,12 @@ def hand(value: Any, directory: str) -> Handed:
             _write_at(fd, raw, at)
             spans.append((at, raw.nbytes))
             at += raw.nbytes
+        if long:
+            _write_at(fd, memoryview(head), at)
+            head_span = (at, len(head))
     finally:
         os.close(fd)
-    return Handed(head, path, tuple(spans))
+    return Handed(b"" if long else head, path, tuple(spans), head_span)
 
 
 def taken(handed: Handed) -> Any:
@@ -69,7 +83,11 @@ def taken(handed: Handed) -> Any:
     finally:
         os.unlink(handed.path)
     view = memoryview(pages)
-    return pickle.loads(handed.head, buffers=[view[a : a + n] for a, n in handed.spans])
+    head: Any = handed.head
+    if handed.head_span is not None:
+        at, n = handed.head_span
+        head = view[at : at + n]
+    return pickle.loads(head, buffers=[view[a : a + n] for a, n in handed.spans])
 
 
 def _write_at(fd: int, data: memoryview, offset: int) -> None:

@@ -80,6 +80,11 @@ class VariantKeys(Mapping[str, int]):
             self._order, self._sorted, self._hashes = order, hashes[order], None
         return self._order, self._sorted
 
+    def prepare(self) -> None:
+        """The index built now (`_index`), so processes forked after it search it, not each
+        build its own."""
+        self._index()
+
     def __getstate__(self) -> dict[str, Any]:
         # The hashes are this process's: a reader in another rebuilds them (`_index`).
         return {"_data": self._data, "_offsets": self._offsets, "_values": self._values}

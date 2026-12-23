@@ -1137,3 +1137,57 @@ def test_a_walk_of_several_holds_reads_the_exceptions_once(
         assert not again, f"a hold reads a column's chunk twice, e.g. {again[:3]}"
     assert [(a.section, a.name) for a in batched] == [(a.section, a.name) for a in one]
     assert digests.array_differences(_arrays(one), _arrays(batched)) == []
+
+
+# ── a projected walk's variant table read on workers (round 11) ──────────────
+
+
+@needs_fork
+def test_a_projected_walk_reads_its_variant_table_on_workers(
+    regrouped: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The variant table a projected walk yields first is read on the walk's workers, in
+    slices of rows (`digests.TABLE_ROWS`) -- each row's key mapped onto the reference, and
+    the kept rows' columns read from the sidecars -- and joined here: the same table, and
+    the same answers, as read in this process."""
+    from ogquery.variant_axis import VariantAxis
+    from ogquery.variant_keys import VariantKeys
+
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+    alone = list(digests.projected_answers(regrouped, reference, workers=1))
+
+    seen = tmp_path / "pids"
+    seen.mkdir()
+
+    def recorded(real: Any, kind: str) -> Any:
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            (seen / f"{kind}-{os.getpid()}-{threading.get_ident()}").touch()
+            return real(*args, **kwargs)
+
+        return spy
+
+    monkeypatch.setattr(
+        VariantAxis, "variant_columns_of", recorded(VariantAxis.variant_columns_of, "columns")
+    )
+    monkeypatch.setattr(
+        VariantKeys, "lookup_packed", recorded(VariantKeys.lookup_packed, "keys")
+    )
+    monkeypatch.setattr(digests, "TABLE_ROWS", 40)
+    together = list(digests.projected_answers(regrouped, reference, workers=4))
+
+    def pids(kind: str) -> set[int]:
+        return {int(p.name.split("-")[1]) for p in seen.iterdir() if p.name.startswith(kind)}
+
+    # The walk's own first row is read here; the table's rows on workers.
+    assert len(pids("columns") - {os.getpid()}) >= 2, pids("columns")
+    assert len(pids("keys") - {os.getpid()}) >= 2, pids("keys")
+    assert os.getpid() not in pids("keys")
+    assert [(a.section, a.name) for a in together] == [(a.section, a.name) for a in alone]
+    assert digests.array_differences(_arrays(alone), _arrays(together)) == []
+    for name in ("variants_table",):
+        mine = next(a.answer for a in together if a.name == name)
+        theirs = next(a.answer for a in alone if a.name == name)
+        assert sorted(mine) == sorted(theirs)
+        for column in mine:
+            assert _same(mine[column], theirs[column]), column
