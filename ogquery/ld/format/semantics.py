@@ -123,6 +123,15 @@ class RefusalReason(StrEnum):
     REGION_OVER_FAR = "region_over_far"
     """A region wider than far_bp (owner, 7 November 2026: radius ≤ 5 Mb)."""
 
+    CHROMOSOME_NOT_HELD = "chromosome_not_held"
+    """None of the chromosomes a request names is one the store holds: an autosomal LD Store
+    holds no X, Y or MT (`ogquery.ld.operations`; ogquery#80). Refused rather than answered
+    empty."""
+
+    PAR_VARIANT_ON_Y = "par_variant_on_y"
+    """A variant spelt on Y inside one of Y's pseudoautosomal regions on GRCh38, whose variants
+    are held on X: a spelling error, whatever the store (`ogquery.ld.operations`; ogquery#80)."""
+
 
 class Refusal(Exception):
     """A request the LD Store declines rather than answer approximately (ld-store §9).
