@@ -91,6 +91,7 @@ from ogquery.analyses import UnknownAnalysisError
 from ogquery.associations import Associations
 from ogquery.associations.dense_columns import (
     HELD_BYTES,
+    KeptExceptions,
     hold_batch_columns,
     holding_analyses,
 )
@@ -1282,6 +1283,9 @@ def _walk(
     tiers = SharedTiers()
     kept_n = KeptN()
     upcoming = list(holds)
+    # The exceptions every hold's bands share, read once a walk where it holds more than
+    # once (`KeptExceptions`).
+    kept_exceptions = _kept_exceptions(q, holds)
     open_holds: list[tuple[_HoldBatch, ExitStack, Any]] = []
     answering: _Answering | None = None
     try:
@@ -1302,7 +1306,9 @@ def _walk(
                         # is `UnreadableRelease`, read here or on workers (`banded._run`).
                         with reading_release(path):
                             holding = stack.enter_context(
-                                holding_analyses(q, batch.ids, workers=workers)
+                                holding_analyses(
+                                    q, batch.ids, workers=workers, exceptions=kept_exceptions
+                                )
                             )
                         if holding is not None:
                             answering = _Answering(
@@ -1341,6 +1347,17 @@ def _walk(
     finally:
         tiers.close()
         kept_n.clear()
+        if kept_exceptions is not None:
+            kept_exceptions.close()
+
+
+def _kept_exceptions(q: Any, holds: Sequence[_HoldBatch]) -> KeptExceptions | None:
+    """The exceptions of every column `holds` hold, kept for the walk (`KeptExceptions`)
+    where it holds more than once; None where one hold reads them all."""
+    if len(holds) < 2:
+        return None
+    cols = {c for batch in holds for c in _columns_of(q, batch.ids).values() if c is not None}
+    return KeptExceptions(sorted(cols)) if cols else None
 
 
 @dataclass(frozen=True)

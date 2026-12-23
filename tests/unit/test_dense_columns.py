@@ -1078,3 +1078,62 @@ def test_a_wide_scatter_of_n_cells_reads_each_shard_s_bytes_once(
     again = {p: (n, Path(p).stat().st_size) for p, n in read.items() if n > Path(p).stat().st_size}
     assert not again, f"a shard's bytes read more than once: {again}"
     assert _same(codes, values[rows, cols])
+
+
+# ── a walk's exceptions read once (round 11) ─────────────────────────────────
+
+
+def test_a_walk_of_several_holds_reads_the_exceptions_once(
+    regrouped: Path, serial: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A walk whose whole Analyses take several holds reads each band's EAF and SE exceptions
+    from the release once a walk, not once a hold: the first hold to read a band keeps the
+    walk's columns' entries, and each later hold reads those. Each plane's chunk is read
+    once a hold, and every answer is the one a single hold gives."""
+    from ogquery.encoding.codec import WindowedExactTable
+
+    _with_se_exceptions(regrouped)
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+        grid = q._dense._grid
+        n_bands = len(banded.bands_of(grid.n_variants, banded.row_unit(grid._z.array)))
+        per_column = grid.n_variants * dense_columns.COLUMN_ROW_BYTES
+    one = list(digests.projected_answers(regrouped, reference))
+
+    spans: list[tuple[str, int, int]] = []
+    real_between = WindowedExactTable.between
+
+    def between(self: Any, low: int, high: int) -> Any:
+        spans.append((self.what_name, int(low), int(high)))
+        return real_between(self, low, high)
+
+    monkeypatch.setattr(WindowedExactTable, "between", between)
+    reads = store_reads(
+        monkeypatch,
+        lambda key: key.split("/")[0] in ("z", "se", "eaf", "r2_pred")
+        and not key.endswith("zarr.json"),
+    )
+    by_hold: list[list[str]] = []
+    real = dense_columns.read_columns
+
+    def counting(reader: Any, cols: Any, **kwargs: Any) -> Any:
+        reads.clear()
+        try:
+            return real(reader, cols, **kwargs)
+        finally:
+            by_hold.append(list(reads))
+
+    monkeypatch.setattr(dense_columns, "read_columns", counting)
+    monkeypatch.setattr(dense_columns, "SPILL_BYTES", 2 * per_column)
+    batched = list(digests.projected_answers(regrouped, reference))
+
+    assert len(by_hold) > 2, "the walk holds its Analyses in several holds"
+    for what in ("eaf exception", "se exception"):
+        read = [(low, high) for name, low, high in spans if name == what]
+        assert len(read) == n_bands, (what, len(read), n_bands, len(by_hold))
+        assert len(set(read)) == n_bands, (what, read)
+    for paths in by_hold:
+        again = sorted({p for p in paths if paths.count(p) > 1})
+        assert not again, f"a hold reads a column's chunk twice, e.g. {again[:3]}"
+    assert [(a.section, a.name) for a in batched] == [(a.section, a.name) for a in one]
+    assert digests.array_differences(_arrays(one), _arrays(batched)) == []

@@ -33,16 +33,19 @@ and put in place, so the result does not depend on the order the bands finish in
 from __future__ import annotations
 
 import os
+import pickle
 import shutil
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
-from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, TypeVar
+from functools import partial
+from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, TypeVar, cast
 
 import numpy as np
 
 from ogquery import banded
 from ogquery.banded import bands_of, forkable, pooled, row_unit
+from ogquery.encoding.codec import SparseExactTable
 
 if TYPE_CHECKING:
     from ogquery.associations.dense import DenseGridReader
@@ -118,17 +121,21 @@ def _band_columns(
 
 
 def _band_groups(
-    reader: DenseGridReader, groups: list[tuple[int, int, list[int]]], band: tuple[int, int]
+    reader: DenseGridReader,
+    groups: list[tuple[int, int, list[int]]],
+    band: tuple[int, int],
+    kept: KeptExceptions | None = None,
 ) -> Iterator[dict[int, Column]]:
     """`_band_columns`, a chunk column group at a time: what a spilled hold's worker writes
-    as it goes, holding one group's columns of the band, however many groups it reads."""
+    as it goes, holding one group's columns of the band, however many groups it reads. The
+    band's exceptions are `kept`'s where a walk keeps them (`KeptExceptions`)."""
     r0, r1 = band
-    n_analyses = reader.n_analyses
     eaf = reader._eaf
-    exceptions = eaf.exceptions_between(r0 * n_analyses, r1 * n_analyses)
-    se_exceptions = reader._se.exceptions_between(r0 * n_analyses, r1 * n_analyses)
+    exceptions, se_exceptions = (
+        _exceptions_of(reader, band) if kept is None else kept.band(reader, band)
+    )
     baseline, reference = eaf.band_baseline(r0, r1)
-    for c0, c1, run in shard_runs(reader._z.array, groups, n_analyses):
+    for c0, c1, run in shard_runs(reader._z.array, groups, reader.n_analyses):
         raw_z = reader._z.raw_window(r0, r1, c0, c1)
         raw_se = reader._se.raw_window(r0, r1, c0, c1)
         raw_eaf = eaf.raw_windows(r0, r1, c0, c1, want_imputed=True)
@@ -137,6 +144,71 @@ def _band_groups(
             (exceptions, se_exceptions, baseline, reference),
         )
         del raw_z, raw_se, raw_eaf  # let go of the run before the next is read
+
+
+def _exceptions_of(reader: DenseGridReader, band: tuple[int, int]) -> tuple[Any, Any]:
+    """Rows `band`'s EAF and SE exception tables, every column's, read from the release."""
+    r0, r1 = band
+    n_analyses = reader.n_analyses
+    return (
+        reader._eaf.exceptions_between(r0 * n_analyses, r1 * n_analyses),
+        reader._se.exceptions_between(r0 * n_analyses, r1 * n_analyses),
+    )
+
+
+class KeptExceptions:
+    """The EAF and SE exceptions of a walk's held columns `cols`, read from the release once
+    a walk and kept on disk, by row band, for the walk's later holds.
+
+    A band's exceptions are every column's (`exceptions_between`): on the splice's staged
+    release the EAF table is 2.02 B entries, which each of the Increment's 14 holds read
+    again, 40 GB a hold against 1.4 GB of its planes (opengwas/opengwasdb#599). The first
+    hold to read a band keeps the entries at `cols` alone, about an eighth of them there, in
+    a file of its own; each later hold reads that file. A band's file is written whole, by
+    the one process that reads the band, and renamed into place, so a hold never reads
+    part of one. The files are removed when the walk ends (`close`). Kept or read, a band's
+    lookups find the same entries: the answers are the same."""
+
+    def __init__(self, cols: Sequence[int]) -> None:
+        self.cols = frozenset(int(c) for c in cols)
+        self._wanted = np.asarray(sorted(self.cols), dtype=np.int64)
+        self._directory = tempfile.mkdtemp(prefix="ogquery-exceptions-")
+
+    def band(self, reader: DenseGridReader, band: tuple[int, int]) -> tuple[Any, Any]:
+        """Rows `band`'s EAF and SE exceptions at `cols`: kept, or read and kept."""
+        path = os.path.join(self._directory, f"{band[0]}-{band[1]}")
+        try:
+            with open(path, "rb") as handle:
+                return cast(tuple[Any, Any], pickle.load(handle))
+        except FileNotFoundError:
+            pass
+        n_analyses = reader.n_analyses
+        mask = np.zeros(n_analyses, dtype=bool)
+        mask[self._wanted[self._wanted < n_analyses]] = True
+        tables = tuple(
+            None if table is None else _kept_entries(table, mask, n_analyses)
+            for table in _exceptions_of(reader, band)
+        )
+        partial = f"{path}.{os.getpid()}"
+        with open(partial, "wb") as handle:
+            pickle.dump(tables, handle, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(partial, path)
+        return cast(tuple[Any, Any], tables)
+
+    def close(self) -> None:
+        shutil.rmtree(self._directory, ignore_errors=True)
+
+    def __enter__(self) -> KeptExceptions:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+def _kept_entries(table: SparseExactTable, mask: np.ndarray, n_analyses: int) -> Any:
+    """`table`'s entries in the columns `mask` holds, as a table of its own type."""
+    keep = mask[table.index % n_analyses]
+    return SparseExactTable(index=table.index[keep], value=table.value[keep])
 
 
 def _decoded_groups(
@@ -190,13 +262,20 @@ def by_column(block: Any) -> np.ndarray:
 
 
 def read_columns(
-    reader: DenseGridReader, cols: Sequence[int], *, workers: int | None = None
+    reader: DenseGridReader,
+    cols: Sequence[int],
+    *,
+    workers: int | None = None,
+    exceptions: KeptExceptions | None = None,
 ) -> HeldColumns:
     """Each of `cols`, every row, decoded: by band and chunk column group (module docstring),
     each chunk of each plane read once, on `banded.worker_count(workers)` processes. Each
     band is written into its place as it comes (`HeldColumns`): in memory, or on disk where
-    the columns exceed `HELD_BYTES`. The caller closes what it is given."""
+    the columns exceed `HELD_BYTES`. Each band's exceptions are `exceptions`' where a walk
+    keeps them, which must keep every one of `cols`. The caller closes what it is given."""
     wanted = sorted({int(c) for c in cols})
+    if exceptions is not None and not exceptions.cols.issuperset(wanted):
+        raise ValueError("a hold reads columns whose exceptions the walk does not keep")
     n_rows = reader.n_variants
     held = HeldColumns(n_rows, wanted)
     if not wanted:
@@ -204,7 +283,7 @@ def read_columns(
     width = int(reader._z.array.chunks[1])
     groups = chunk_groups(wanted, width)
     bands = bands_of(n_rows, row_unit(reader._z.array))
-    _fill(held, _bound(_band_groups, reader, groups), bands, workers)
+    _fill(held, partial(_band_groups, reader, groups, kept=exceptions), bands, workers)
     return held
 
 
@@ -648,6 +727,7 @@ def holding(
     n_cols: Sequence[int] = (),
     *,
     workers: int | None = None,
+    exceptions: KeptExceptions | None = None,
 ) -> Iterator[Holding]:
     """`reader` answering each of `cols` from one grouped read (`read_columns`), and `n_grid`
     each of its columns `n_cols` (`read_n_columns`), until the block ends: what a walk that
@@ -655,7 +735,9 @@ def holding(
     planes may be let go sooner (`Holding.release_planes`)."""
     with ExitStack() as held:
         planes = held.enter_context(ExitStack())
-        columns = planes.enter_context(read_columns(reader, cols, workers=workers))
+        columns = planes.enter_context(
+            read_columns(reader, cols, workers=workers, exceptions=exceptions)
+        )
         codes = None
         if n_grid is not None:
             codes = held.enter_context(read_n_columns(n_grid, n_cols, workers=workers))
@@ -671,7 +753,11 @@ def holding(
 
 
 def holding_analyses(
-    q: Any, analysis_ids: Sequence[str], *, workers: int | None = None
+    q: Any,
+    analysis_ids: Sequence[str],
+    *,
+    workers: int | None = None,
+    exceptions: KeptExceptions | None = None,
 ) -> AbstractContextManager[Holding | None]:
     """`holding` for a query facade asked `analysis_ids` whole: its Dense grid -- a Dense
     release's, or a Hybrid's Dense Component's -- holding their columns, and its `n` grid the
@@ -703,4 +789,4 @@ def holding_analyses(
     if n_grid is not None and level is not None and cols:
         flagged = np.asarray([c for c in cols if bool(level[c])], dtype=np.int64)
         n_cols = [int(c) for c in n_grid.columns_of(flagged) if c >= 0]
-    return holding(reader, cols, n_grid, n_cols, workers=workers)
+    return holding(reader, cols, n_grid, n_cols, workers=workers, exceptions=exceptions)
