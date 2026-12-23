@@ -1047,43 +1047,6 @@ def test_a_hold_reads_each_shard_s_bytes_once(
 
 
 
-@needs_fork
-def test_a_walk_reads_its_first_hold_while_it_builds_the_variant_table(
-    regrouped: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The first hold is read while the projected variant table is built, not after it:
-    nothing in the table waits on a hold (167 s of table and 510 s of holds, one after the
-    other, on the splice's Increment). The table's columns are read only once a hold's read
-    has begun -- a walk that reads its holds after the table never gets there -- and every
-    answer is the same, in the same order."""
-    from ogquery.variant_axis import VariantAxis
-
-    with open_query(regrouped) as q:
-        reference = digests.reference_of(q)
-    alone = list(digests.projected_answers(regrouped, reference, workers=1))
-
-    begun = threading.Event()
-    waited: list[bool] = []
-    read, columns = dense_columns.read_columns, VariantAxis.variant_columns_of
-
-    def reading(reader: Any, cols: Any, **kwargs: Any) -> Any:
-        begun.set()
-        return read(reader, cols, **kwargs)
-
-    def table(self: Any, rows: Any, **kwargs: Any) -> Any:
-        if len(rows) > 1:  # the table's rows, not the one row the questions look at
-            waited.append(begun.wait(10))
-        return columns(self, rows, **kwargs)
-
-    monkeypatch.setattr(dense_columns, "read_columns", reading)
-    monkeypatch.setattr(VariantAxis, "variant_columns_of", table)
-    together = list(digests.projected_answers(regrouped, reference, workers=4))
-    assert waited == [True], "the table was built before any hold was read"
-    assert [(a.section, a.name) for a in together] == [(a.section, a.name) for a in alone]
-    assert digests.array_differences(_arrays(alone), _arrays(together)) == []
-
-
-
 def test_a_wide_scatter_of_n_cells_reads_each_shard_s_bytes_once(
     tmp_path: Path, serial: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1115,28 +1078,3 @@ def test_a_wide_scatter_of_n_cells_reads_each_shard_s_bytes_once(
     again = {p: (n, Path(p).stat().st_size) for p, n in read.items() if n > Path(p).stat().st_size}
     assert not again, f"a shard's bytes read more than once: {again}"
     assert _same(codes, values[rows, cols])
-
-
-def test_a_projected_walk_lets_go_of_the_variant_table_once_given() -> None:
-    """The variant table, built beside the first hold, is let go of once it is given: held
-    through the walk, it was 9 GB of the parent on the splice's Increment (opengwasdb#599)."""
-    import gc
-    import weakref
-
-    release = BUNDLES["0.4.0"] / "releases" / "hybrid_completed"
-    with digests.open_query(release) as q:
-        reference = digests.reference_of(q)
-    table: list[weakref.ref[np.ndarray]] = []
-    walked = 0
-    for section, name, arrays in digests.projected_answers(release, reference):
-        if (section, name) == ("tables", "variants_table"):
-            table = [weakref.ref(values) for values in arrays.values()]
-        elif table and section == "shapes":
-            walked += 1
-            if walked == 3:
-                del arrays
-                gc.collect()
-                assert not [r for r in table if r() is not None], "the table is still held"
-                break
-        del arrays
-    assert walked == 3

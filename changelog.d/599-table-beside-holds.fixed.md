@@ -1,1 +1,0 @@
-A projected walk maps the release's variants to the reference, and builds the projected variant table, on a thread beside its first hold's read instead of before it: neither waits on a hold, and the hold's own reading runs on its workers. The tables still come first, and every answer is the same and in the same order (opengwas/opengwasdb#599).
