@@ -1,0 +1,2578 @@
+{
+ "cases": {
+  "clump": {
+   "metadata": {
+    "absent": [
+     "1:999:A:C"
+    ],
+    "kb": 8000.0,
+    "kb_source": "default",
+    "leads": 3,
+    "r2": 0.10472361809045226,
+    "r2_by_chromosome": {
+     "1": 0.10472361809045226,
+     "2": 0.10472361809045226
+    },
+    "r2_source": "default",
+    "variants": 25,
+    "window_bp": 8000000.0
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "chromosome": "1",
+     "cpra": "1:600001:T:A",
+     "lead": "1:603004:A:C",
+     "position": 600001,
+     "r": 0.5733855185909981,
+     "score": 0.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:600251:C:G",
+     "lead": "1:603004:A:C",
+     "position": 600251,
+     "r": 0.7886497064579256,
+     "score": 7.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:601002:G:C",
+     "lead": "1:603004:A:C",
+     "position": 601002,
+     "r": 0.6418786692759295,
+     "score": 14.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:602003:C:T",
+     "lead": "1:603004:A:C",
+     "position": 602003,
+     "r": 0.7279843444227005,
+     "score": 21.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:603004:A:C",
+     "lead": "1:603004:A:C",
+     "position": 603004,
+     "r": 1.0,
+     "score": 28.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:603254:G:C",
+     "lead": "1:603004:A:C",
+     "position": 603254,
+     "r": 0.48336594911937375,
+     "score": 6.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:604005:T:C",
+     "lead": "1:603004:A:C",
+     "position": 604005,
+     "r": 0.6516634050880626,
+     "score": 13.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:605006:G:T",
+     "lead": "1:603004:A:C",
+     "position": 605006,
+     "r": 0.7964774951076321,
+     "score": 20.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:606007:C:A",
+     "lead": "1:603004:A:C",
+     "position": 606007,
+     "r": 0.33268101761252444,
+     "score": 27.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:606257:T:C",
+     "lead": "1:603004:A:C",
+     "position": 606257,
+     "r": 0.5048923679060665,
+     "score": 5.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:607008:A:G",
+     "lead": "1:612013:T:A",
+     "position": 607008,
+     "r": 0.649706457925636,
+     "score": 12.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:608009:T:G",
+     "lead": "1:612013:T:A",
+     "position": 608009,
+     "r": 0.49902152641878667,
+     "score": 19.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:609010:G:A",
+     "lead": "1:603004:A:C",
+     "position": 609010,
+     "r": 0.38551859099804303,
+     "score": 26.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:609260:A:G",
+     "lead": "1:612013:T:A",
+     "position": 609260,
+     "r": 0.7886497064579256,
+     "score": 4.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:610011:C:G",
+     "lead": "1:612013:T:A",
+     "position": 610011,
+     "r": 0.6575342465753424,
+     "score": 11.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:611012:A:T",
+     "lead": "1:603004:A:C",
+     "position": 611012,
+     "r": -0.4735812133072407,
+     "score": 18.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:612013:T:A",
+     "lead": "1:612013:T:A",
+     "position": 612013,
+     "r": 1.0,
+     "score": 25.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:612263:C:G",
+     "lead": "1:603004:A:C",
+     "position": 612263,
+     "r": -0.39921722113502933,
+     "score": 3.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:612513:T:TGATCGATCGAA",
+     "lead": "1:603004:A:C",
+     "position": 612513,
+     "r": -0.5577299412915852,
+     "score": 10.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:613014:G:C",
+     "lead": "1:603004:A:C",
+     "position": 613014,
+     "r": -0.38747553816046965,
+     "score": 17.5
+    },
+    {
+     "chromosome": "2",
+     "cpra": "2:10001:T:A",
+     "lead": "2:10001:T:A",
+     "position": 10001,
+     "r": 1.0,
+     "score": 24.5
+    },
+    {
+     "chromosome": "2",
+     "cpra": "2:10251:C:G",
+     "lead": "2:10001:T:A",
+     "position": 10251,
+     "r": 0.6477495107632094,
+     "score": 2.5
+    },
+    {
+     "chromosome": "2",
+     "cpra": "2:12003:C:T",
+     "lead": "2:10001:T:A",
+     "position": 12003,
+     "r": 0.49706457925636005,
+     "score": 9.5
+    },
+    {
+     "chromosome": "2",
+     "cpra": "2:13004:A:C",
+     "lead": "2:10001:T:A",
+     "position": 13004,
+     "r": 0.7416829745596869,
+     "score": 16.5
+    },
+    {
+     "chromosome": "2",
+     "cpra": "2:13254:G:C",
+     "lead": "2:10001:T:A",
+     "position": 13254,
+     "r": 0.5733855185909981,
+     "score": 23.5
+    }
+   ]
+  },
+  "clump-mt": {
+   "metadata": {
+    "absent": [],
+    "kb": 8000.0,
+    "kb_source": "default",
+    "leads": 3,
+    "r2": null,
+    "r2_by_chromosome": {
+     "1": 0.10472361809045226,
+     "MT": 0.13986577181208054
+    },
+    "r2_source": "default",
+    "variants": 12,
+    "window_bp": 8000000.0
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "chromosome": "1",
+     "cpra": "1:600001:T:A",
+     "lead": "1:601002:G:C",
+     "position": 600001,
+     "r": 0.49706457925636005,
+     "score": 0.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:600251:C:G",
+     "lead": "1:601002:G:C",
+     "position": 600251,
+     "r": 0.7181996086105675,
+     "score": 7.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:601002:G:C",
+     "lead": "1:601002:G:C",
+     "position": 601002,
+     "r": 1.0,
+     "score": 14.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:602003:C:T",
+     "lead": "1:601002:G:C",
+     "position": 602003,
+     "r": 0.5166340508806262,
+     "score": 6.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:603004:A:C",
+     "lead": "1:601002:G:C",
+     "position": 603004,
+     "r": 0.6418786692759295,
+     "score": 13.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:603254:G:C",
+     "lead": "1:603254:G:C",
+     "position": 603254,
+     "r": 1.0,
+     "score": 5.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:604005:T:C",
+     "lead": "1:601002:G:C",
+     "position": 604005,
+     "r": 0.3405088062622309,
+     "score": 12.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:605006:G:T",
+     "lead": "1:601002:G:C",
+     "position": 605006,
+     "r": 0.49706457925636005,
+     "score": 4.5
+    },
+    {
+     "chromosome": "MT",
+     "cpra": "MT:1001:T:A",
+     "lead": "MT:1001:T:A",
+     "position": 1001,
+     "r": 1.0,
+     "score": 11.5
+    },
+    {
+     "chromosome": "MT",
+     "cpra": "MT:1251:C:G",
+     "lead": "MT:1001:T:A",
+     "position": 1251,
+     "r": 0.5949119373776908,
+     "score": 3.5
+    },
+    {
+     "chromosome": "MT",
+     "cpra": "MT:2002:G:C",
+     "lead": "MT:1001:T:A",
+     "position": 2002,
+     "r": 0.4911937377690802,
+     "score": 10.5
+    },
+    {
+     "chromosome": "MT",
+     "cpra": "MT:3003:C:T",
+     "lead": "MT:1001:T:A",
+     "position": 3003,
+     "r": 0.7534246575342466,
+     "score": 2.5
+    }
+   ]
+  },
+  "clump-mt-below": {
+   "chromosome": "MT",
+   "message": "chromosome MT, read from its own sample mask: r2=0.12 is below t_far=0.13986577181208054: beyond 3,000,000 bp the store holds only the Bound r\u00b2 < t_far for unstored pairs, which does not decide r\u0302\u00b2 \u2265 r2",
+   "outcome": "refused",
+   "reason": "threshold_below_t_far"
+  },
+  "clump-mt-given": {
+   "metadata": {
+    "absent": [],
+    "kb": 1000.0,
+    "kb_source": "user",
+    "leads": 4,
+    "r2": 0.3,
+    "r2_source": "user",
+    "variants": 12,
+    "window_bp": 1000000.0
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "chromosome": "1",
+     "cpra": "1:600001:T:A",
+     "lead": "1:604005:T:C",
+     "position": 600001,
+     "r": 0.6203522504892368,
+     "score": 0.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:600251:C:G",
+     "lead": "1:601002:G:C",
+     "position": 600251,
+     "r": 0.7181996086105675,
+     "score": 7.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:601002:G:C",
+     "lead": "1:601002:G:C",
+     "position": 601002,
+     "r": 1.0,
+     "score": 14.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:602003:C:T",
+     "lead": "1:604005:T:C",
+     "position": 602003,
+     "r": 0.7729941291585127,
+     "score": 6.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:603004:A:C",
+     "lead": "1:601002:G:C",
+     "position": 603004,
+     "r": 0.6418786692759295,
+     "score": 13.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:603254:G:C",
+     "lead": "1:604005:T:C",
+     "position": 603254,
+     "r": 0.675146771037182,
+     "score": 5.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:604005:T:C",
+     "lead": "1:604005:T:C",
+     "position": 604005,
+     "r": 1.0,
+     "score": 12.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:605006:G:T",
+     "lead": "1:604005:T:C",
+     "position": 605006,
+     "r": 0.7103718199608611,
+     "score": 4.5
+    },
+    {
+     "chromosome": "MT",
+     "cpra": "MT:1001:T:A",
+     "lead": "MT:1001:T:A",
+     "position": 1001,
+     "r": 1.0,
+     "score": 11.5
+    },
+    {
+     "chromosome": "MT",
+     "cpra": "MT:1251:C:G",
+     "lead": "MT:1001:T:A",
+     "position": 1251,
+     "r": 0.5949119373776908,
+     "score": 3.5
+    },
+    {
+     "chromosome": "MT",
+     "cpra": "MT:2002:G:C",
+     "lead": "MT:2002:G:C",
+     "position": 2002,
+     "r": 1.0,
+     "score": 10.5
+    },
+    {
+     "chromosome": "MT",
+     "cpra": "MT:3003:C:T",
+     "lead": "MT:1001:T:A",
+     "position": 3003,
+     "r": 0.7534246575342466,
+     "score": 2.5
+    }
+   ]
+  },
+  "clump-mt-only": {
+   "metadata": {
+    "absent": [],
+    "kb": 8000.0,
+    "kb_source": "default",
+    "leads": 1,
+    "r2": 0.13986577181208054,
+    "r2_by_chromosome": {
+     "MT": 0.13986577181208054
+    },
+    "r2_source": "default",
+    "variants": 4,
+    "window_bp": 8000000.0
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "chromosome": "MT",
+     "cpra": "MT:1001:T:A",
+     "lead": "MT:1001:T:A",
+     "position": 1001,
+     "r": 1.0,
+     "score": 0.5
+    },
+    {
+     "chromosome": "MT",
+     "cpra": "MT:1251:C:G",
+     "lead": "MT:1001:T:A",
+     "position": 1251,
+     "r": 0.5949119373776908,
+     "score": 0.5
+    },
+    {
+     "chromosome": "MT",
+     "cpra": "MT:2002:G:C",
+     "lead": "MT:1001:T:A",
+     "position": 2002,
+     "r": 0.4911937377690802,
+     "score": 0.5
+    },
+    {
+     "chromosome": "MT",
+     "cpra": "MT:3003:C:T",
+     "lead": "MT:1001:T:A",
+     "position": 3003,
+     "r": 0.7534246575342466,
+     "score": 0.5
+    }
+   ]
+  },
+  "clump-none-held": {
+   "message": "LD resource ld_store holds none of the chromosomes the request names (Y); it holds 1, 2, X",
+   "outcome": "refused",
+   "reason": "chromosome_not_held"
+  },
+  "clump-not-held": {
+   "metadata": {
+    "absent": [
+     "MT:1001:T:A"
+    ],
+    "chromosomes_not_held": [
+     "MT"
+    ],
+    "kb": 8000.0,
+    "kb_source": "default",
+    "leads": 1,
+    "r2": 0.10472361809045226,
+    "r2_by_chromosome": {
+     "1": 0.10472361809045226
+    },
+    "r2_source": "default",
+    "variants": 4,
+    "window_bp": 8000000.0
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "chromosome": "1",
+     "cpra": "1:600001:T:A",
+     "lead": "1:600251:C:G",
+     "position": 600001,
+     "r": 0.6477495107632094,
+     "score": 0.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:600251:C:G",
+     "lead": "1:600251:C:G",
+     "position": 600251,
+     "r": 1.0,
+     "score": 7.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:601002:G:C",
+     "lead": "1:600251:C:G",
+     "position": 601002,
+     "r": 0.7181996086105675,
+     "score": 6.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:602003:C:T",
+     "lead": "1:600251:C:G",
+     "position": 602003,
+     "r": 0.6046966731898239,
+     "score": 5.5
+    }
+   ]
+  },
+  "clump-over-far": {
+   "message": "a 20,000,000 bp window reaches past 10,000,000 bp, where pairs are Not Measured",
+   "outcome": "refused",
+   "reason": "window_over_far"
+  },
+  "clump-par-y": {
+   "message": "Y:2781479:A:C lies in a pseudoautosomal region of Y, whose variants are held on X: name it by its X position (PAR1 shares its coordinates; PAR2 is at X 155,701,383-156,030,895)",
+   "outcome": "refused",
+   "reason": "par_variant_on_y"
+  },
+  "clump-r2-kb": {
+   "metadata": {
+    "absent": [],
+    "kb": 500.0,
+    "kb_source": "user",
+    "leads": 4,
+    "r2": 0.2,
+    "r2_source": "user",
+    "variants": 23,
+    "window_bp": 500000.0
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "chromosome": "1",
+     "cpra": "1:600001:T:A",
+     "lead": "1:605006:G:T",
+     "position": 600001,
+     "r": 0.4735812133072407,
+     "score": 0.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:600251:C:G",
+     "lead": "1:605006:G:T",
+     "position": 600251,
+     "r": 0.6790606653620352,
+     "score": 7.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:601002:G:C",
+     "lead": "1:605006:G:T",
+     "position": 601002,
+     "r": 0.49706457925636005,
+     "score": 14.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:602003:C:T",
+     "lead": "1:605006:G:T",
+     "position": 602003,
+     "r": 0.6125244618395304,
+     "score": 21.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:603004:A:C",
+     "lead": "1:605006:G:T",
+     "position": 603004,
+     "r": 0.7964774951076321,
+     "score": 2.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:603254:G:C",
+     "lead": "1:608009:T:G",
+     "position": 603254,
+     "r": 0.6418786692759295,
+     "score": 9.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:604005:T:C",
+     "lead": "1:608009:T:G",
+     "position": 604005,
+     "r": 0.45596868884540115,
+     "score": 16.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:605006:G:T",
+     "lead": "1:605006:G:T",
+     "position": 605006,
+     "r": 1.0,
+     "score": 23.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:606007:C:A",
+     "lead": "1:608009:T:G",
+     "position": 606007,
+     "r": 0.7847358121330724,
+     "score": 4.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:606257:T:C",
+     "lead": "1:608009:T:G",
+     "position": 606257,
+     "r": 0.6360078277886497,
+     "score": 11.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:607008:A:G",
+     "lead": "1:608009:T:G",
+     "position": 607008,
+     "r": 0.6947162426614482,
+     "score": 18.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:608009:T:G",
+     "lead": "1:608009:T:G",
+     "position": 608009,
+     "r": 1.0,
+     "score": 25.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:609010:G:A",
+     "lead": "1:608009:T:G",
+     "position": 609010,
+     "r": 0.7299412915851272,
+     "score": 6.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:609260:A:G",
+     "lead": "1:608009:T:G",
+     "position": 609260,
+     "r": 0.62426614481409,
+     "score": 13.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:610011:C:G",
+     "lead": "1:608009:T:G",
+     "position": 610011,
+     "r": 0.8043052837573386,
+     "score": 20.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:611012:A:T",
+     "lead": "1:612513:T:TGATCGATCGAA",
+     "position": 611012,
+     "r": 0.786692759295499,
+     "score": 1.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:612013:T:A",
+     "lead": "1:608009:T:G",
+     "position": 612013,
+     "r": 0.49902152641878667,
+     "score": 8.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:612263:C:G",
+     "lead": "1:605006:G:T",
+     "position": 612263,
+     "r": -0.4755381604696673,
+     "score": 15.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:612513:T:TGATCGATCGAA",
+     "lead": "1:612513:T:TGATCGATCGAA",
+     "position": 612513,
+     "r": 1.0,
+     "score": 22.5
+    },
+    {
+     "chromosome": "1",
+     "cpra": "1:613014:G:C",
+     "lead": "1:612513:T:TGATCGATCGAA",
+     "position": 613014,
+     "r": 0.7299412915851272,
+     "score": 3.5
+    },
+    {
+     "chromosome": "X",
+     "cpra": "X:94825:T:A",
+     "lead": "X:95826:G:C",
+     "position": 94825,
+     "r": 0.49706457925636005,
+     "score": 10.5
+    },
+    {
+     "chromosome": "X",
+     "cpra": "X:95075:C:G",
+     "lead": "X:95826:G:C",
+     "position": 95075,
+     "r": 0.7181996086105675,
+     "score": 17.5
+    },
+    {
+     "chromosome": "X",
+     "cpra": "X:95826:G:C",
+     "lead": "X:95826:G:C",
+     "position": 95826,
+     "r": 1.0,
+     "score": 24.5
+    }
+   ]
+  },
+  "clump-score-nan": {
+   "message": "a score must be finite and \u2265 0 (|z| or \u2212log10 p)",
+   "outcome": "refused",
+   "reason": "invalid"
+  },
+  "clump-score-negative": {
+   "message": "a score must be finite and \u2265 0 (|z| or \u2212log10 p)",
+   "outcome": "refused",
+   "reason": "invalid"
+  },
+  "clump-scores-short": {
+   "message": "a score is one number per variant: 3 variants, 2 scores",
+   "outcome": "refused",
+   "reason": "invalid"
+  },
+  "clump-threshold-before-scores": {
+   "message": "r2=0.05 is below t_far=0.10472361809045226: beyond 3,000,000 bp the store holds only the Bound r\u00b2 < t_far for unstored pairs, which does not decide r\u0302\u00b2 \u2265 r2",
+   "outcome": "refused",
+   "reason": "threshold_below_t_far"
+  },
+  "clump-y": {
+   "metadata": {
+    "absent": [],
+    "kb": 8000.0,
+    "kb_source": "default",
+    "leads": 3,
+    "r2": null,
+    "r2_by_chromosome": {
+     "X": 0.027421052631578947,
+     "Y": 0.2
+    },
+    "r2_source": "default",
+    "variants": 7,
+    "window_bp": 8000000.0
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "chromosome": "X",
+     "cpra": "X:30000000:A:C",
+     "lead": "X:30100000:A:C",
+     "position": 30000000,
+     "r": -0.33268101761252444,
+     "score": 0.5
+    },
+    {
+     "chromosome": "X",
+     "cpra": "X:30100000:A:C",
+     "lead": "X:30100000:A:C",
+     "position": 30100000,
+     "r": 1.0,
+     "score": 7.5
+    },
+    {
+     "chromosome": "X",
+     "cpra": "X:34000000:A:C",
+     "lead": "X:30100000:A:C",
+     "position": 34000000,
+     "r": 0.33268101761252444,
+     "score": 4.5
+    },
+    {
+     "chromosome": "Y",
+     "cpra": "Y:15000000:A:C",
+     "lead": "Y:15100000:A:C",
+     "position": 15000000,
+     "r": 0.5772994129158513,
+     "score": 1.5
+    },
+    {
+     "chromosome": "Y",
+     "cpra": "Y:15100000:A:C",
+     "lead": "Y:15100000:A:C",
+     "position": 15100000,
+     "r": 1.0,
+     "score": 8.5
+    },
+    {
+     "chromosome": "Y",
+     "cpra": "Y:15200000:A:C",
+     "lead": "Y:15100000:A:C",
+     "position": 15200000,
+     "r": -0.5772994129158513,
+     "score": 5.5
+    },
+    {
+     "chromosome": "Y",
+     "cpra": "Y:19000000:A:C",
+     "lead": "Y:19000000:A:C",
+     "position": 19000000,
+     "r": 1.0,
+     "score": 2.5
+    }
+   ]
+  },
+  "clump-y-below": {
+   "chromosome": "Y",
+   "message": "chromosome Y, read from its own sample mask: r2=0.05 is below t_far=0.2: beyond 3,000,000 bp the store holds only the Bound r\u00b2 < t_far for unstored pairs, which does not decide r\u0302\u00b2 \u2265 r2",
+   "outcome": "refused",
+   "reason": "threshold_below_t_far"
+  },
+  "matrix": {
+   "metadata": {
+    "absent": [
+     "1:999:A:C"
+    ],
+    "fill": null,
+    "variants": 8
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "alt": "A",
+     "chromosome": "1",
+     "cpra": "1:600001:T:A",
+     "position": 600001,
+     "r": [
+      1.0,
+      0.6477495107632094,
+      0.49706457925636005,
+      0.7416829745596869,
+      0.5733855185909981,
+      0.26810176125244617,
+      null,
+      null
+     ],
+     "ref": "T"
+    },
+    {
+     "alt": "G",
+     "chromosome": "1",
+     "cpra": "1:600251:C:G",
+     "position": 600251,
+     "r": [
+      0.6477495107632094,
+      1.0,
+      0.7181996086105675,
+      0.6046966731898239,
+      0.7886497064579256,
+      0.24853228962818003,
+      null,
+      null
+     ],
+     "ref": "C"
+    },
+    {
+     "alt": "C",
+     "chromosome": "1",
+     "cpra": "1:601002:G:C",
+     "position": 601002,
+     "r": [
+      0.49706457925636005,
+      0.7181996086105675,
+      1.0,
+      0.5166340508806262,
+      0.6418786692759295,
+      0.21135029354207435,
+      null,
+      null
+     ],
+     "ref": "G"
+    },
+    {
+     "alt": "T",
+     "chromosome": "1",
+     "cpra": "1:602003:C:T",
+     "position": 602003,
+     "r": [
+      0.7416829745596869,
+      0.6046966731898239,
+      0.5166340508806262,
+      1.0,
+      0.7279843444227005,
+      0.547945205479452,
+      null,
+      null
+     ],
+     "ref": "C"
+    },
+    {
+     "alt": "C",
+     "chromosome": "1",
+     "cpra": "1:603004:A:C",
+     "position": 603004,
+     "r": [
+      0.5733855185909981,
+      0.7886497064579256,
+      0.6418786692759295,
+      0.7279843444227005,
+      1.0,
+      0.48336594911937375,
+      null,
+      null
+     ],
+     "ref": "A"
+    },
+    {
+     "alt": "C",
+     "chromosome": "1",
+     "cpra": "1:603254:G:C",
+     "position": 603254,
+     "r": [
+      0.26810176125244617,
+      0.24853228962818003,
+      0.21135029354207435,
+      0.547945205479452,
+      0.48336594911937375,
+      1.0,
+      null,
+      null
+     ],
+     "ref": "G"
+    },
+    {
+     "alt": "A",
+     "chromosome": "2",
+     "cpra": "2:10001:T:A",
+     "position": 10001,
+     "r": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      1.0,
+      0.6477495107632094
+     ],
+     "ref": "T"
+    },
+    {
+     "alt": "G",
+     "chromosome": "2",
+     "cpra": "2:10251:C:G",
+     "position": 10251,
+     "r": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      0.6477495107632094,
+      1.0
+     ],
+     "ref": "C"
+    }
+   ]
+  },
+  "matrix-canonical": {
+   "metadata": {
+    "absent": [],
+    "fill": null,
+    "variants": 2
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "alt": "A",
+     "chromosome": "1",
+     "cpra": "1:600001:T:A",
+     "position": 600001,
+     "r": [
+      1.0,
+      0.6477495107632094
+     ],
+     "ref": "T"
+    },
+    {
+     "alt": "G",
+     "chromosome": "1",
+     "cpra": "1:600251:C:G",
+     "position": 600251,
+     "r": [
+      0.6477495107632094,
+      1.0
+     ],
+     "ref": "C"
+    }
+   ]
+  },
+  "matrix-duplicate": {
+   "message": "variants must be distinct CPRAs: 1:600001:T:A is given more than once",
+   "outcome": "invalid"
+  },
+  "matrix-empty": {
+   "message": "variants: List should have at least 1 item after validation, not 0",
+   "outcome": "invalid"
+  },
+  "matrix-fill": {
+   "metadata": {
+    "absent": [
+     "1:999:A:C"
+    ],
+    "fill": 0.0,
+    "variants": 4
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "alt": "A",
+     "chromosome": "1",
+     "cpra": "1:600001:T:A",
+     "position": 600001,
+     "r": [
+      1.0,
+      0.6477495107632094,
+      0.49706457925636005,
+      0.7416829745596869
+     ],
+     "ref": "T"
+    },
+    {
+     "alt": "G",
+     "chromosome": "1",
+     "cpra": "1:600251:C:G",
+     "position": 600251,
+     "r": [
+      0.6477495107632094,
+      1.0,
+      0.7181996086105675,
+      0.6046966731898239
+     ],
+     "ref": "C"
+    },
+    {
+     "alt": "C",
+     "chromosome": "1",
+     "cpra": "1:601002:G:C",
+     "position": 601002,
+     "r": [
+      0.49706457925636005,
+      0.7181996086105675,
+      1.0,
+      0.5166340508806262
+     ],
+     "ref": "G"
+    },
+    {
+     "alt": "T",
+     "chromosome": "1",
+     "cpra": "1:602003:C:T",
+     "position": 602003,
+     "r": [
+      0.7416829745596869,
+      0.6046966731898239,
+      0.5166340508806262,
+      1.0
+     ],
+     "ref": "C"
+    }
+   ]
+  },
+  "matrix-fill-inf": {
+   "message": "fill: fill must be a finite number",
+   "outcome": "invalid"
+  },
+  "matrix-long": {
+   "message": "'1:99999999999999999999999999999999999999999999999999999999999...' is not a CPRA (chromosome:position:REF:ALT on GRCh38)",
+   "outcome": "invalid"
+  },
+  "matrix-malformed": {
+   "message": "'1:abc:A:C' is not a CPRA (chromosome:position:REF:ALT on GRCh38)",
+   "outcome": "invalid"
+  },
+  "matrix-mt": {
+   "metadata": {
+    "absent": [],
+    "fill": null,
+    "variants": 7
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "alt": "A",
+     "chromosome": "MT",
+     "cpra": "MT:1001:T:A",
+     "position": 1001,
+     "r": [
+      1.0,
+      0.5949119373776908,
+      0.4911937377690802,
+      0.7534246575342466,
+      null,
+      null,
+      null
+     ],
+     "ref": "T"
+    },
+    {
+     "alt": "G",
+     "chromosome": "MT",
+     "cpra": "MT:1251:C:G",
+     "position": 1251,
+     "r": [
+      0.5949119373776908,
+      1.0,
+      0.6829745596868885,
+      0.6164383561643836,
+      null,
+      null,
+      null
+     ],
+     "ref": "C"
+    },
+    {
+     "alt": "C",
+     "chromosome": "MT",
+     "cpra": "MT:2002:G:C",
+     "position": 2002,
+     "r": [
+      0.4911937377690802,
+      0.6829745596868885,
+      1.0,
+      0.46966731898238745,
+      null,
+      null,
+      null
+     ],
+     "ref": "G"
+    },
+    {
+     "alt": "T",
+     "chromosome": "MT",
+     "cpra": "MT:3003:C:T",
+     "position": 3003,
+     "r": [
+      0.7534246575342466,
+      0.6164383561643836,
+      0.46966731898238745,
+      1.0,
+      null,
+      null,
+      null
+     ],
+     "ref": "C"
+    },
+    {
+     "alt": "A",
+     "chromosome": "1",
+     "cpra": "1:600001:T:A",
+     "position": 600001,
+     "r": [
+      null,
+      null,
+      null,
+      null,
+      1.0,
+      0.6477495107632094,
+      0.49706457925636005
+     ],
+     "ref": "T"
+    },
+    {
+     "alt": "G",
+     "chromosome": "1",
+     "cpra": "1:600251:C:G",
+     "position": 600251,
+     "r": [
+      null,
+      null,
+      null,
+      null,
+      0.6477495107632094,
+      1.0,
+      0.7181996086105675
+     ],
+     "ref": "C"
+    },
+    {
+     "alt": "C",
+     "chromosome": "1",
+     "cpra": "1:601002:G:C",
+     "position": 601002,
+     "r": [
+      null,
+      null,
+      null,
+      null,
+      0.49706457925636005,
+      0.7181996086105675,
+      1.0
+     ],
+     "ref": "G"
+    }
+   ]
+  },
+  "matrix-none-held": {
+   "message": "LD resource ld_store holds none of the chromosomes the request names (Y); it holds 1, 2, X",
+   "outcome": "refused",
+   "reason": "chromosome_not_held"
+  },
+  "matrix-not-held": {
+   "metadata": {
+    "absent": [
+     "Y:15000000:A:C",
+     "Y:15100000:A:C"
+    ],
+    "chromosomes_not_held": [
+     "Y"
+    ],
+    "fill": null,
+    "variants": 3
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "alt": "A",
+     "chromosome": "1",
+     "cpra": "1:600001:T:A",
+     "position": 600001,
+     "r": [
+      1.0,
+      0.6477495107632094,
+      0.49706457925636005
+     ],
+     "ref": "T"
+    },
+    {
+     "alt": "G",
+     "chromosome": "1",
+     "cpra": "1:600251:C:G",
+     "position": 600251,
+     "r": [
+      0.6477495107632094,
+      1.0,
+      0.7181996086105675
+     ],
+     "ref": "C"
+    },
+    {
+     "alt": "C",
+     "chromosome": "1",
+     "cpra": "1:601002:G:C",
+     "position": 601002,
+     "r": [
+      0.49706457925636005,
+      0.7181996086105675,
+      1.0
+     ],
+     "ref": "G"
+    }
+   ]
+  },
+  "matrix-not-normal": {
+   "message": "'1:600001:TA:AA' is not a normal CPRA: the normal form is '1:600001:T:A'",
+   "outcome": "invalid"
+  },
+  "matrix-not-primary": {
+   "message": "'HLA-A:5:A:C' is not a CPRA (chromosome:position:REF:ALT on GRCh38)",
+   "outcome": "invalid"
+  },
+  "matrix-par-y": {
+   "message": "Y:20000:A:C lies in a pseudoautosomal region of Y, whose variants are held on X: name it by its X position (PAR1 shares its coordinates; PAR2 is at X 155,701,383-156,030,895)",
+   "outcome": "refused",
+   "reason": "par_variant_on_y"
+  },
+  "matrix-par2-y": {
+   "message": "Y:57000000:A:C lies in a pseudoautosomal region of Y, whose variants are held on X: name it by its X position (PAR1 shares its coordinates; PAR2 is at X 155,701,383-156,030,895)",
+   "outcome": "refused",
+   "reason": "par_variant_on_y"
+  },
+  "matrix-rsid": {
+   "message": "'rs123' is an rsID: LD Stores are keyed by CPRA; find an rsID's CPRAs with /api/variants/rsid",
+   "outcome": "invalid"
+  },
+  "matrix-swapped": {
+   "message": "1:600251:G:C spells a CPRA with REF and ALT reversed, but the Store at {location} holds 1:600251:C:G, and r there is signed for G, the stored ALT, not C",
+   "outcome": "failed",
+   "reason": "invalid"
+  },
+  "matrix-y": {
+   "metadata": {
+    "absent": [],
+    "fill": null,
+    "variants": 7
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "alt": "C",
+     "chromosome": "X",
+     "cpra": "X:30000000:A:C",
+     "position": 30000000,
+     "r": [
+      1.0,
+      -0.33268101761252444,
+      -0.33268101761252444,
+      null,
+      null,
+      null,
+      null
+     ],
+     "ref": "A"
+    },
+    {
+     "alt": "C",
+     "chromosome": "X",
+     "cpra": "X:30100000:A:C",
+     "position": 30100000,
+     "r": [
+      -0.33268101761252444,
+      1.0,
+      0.33268101761252444,
+      null,
+      null,
+      null,
+      null
+     ],
+     "ref": "A"
+    },
+    {
+     "alt": "C",
+     "chromosome": "X",
+     "cpra": "X:34000000:A:C",
+     "position": 34000000,
+     "r": [
+      -0.33268101761252444,
+      0.33268101761252444,
+      1.0,
+      null,
+      null,
+      null,
+      null
+     ],
+     "ref": "A"
+    },
+    {
+     "alt": "C",
+     "chromosome": "Y",
+     "cpra": "Y:15000000:A:C",
+     "position": 15000000,
+     "r": [
+      null,
+      null,
+      null,
+      1.0,
+      0.5772994129158513,
+      -1.0,
+      -0.5772994129158513
+     ],
+     "ref": "A"
+    },
+    {
+     "alt": "C",
+     "chromosome": "Y",
+     "cpra": "Y:15100000:A:C",
+     "position": 15100000,
+     "r": [
+      null,
+      null,
+      null,
+      0.5772994129158513,
+      1.0,
+      -0.5772994129158513,
+      null
+     ],
+     "ref": "A"
+    },
+    {
+     "alt": "C",
+     "chromosome": "Y",
+     "cpra": "Y:15200000:A:C",
+     "position": 15200000,
+     "r": [
+      null,
+      null,
+      null,
+      -1.0,
+      -0.5772994129158513,
+      1.0,
+      0.5772994129158513
+     ],
+     "ref": "A"
+    },
+    {
+     "alt": "C",
+     "chromosome": "Y",
+     "cpra": "Y:19000000:A:C",
+     "position": 19000000,
+     "r": [
+      null,
+      null,
+      null,
+      -0.5772994129158513,
+      null,
+      0.5772994129158513,
+      1.0
+     ],
+     "ref": "A"
+    }
+   ]
+  },
+  "proxies": {
+   "metadata": {
+    "absent": [
+     "1:999:A:C"
+    ],
+    "kb": 10000.0,
+    "kb_source": "default",
+    "r2": 0.8,
+    "variants": 4,
+    "window_bp": 10000000.0
+   },
+   "outcome": "answered",
+   "rows": []
+  },
+  "proxies-below-t-far": {
+   "message": "r2=0.05 is below t_far=0.10472361809045226: beyond 3,000,000 bp the store holds only the Bound r\u00b2 < t_far for unstored pairs, which does not decide r\u0302\u00b2 \u2265 r2",
+   "outcome": "refused",
+   "reason": "threshold_below_t_far"
+  },
+  "proxies-below-t-partner": {
+   "message": "r2=0.001 is below the t_partner=0.01 ld_store records, over a window within 3,000,000 bp: its Partner Rows hold only the pairs at or above the Partner Floor, and a row's absence there decides nothing below it. Ask at r2 \u2265 0.01, or read a store derived at a lower Partner Threshold (ld-store \u00a79; partner-rows \u00a78.1)",
+   "outcome": "refused",
+   "reason": "threshold_below_t_partner"
+  },
+  "proxies-coverage-first": {
+   "message": "LD resource ld_store holds none of the chromosomes the request names (MT); it holds 1, 2, X",
+   "outcome": "refused",
+   "reason": "chromosome_not_held"
+  },
+  "proxies-kb-negative": {
+   "message": "r2 must be in [0, 1] and kb finite and \u2265 0: r2=0.8, kb=-1.0",
+   "outcome": "refused",
+   "reason": "invalid"
+  },
+  "proxies-mt": {
+   "metadata": {
+    "absent": [],
+    "kb": 10000.0,
+    "kb_source": "default",
+    "r2": 0.2,
+    "variants": 5,
+    "window_bp": 10000000.0
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "distance": 2002,
+     "proxy": "MT:3003:C:T",
+     "query": "MT:1001:T:A",
+     "r": 0.7534246575342466,
+     "r2": 0.5676487145805967
+    },
+    {
+     "distance": 4004,
+     "proxy": "MT:5005:T:C",
+     "query": "MT:1001:T:A",
+     "r": 0.6360078277886497,
+     "r2": 0.4045059570084367
+    },
+    {
+     "distance": 250,
+     "proxy": "MT:1251:C:G",
+     "query": "MT:1001:T:A",
+     "r": 0.5949119373776908,
+     "r2": 0.3539202132344775
+    },
+    {
+     "distance": 6256,
+     "proxy": "MT:7257:T:C",
+     "query": "MT:1001:T:A",
+     "r": 0.5616438356164384,
+     "r2": 0.31544379808594486
+    },
+    {
+     "distance": 3003,
+     "proxy": "MT:4004:A:C",
+     "query": "MT:1001:T:A",
+     "r": 0.538160469667319,
+     "r2": 0.2896166911125494
+    },
+    {
+     "distance": 9009,
+     "proxy": "MT:10010:G:A",
+     "query": "MT:1001:T:A",
+     "r": 0.5264187866927593,
+     "r2": 0.2771167389830768
+    },
+    {
+     "distance": 1001,
+     "proxy": "MT:2002:G:C",
+     "query": "MT:1001:T:A",
+     "r": 0.4911937377690802,
+     "r2": 0.24127128802355993
+    },
+    {
+     "distance": 5005,
+     "proxy": "MT:6006:G:T",
+     "query": "MT:1001:T:A",
+     "r": 0.48336594911937375,
+     "r2": 0.233642640768073
+    },
+    {
+     "distance": 2753,
+     "proxy": "MT:4004:A:C",
+     "query": "MT:1251:C:G",
+     "r": 0.7592954990215264,
+     "r2": 0.5765296548343488
+    },
+    {
+     "distance": 751,
+     "proxy": "MT:2002:G:C",
+     "query": "MT:1251:C:G",
+     "r": 0.6829745596868885,
+     "r2": 0.4664542491794992
+    },
+    {
+     "distance": 4755,
+     "proxy": "MT:6006:G:T",
+     "query": "MT:1251:C:G",
+     "r": 0.6712328767123288,
+     "r2": 0.45055357477950836
+    },
+    {
+     "distance": 1752,
+     "proxy": "MT:3003:C:T",
+     "query": "MT:1251:C:G",
+     "r": 0.6164383561643836,
+     "r2": 0.37999624695064743
+    },
+    {
+     "distance": 250,
+     "proxy": "MT:1001:T:A",
+     "query": "MT:1251:C:G",
+     "r": 0.5949119373776908,
+     "r2": 0.3539202132344775
+    },
+    {
+     "distance": 3754,
+     "proxy": "MT:5005:T:C",
+     "query": "MT:1251:C:G",
+     "r": 0.4755381604696673,
+     "r2": 0.22613654206287503
+    },
+    {
+     "distance": 10761,
+     "proxy": "MT:12012:A:T",
+     "query": "MT:1251:C:G",
+     "r": -0.4637964774951076,
+     "r2": 0.21510717253686987
+    },
+    {
+     "distance": 751,
+     "proxy": "MT:1251:C:G",
+     "query": "MT:2002:G:C",
+     "r": 0.6829745596868885,
+     "r2": 0.4664542491794992
+    },
+    {
+     "distance": 2002,
+     "proxy": "MT:4004:A:C",
+     "query": "MT:2002:G:C",
+     "r": 0.6183953033268101,
+     "r2": 0.3824127511766575
+    },
+    {
+     "distance": 10010,
+     "proxy": "MT:12012:A:T",
+     "query": "MT:2002:G:C",
+     "r": -0.5753424657534246,
+     "r2": 0.3310189528992306
+    },
+    {
+     "distance": 1001,
+     "proxy": "MT:1001:T:A",
+     "query": "MT:2002:G:C",
+     "r": 0.4911937377690802,
+     "r2": 0.24127128802355993
+    },
+    {
+     "distance": 4004,
+     "proxy": "MT:6006:G:T",
+     "query": "MT:2002:G:C",
+     "r": 0.4794520547945205,
+     "r2": 0.2298742728466879
+    },
+    {
+     "distance": 1001,
+     "proxy": "MT:3003:C:T",
+     "query": "MT:2002:G:C",
+     "r": 0.46966731898238745,
+     "r2": 0.22058739052010368
+    },
+    {
+     "distance": 2002,
+     "proxy": "MT:1001:T:A",
+     "query": "MT:3003:C:T",
+     "r": 0.7534246575342466,
+     "r2": 0.5676487145805967
+    },
+    {
+     "distance": 2002,
+     "proxy": "MT:5005:T:C",
+     "query": "MT:3003:C:T",
+     "r": 0.7201565557729941,
+     "r2": 0.5186254648228216
+    },
+    {
+     "distance": 4254,
+     "proxy": "MT:7257:T:C",
+     "query": "MT:3003:C:T",
+     "r": 0.6301369863013698,
+     "r2": 0.39707262150497274
+    },
+    {
+     "distance": 1752,
+     "proxy": "MT:1251:C:G",
+     "query": "MT:3003:C:T",
+     "r": 0.6164383561643836,
+     "r2": 0.37999624695064743
+    },
+    {
+     "distance": 1001,
+     "proxy": "MT:4004:A:C",
+     "query": "MT:3003:C:T",
+     "r": 0.6125244618395304,
+     "r2": 0.37518621635180627
+    },
+    {
+     "distance": 7007,
+     "proxy": "MT:10010:G:A",
+     "query": "MT:3003:C:T",
+     "r": 0.5851272015655578,
+     "r2": 0.3423738420119409
+    },
+    {
+     "distance": 3003,
+     "proxy": "MT:6006:G:T",
+     "query": "MT:3003:C:T",
+     "r": 0.5459882583170255,
+     "r2": 0.29810317822005894
+    },
+    {
+     "distance": 1001,
+     "proxy": "MT:2002:G:C",
+     "query": "MT:3003:C:T",
+     "r": 0.46966731898238745,
+     "r2": 0.22058739052010368
+    },
+    {
+     "distance": 2002,
+     "proxy": "1:602003:C:T",
+     "query": "1:600001:T:A",
+     "r": 0.7416829745596869,
+     "r2": 0.5500936347517051
+    },
+    {
+     "distance": 250,
+     "proxy": "1:600251:C:G",
+     "query": "1:600001:T:A",
+     "r": 0.6477495107632094,
+     "r2": 0.41957942869397713
+    },
+    {
+     "distance": 28028,
+     "proxy": "1:628029:T:C",
+     "query": "1:600001:T:A",
+     "r": 0.6457925636007827,
+     "r2": 0.417048035202071
+    },
+    {
+     "distance": 4004,
+     "proxy": "1:604005:T:C",
+     "query": "1:600001:T:A",
+     "r": 0.6203522504892368,
+     "r2": 0.3848369146870608
+    },
+    {
+     "distance": 3003,
+     "proxy": "1:603004:A:C",
+     "query": "1:600001:T:A",
+     "r": 0.5733855185909981,
+     "r2": 0.3287709529298678
+    },
+    {
+     "distance": 6256,
+     "proxy": "1:606257:T:C",
+     "query": "1:600001:T:A",
+     "r": 0.5303326810176126,
+     "r2": 0.2812527525553288
+    },
+    {
+     "distance": 1001,
+     "proxy": "1:601002:G:C",
+     "query": "1:600001:T:A",
+     "r": 0.49706457925636005,
+     "r2": 0.24707319595130225
+    },
+    {
+     "distance": 5005,
+     "proxy": "1:605006:G:T",
+     "query": "1:600001:T:A",
+     "r": 0.4735812133072407,
+     "r2": 0.2242791655975582
+    },
+    {
+     "distance": 17017,
+     "proxy": "1:617018:G:T",
+     "query": "1:600001:T:A",
+     "r": -0.46966731898238745,
+     "r2": 0.22058739052010368
+    },
+    {
+     "distance": 22022,
+     "proxy": "1:622023:C:G",
+     "query": "1:600001:T:A",
+     "r": -0.45401174168297453,
+     "r2": 0.206126661586008
+    }
+   ]
+  },
+  "proxies-mt-below": {
+   "chromosome": "MT",
+   "message": "chromosome MT, read from its own sample mask: r2=0.12 is below t_far=0.13986577181208054: beyond 3,000,000 bp the store holds only the Bound r\u00b2 < t_far for unstored pairs, which does not decide r\u0302\u00b2 \u2265 r2",
+   "outcome": "refused",
+   "reason": "threshold_below_t_far"
+  },
+  "proxies-not-held": {
+   "metadata": {
+    "absent": [
+     "MT:1001:T:A"
+    ],
+    "chromosomes_not_held": [
+     "MT"
+    ],
+    "kb": 10000.0,
+    "kb_source": "default",
+    "r2": 0.8,
+    "variants": 1,
+    "window_bp": 10000000.0
+   },
+   "outcome": "answered",
+   "rows": []
+  },
+  "proxies-over-far": {
+   "message": "a 10,001,000 bp window reaches past 10,000,000 bp, where pairs are Not Measured",
+   "outcome": "refused",
+   "reason": "window_over_far"
+  },
+  "proxies-r2-kb": {
+   "metadata": {
+    "absent": [],
+    "kb": 100.0,
+    "kb_source": "user",
+    "r2": 0.2,
+    "variants": 5,
+    "window_bp": 100000.0
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "distance": 2002,
+     "proxy": "1:602003:C:T",
+     "query": "1:600001:T:A",
+     "r": 0.7416829745596869,
+     "r2": 0.5500936347517051
+    },
+    {
+     "distance": 250,
+     "proxy": "1:600251:C:G",
+     "query": "1:600001:T:A",
+     "r": 0.6477495107632094,
+     "r2": 0.41957942869397713
+    },
+    {
+     "distance": 28028,
+     "proxy": "1:628029:T:C",
+     "query": "1:600001:T:A",
+     "r": 0.6457925636007827,
+     "r2": 0.417048035202071
+    },
+    {
+     "distance": 4004,
+     "proxy": "1:604005:T:C",
+     "query": "1:600001:T:A",
+     "r": 0.6203522504892368,
+     "r2": 0.3848369146870608
+    },
+    {
+     "distance": 3003,
+     "proxy": "1:603004:A:C",
+     "query": "1:600001:T:A",
+     "r": 0.5733855185909981,
+     "r2": 0.3287709529298678
+    },
+    {
+     "distance": 6256,
+     "proxy": "1:606257:T:C",
+     "query": "1:600001:T:A",
+     "r": 0.5303326810176126,
+     "r2": 0.2812527525553288
+    },
+    {
+     "distance": 1001,
+     "proxy": "1:601002:G:C",
+     "query": "1:600001:T:A",
+     "r": 0.49706457925636005,
+     "r2": 0.24707319595130225
+    },
+    {
+     "distance": 5005,
+     "proxy": "1:605006:G:T",
+     "query": "1:600001:T:A",
+     "r": 0.4735812133072407,
+     "r2": 0.2242791655975582
+    },
+    {
+     "distance": 17017,
+     "proxy": "1:617018:G:T",
+     "query": "1:600001:T:A",
+     "r": -0.46966731898238745,
+     "r2": 0.22058739052010368
+    },
+    {
+     "distance": 22022,
+     "proxy": "1:622023:C:G",
+     "query": "1:600001:T:A",
+     "r": -0.45401174168297453,
+     "r2": 0.206126661586008
+    },
+    {
+     "distance": 27778,
+     "proxy": "1:628029:T:C",
+     "query": "1:600251:C:G",
+     "r": 0.8101761252446184,
+     "r2": 0.6563853539163835
+    },
+    {
+     "distance": 2753,
+     "proxy": "1:603004:A:C",
+     "query": "1:600251:C:G",
+     "r": 0.7886497064579256,
+     "r2": 0.6219683594961722
+    },
+    {
+     "distance": 751,
+     "proxy": "1:601002:G:C",
+     "query": "1:600251:C:G",
+     "r": 0.7181996086105675,
+     "r2": 0.5158106778083724
+    },
+    {
+     "distance": 4755,
+     "proxy": "1:605006:G:T",
+     "query": "1:600251:C:G",
+     "r": 0.6790606653620352,
+     "r2": 0.46112338724193
+    },
+    {
+     "distance": 250,
+     "proxy": "1:600001:T:A",
+     "query": "1:600251:C:G",
+     "r": 0.6477495107632094,
+     "r2": 0.41957942869397713
+    },
+    {
+     "distance": 16767,
+     "proxy": "1:617018:G:T",
+     "query": "1:600251:C:G",
+     "r": -0.639921722113503,
+     "r2": 0.4094998104327113
+    },
+    {
+     "distance": 1752,
+     "proxy": "1:602003:C:T",
+     "query": "1:600251:C:G",
+     "r": 0.6046966731898239,
+     "r2": 0.3656580665668407
+    },
+    {
+     "distance": 18018,
+     "proxy": "1:618269:T:C",
+     "query": "1:600251:C:G",
+     "r": -0.5949119373776908,
+     "r2": 0.3539202132344775
+    },
+    {
+     "distance": 14765,
+     "proxy": "1:615016:A:C",
+     "query": "1:600251:C:G",
+     "r": -0.5499021526418787,
+     "r2": 0.30239237748017206
+    },
+    {
+     "distance": 12763,
+     "proxy": "1:613014:G:C",
+     "query": "1:600251:C:G",
+     "r": -0.5322896281800391,
+     "r2": 0.28333224826804426
+    },
+    {
+     "distance": 19770,
+     "proxy": "1:620021:T:G",
+     "query": "1:600251:C:G",
+     "r": -0.5205479452054794,
+     "r2": 0.27097016325764683
+    },
+    {
+     "distance": 26777,
+     "proxy": "1:627028:A:C",
+     "query": "1:600251:C:G",
+     "r": 0.5146771037181996,
+     "r2": 0.26489252109175443
+    },
+    {
+     "distance": 15766,
+     "proxy": "1:616017:T:C",
+     "query": "1:600251:C:G",
+     "r": -0.5107632093933464,
+     "r2": 0.26087905606979145
+    },
+    {
+     "distance": 12262,
+     "proxy": "1:612513:T:TGATCGATCGAA",
+     "query": "1:600251:C:G",
+     "r": -0.4735812133072407,
+     "r2": 0.2242791655975582
+    },
+    {
+     "distance": 3754,
+     "proxy": "1:604005:T:C",
+     "query": "1:600251:C:G",
+     "r": 0.4657534246575342,
+     "r2": 0.2169262525802214
+    },
+    {
+     "distance": 11762,
+     "proxy": "1:612013:T:A",
+     "query": "1:600251:C:G",
+     "r": -0.45401174168297453,
+     "r2": 0.206126661586008
+    },
+    {
+     "distance": 17768,
+     "proxy": "1:618019:C:A",
+     "query": "1:600251:C:G",
+     "r": -0.4520547945205479,
+     "r2": 0.2043535372490148
+    },
+    {
+     "distance": 16016,
+     "proxy": "1:617018:G:T",
+     "query": "1:601002:G:C",
+     "r": -0.8414872798434442,
+     "r2": 0.7081008421383189
+    },
+    {
+     "distance": 14014,
+     "proxy": "1:615016:A:C",
+     "query": "1:601002:G:C",
+     "r": -0.7299412915851272,
+     "r2": 0.5328142891609637
+    },
+    {
+     "distance": 751,
+     "proxy": "1:600251:C:G",
+     "query": "1:601002:G:C",
+     "r": 0.7181996086105675,
+     "r2": 0.5158106778083724
+    },
+    {
+     "distance": 26026,
+     "proxy": "1:627028:A:C",
+     "query": "1:601002:G:C",
+     "r": 0.7045009784735812,
+     "r2": 0.4963216286702333
+    },
+    {
+     "distance": 12012,
+     "proxy": "1:613014:G:C",
+     "query": "1:601002:G:C",
+     "r": -0.649706457925636,
+     "r2": 0.4221184814702762
+    },
+    {
+     "distance": 15015,
+     "proxy": "1:616017:T:C",
+     "query": "1:601002:G:C",
+     "r": -0.649706457925636,
+     "r2": 0.4221184814702762
+    },
+    {
+     "distance": 2002,
+     "proxy": "1:603004:A:C",
+     "query": "1:601002:G:C",
+     "r": 0.6418786692759295,
+     "r2": 0.4120082260714381
+    },
+    {
+     "distance": 11511,
+     "proxy": "1:612513:T:TGATCGATCGAA",
+     "query": "1:601002:G:C",
+     "r": -0.6301369863013698,
+     "r2": 0.39707262150497274
+    },
+    {
+     "distance": 27027,
+     "proxy": "1:628029:T:C",
+     "query": "1:601002:G:C",
+     "r": 0.6086105675146771,
+     "r2": 0.3704068228905374
+    },
+    {
+     "distance": 26276,
+     "proxy": "1:627278:G:C",
+     "query": "1:601002:G:C",
+     "r": 0.5929549902152642,
+     "r2": 0.3515956204211841
+    },
+    {
+     "distance": 23273,
+     "proxy": "1:624275:C:G",
+     "query": "1:601002:G:C",
+     "r": 0.5812133072407045,
+     "r2": 0.3378089085136776
+    },
+    {
+     "distance": 17267,
+     "proxy": "1:618269:T:C",
+     "query": "1:601002:G:C",
+     "r": -0.5753424657534246,
+     "r2": 0.3310189528992306
+    },
+    {
+     "distance": 13013,
+     "proxy": "1:614015:C:T",
+     "query": "1:601002:G:C",
+     "r": -0.5518590998043053,
+     "r2": 0.3045484660368181
+    },
+    {
+     "distance": 10010,
+     "proxy": "1:611012:A:T",
+     "query": "1:601002:G:C",
+     "r": -0.5283757338551859,
+     "r2": 0.27918091612700624
+    },
+    {
+     "distance": 1001,
+     "proxy": "1:602003:C:T",
+     "query": "1:601002:G:C",
+     "r": 0.5166340508806262,
+     "r2": 0.26691074252932545
+    },
+    {
+     "distance": 11011,
+     "proxy": "1:612013:T:A",
+     "query": "1:601002:G:C",
+     "r": -0.5146771037181996,
+     "r2": 0.26489252109175443
+    },
+    {
+     "distance": 1001,
+     "proxy": "1:600001:T:A",
+     "query": "1:601002:G:C",
+     "r": 0.49706457925636005,
+     "r2": 0.24707319595130225
+    },
+    {
+     "distance": 4004,
+     "proxy": "1:605006:G:T",
+     "query": "1:601002:G:C",
+     "r": 0.49706457925636005,
+     "r2": 0.24707319595130225
+    },
+    {
+     "distance": 11261,
+     "proxy": "1:612263:C:G",
+     "query": "1:601002:G:C",
+     "r": -0.4911937377690802,
+     "r2": 0.24127128802355993
+    },
+    {
+     "distance": 14264,
+     "proxy": "1:615266:G:C",
+     "query": "1:601002:G:C",
+     "r": -0.48532289628180036,
+     "r2": 0.23553831365535516
+    },
+    {
+     "distance": 17017,
+     "proxy": "1:618019:C:A",
+     "query": "1:601002:G:C",
+     "r": -0.48140900195694714,
+     "r2": 0.23175462716518394
+    },
+    {
+     "distance": 2002,
+     "proxy": "1:604005:T:C",
+     "query": "1:602003:C:T",
+     "r": 0.7729941291585127,
+     "r2": 0.5975199237135275
+    },
+    {
+     "distance": 2002,
+     "proxy": "1:600001:T:A",
+     "query": "1:602003:C:T",
+     "r": 0.7416829745596869,
+     "r2": 0.5500936347517051
+    },
+    {
+     "distance": 1001,
+     "proxy": "1:603004:A:C",
+     "query": "1:602003:C:T",
+     "r": 0.7279843444227005,
+     "r2": 0.5299612057245491
+    },
+    {
+     "distance": 4254,
+     "proxy": "1:606257:T:C",
+     "query": "1:602003:C:T",
+     "r": 0.6516634050880626,
+     "r2": 0.42466519353096843
+    },
+    {
+     "distance": 3003,
+     "proxy": "1:605006:G:T",
+     "query": "1:602003:C:T",
+     "r": 0.6125244618395304,
+     "r2": 0.37518621635180627
+    },
+    {
+     "distance": 1752,
+     "proxy": "1:600251:C:G",
+     "query": "1:602003:C:T",
+     "r": 0.6046966731898239,
+     "r2": 0.3656580665668407
+    },
+    {
+     "distance": 15015,
+     "proxy": "1:617018:G:T",
+     "query": "1:602003:C:T",
+     "r": -0.5949119373776908,
+     "r2": 0.3539202132344775
+    },
+    {
+     "distance": 7007,
+     "proxy": "1:609010:G:A",
+     "query": "1:602003:C:T",
+     "r": 0.5675146771037182,
+     "r2": 0.3220729087281375
+    },
+    {
+     "distance": 1251,
+     "proxy": "1:603254:G:C",
+     "query": "1:602003:C:T",
+     "r": 0.547945205479452,
+     "r2": 0.3002439482079189
+    },
+    {
+     "distance": 20020,
+     "proxy": "1:622023:C:G",
+     "query": "1:602003:C:T",
+     "r": -0.5401174168297456,
+     "r2": 0.2917268239628371
+    },
+    {
+     "distance": 1001,
+     "proxy": "1:601002:G:C",
+     "query": "1:602003:C:T",
+     "r": 0.5166340508806262,
+     "r2": 0.26691074252932545
+    },
+    {
+     "distance": 16266,
+     "proxy": "1:618269:T:C",
+     "query": "1:602003:C:T",
+     "r": -0.5107632093933464,
+     "r2": 0.26087905606979145
+    },
+    {
+     "distance": 13013,
+     "proxy": "1:615016:A:C",
+     "query": "1:602003:C:T",
+     "r": -0.4931506849315068,
+     "r2": 0.24319759804841432
+    },
+    {
+     "distance": 26026,
+     "proxy": "1:628029:T:C",
+     "query": "1:602003:C:T",
+     "r": 0.4931506849315068,
+     "r2": 0.24319759804841432
+    },
+    {
+     "distance": 18018,
+     "proxy": "1:620021:T:G",
+     "query": "1:602003:C:T",
+     "r": -0.4657534246575342,
+     "r2": 0.2169262525802214
+    },
+    {
+     "distance": 10510,
+     "proxy": "1:612513:T:TGATCGATCGAA",
+     "query": "1:602003:C:T",
+     "r": -0.4520547945205479,
+     "r2": 0.2043535372490148
+    },
+    {
+     "distance": 14014,
+     "proxy": "1:616017:T:C",
+     "query": "1:602003:C:T",
+     "r": -0.4481409001956947,
+     "r2": 0.2008302664282076
+    },
+    {
+     "distance": 2002,
+     "proxy": "1:605006:G:T",
+     "query": "1:603004:A:C",
+     "r": 0.7964774951076321,
+     "r2": 0.6343764002129281
+    },
+    {
+     "distance": 2753,
+     "proxy": "1:600251:C:G",
+     "query": "1:603004:A:C",
+     "r": 0.7886497064579256,
+     "r2": 0.6219683594961722
+    },
+    {
+     "distance": 14014,
+     "proxy": "1:617018:G:T",
+     "query": "1:603004:A:C",
+     "r": -0.7534246575342466,
+     "r2": 0.5676487145805967
+    },
+    {
+     "distance": 1001,
+     "proxy": "1:602003:C:T",
+     "query": "1:603004:A:C",
+     "r": 0.7279843444227005,
+     "r2": 0.5299612057245491
+    },
+    {
+     "distance": 25025,
+     "proxy": "1:628029:T:C",
+     "query": "1:603004:A:C",
+     "r": 0.6947162426614482,
+     "r2": 0.48263065781764014
+    },
+    {
+     "distance": 15265,
+     "proxy": "1:618269:T:C",
+     "query": "1:603004:A:C",
+     "r": -0.6771037181996086,
+     "r2": 0.4584694451997349
+    },
+    {
+     "distance": 1001,
+     "proxy": "1:604005:T:C",
+     "query": "1:603004:A:C",
+     "r": 0.6516634050880626,
+     "r2": 0.42466519353096843
+    },
+    {
+     "distance": 12012,
+     "proxy": "1:615016:A:C",
+     "query": "1:603004:A:C",
+     "r": -0.6457925636007827,
+     "r2": 0.417048035202071
+    },
+    {
+     "distance": 2002,
+     "proxy": "1:601002:G:C",
+     "query": "1:603004:A:C",
+     "r": 0.6418786692759295,
+     "r2": 0.4120082260714381
+    },
+    {
+     "distance": 17017,
+     "proxy": "1:620021:T:G",
+     "query": "1:603004:A:C",
+     "r": -0.6125244618395304,
+     "r2": 0.37518621635180627
+    },
+    {
+     "distance": 3003,
+     "proxy": "1:600001:T:A",
+     "query": "1:603004:A:C",
+     "r": 0.5733855185909981,
+     "r2": 0.3287709529298678
+    },
+    {
+     "distance": 13013,
+     "proxy": "1:616017:T:C",
+     "query": "1:603004:A:C",
+     "r": -0.5733855185909981,
+     "r2": 0.3287709529298678
+    },
+    {
+     "distance": 9509,
+     "proxy": "1:612513:T:TGATCGATCGAA",
+     "query": "1:603004:A:C",
+     "r": -0.5577299412915852,
+     "r2": 0.31106268741311505
+    },
+    {
+     "distance": 15015,
+     "proxy": "1:618019:C:A",
+     "query": "1:603004:A:C",
+     "r": -0.512720156555773,
+     "r2": 0.26288195893857635
+    },
+    {
+     "distance": 3253,
+     "proxy": "1:606257:T:C",
+     "query": "1:603004:A:C",
+     "r": 0.5048923679060665,
+     "r2": 0.2549163031697948
+    },
+    {
+     "distance": 11011,
+     "proxy": "1:614015:C:T",
+     "query": "1:603004:A:C",
+     "r": -0.4931506849315068,
+     "r2": 0.24319759804841432
+    },
+    {
+     "distance": 250,
+     "proxy": "1:603254:G:C",
+     "query": "1:603004:A:C",
+     "r": 0.48336594911937375,
+     "r2": 0.233642640768073
+    },
+    {
+     "distance": 8008,
+     "proxy": "1:611012:A:T",
+     "query": "1:603004:A:C",
+     "r": -0.4735812133072407,
+     "r2": 0.2242791655975582
+    },
+    {
+     "distance": 16016,
+     "proxy": "1:619020:A:G",
+     "query": "1:603004:A:C",
+     "r": -0.461839530332681,
+     "r2": 0.21329575177791138
+    }
+   ]
+  },
+  "proxies-r2-none": {
+   "message": "r2: Input should be a valid number",
+   "outcome": "invalid"
+  },
+  "proxies-r2-over-one": {
+   "message": "r2 must be in [0, 1] and the window finite and \u2265 0: r2=1.5, W=10000000.0 bp",
+   "outcome": "refused",
+   "reason": "invalid"
+  },
+  "proxies-y": {
+   "metadata": {
+    "absent": [],
+    "kb": 10000.0,
+    "kb_source": "default",
+    "r2": 0.3,
+    "variants": 7,
+    "window_bp": 10000000.0
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "distance": 200000,
+     "proxy": "Y:15200000:A:C",
+     "query": "Y:15000000:A:C",
+     "r": -1.0,
+     "r2": 1.0
+    },
+    {
+     "distance": 100000,
+     "proxy": "Y:15100000:A:C",
+     "query": "Y:15000000:A:C",
+     "r": 0.5772994129158513,
+     "r2": 0.3332746121529866
+    },
+    {
+     "distance": 4000000,
+     "proxy": "Y:19000000:A:C",
+     "query": "Y:15000000:A:C",
+     "r": -0.5772994129158513,
+     "r2": 0.3332746121529866
+    },
+    {
+     "distance": 100000,
+     "proxy": "Y:15000000:A:C",
+     "query": "Y:15100000:A:C",
+     "r": 0.5772994129158513,
+     "r2": 0.3332746121529866
+    },
+    {
+     "distance": 100000,
+     "proxy": "Y:15200000:A:C",
+     "query": "Y:15100000:A:C",
+     "r": -0.5772994129158513,
+     "r2": 0.3332746121529866
+    },
+    {
+     "distance": 200000,
+     "proxy": "Y:15000000:A:C",
+     "query": "Y:15200000:A:C",
+     "r": -1.0,
+     "r2": 1.0
+    },
+    {
+     "distance": 100000,
+     "proxy": "Y:15100000:A:C",
+     "query": "Y:15200000:A:C",
+     "r": -0.5772994129158513,
+     "r2": 0.3332746121529866
+    },
+    {
+     "distance": 3800000,
+     "proxy": "Y:19000000:A:C",
+     "query": "Y:15200000:A:C",
+     "r": 0.5772994129158513,
+     "r2": 0.3332746121529866
+    },
+    {
+     "distance": 3800000,
+     "proxy": "Y:15200000:A:C",
+     "query": "Y:19000000:A:C",
+     "r": 0.5772994129158513,
+     "r2": 0.3332746121529866
+    },
+    {
+     "distance": 4000000,
+     "proxy": "Y:15000000:A:C",
+     "query": "Y:19000000:A:C",
+     "r": -0.5772994129158513,
+     "r2": 0.3332746121529866
+    }
+   ]
+  },
+  "proxies-y-below": {
+   "chromosome": "Y",
+   "message": "chromosome Y, read from its own sample mask: r2=0.05 is below t_far=0.2: beyond 3,000,000 bp the store holds only the Bound r\u00b2 < t_far for unstored pairs, which does not decide r\u0302\u00b2 \u2265 r2",
+   "outcome": "refused",
+   "reason": "threshold_below_t_far"
+  },
+  "reflookup": {
+   "metadata": {
+    "absent": [
+     "1:999:A:C",
+     "X:5:A:C"
+    ],
+    "variants": 2
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "cpra": "1:600001:T:A",
+     "present": true
+    },
+    {
+     "cpra": "1:999:A:C",
+     "present": false
+    },
+    {
+     "cpra": "2:10001:T:A",
+     "present": true
+    },
+    {
+     "cpra": "X:5:A:C",
+     "present": false
+    }
+   ]
+  },
+  "reflookup-none-held": {
+   "message": "LD resource ld_store holds none of the chromosomes the request names (MT); it holds 1, 2, X",
+   "outcome": "refused",
+   "reason": "chromosome_not_held"
+  },
+  "reflookup-not-held": {
+   "metadata": {
+    "absent": [
+     "MT:1001:T:A"
+    ],
+    "chromosomes_not_held": [
+     "MT"
+    ],
+    "variants": 1
+   },
+   "outcome": "answered",
+   "rows": [
+    {
+     "cpra": "1:600001:T:A",
+     "present": true
+    },
+    {
+     "cpra": "MT:1001:T:A",
+     "present": false
+    }
+   ]
+  },
+  "reflookup-swapped": {
+   "message": "1:600001:A:T spells a CPRA with REF and ALT reversed, but the Store at {location} holds 1:600001:T:A, and r there is signed for A, the stored ALT, not T",
+   "outcome": "failed",
+   "reason": "invalid"
+  }
+ },
+ "ogdb_api": "b1cd167",
+ "ogquery": "0.21.1.dev1+g987d806fe"
+}

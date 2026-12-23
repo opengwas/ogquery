@@ -12,7 +12,9 @@ surface (opengwasdb's `docs/spec/ld-store.md` §8, §9):
     store.variants_in(chrom, start, stop)           # Variants; count_in is its length
     store.has(alids)                                # bool per ALID
 
-A request the store cannot answer exactly raises `Refusal`, naming its reason. An http(s)
+A request the store cannot answer exactly raises `Refusal`, naming its reason. The LD operations
+as the Data API applies them, validated, judged and answered in stages, are
+`ogquery.ld.operations` (ogquery#80). An http(s)
 URL needs the `http` extra (`pip install ogquery[http]`), and a Genotype Store, whose answers
 are computed from the pgens it pins, the `genotype` extra (`pip install ogquery[genotype]`); a
 Genotype Store is opened from a local path only.

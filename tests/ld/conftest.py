@@ -1,10 +1,10 @@
 """The LD tests' settings: the helper directories on `sys.path`, and the Hypothesis profiles.
 
 The LD tests came from opengwasdb's `tests/ld/` at `c8ebe4ca` (ogquery#2). They import their
-helpers by bare name (`import testdata`, `from support import …`), so this directory and
-`contract/` go at the end of `sys.path`. `ci` is what CI loads (`HYPOTHESIS_PROFILE=ci`): about
-50 examples a property, derandomised so a red run reproduces; `dev`, the local default, is
-random and keeps exploring.
+helpers by bare name (`import testdata`, `from support import …`), so this directory,
+`contract/` and `operations/` go at the end of `sys.path`. `ci` is what CI loads
+(`HYPOTHESIS_PROFILE=ci`): about 50 examples a property, derandomised so a red run reproduces;
+`dev`, the local default, is random and keeps exploring.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from hypothesis import settings
 
-for _directory in (".", "contract"):
+for _directory in (".", "contract", "operations"):
     _path = str((Path(__file__).resolve().parent / _directory).resolve())
     if _path not in sys.path:
         sys.path.append(_path)
