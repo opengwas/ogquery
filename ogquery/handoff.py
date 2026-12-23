@@ -11,7 +11,13 @@ and the value is what was pickled, byte for byte.
 
 The mapping is private (copy on write): an array taken is writable, and a write changes
 this process's copy alone. The file is removed as it is taken; a worker lost before its
-value is taken leaves its file in the directory, which its caller removes."""
+value is taken leaves its file in the directory, which its caller removes.
+
+Its callers hand only from forked workers, so where nothing forks (Windows) nothing is
+handed; the module still works there. Windows has no `os.pwrite`, so a buffer is written by
+seek and write on the file's own descriptor; and it refuses to remove a file that is mapped,
+so there a value is taken by reading its file into memory, a copy, and the file removed at
+once."""
 
 from __future__ import annotations
 
@@ -23,6 +29,9 @@ from typing import Any, NamedTuple
 
 #: Each buffer's offset in its file is a multiple of this: every dtype's alignment.
 ALIGN = 64
+
+#: Whether a file can be removed while it is mapped: Windows refuses.
+_REMOVED_MAPPED = os.name != "nt"
 
 
 #: A pickle head longer than this goes in the file with the buffers, not through the pipe:
@@ -77,9 +86,12 @@ def taken(handed: Handed) -> Any:
     try:
         with open(handed.path, "rb") as file:
             size = os.fstat(file.fileno()).st_size
-            pages: Any = (
-                mmap.mmap(file.fileno(), size, access=mmap.ACCESS_COPY) if size else bytearray()
-            )
+            pages: Any
+            if _REMOVED_MAPPED and size:
+                pages = mmap.mmap(file.fileno(), size, access=mmap.ACCESS_COPY)
+            else:
+                pages = bytearray(size)
+                file.readinto(pages)
     finally:
         os.unlink(handed.path)
     view = memoryview(pages)
@@ -92,6 +104,10 @@ def taken(handed: Handed) -> Any:
 
 def _write_at(fd: int, data: memoryview, offset: int) -> None:
     view = data.cast("B") if data.format != "B" or data.ndim != 1 else data
+    pwrite = getattr(os, "pwrite", None)
+    if pwrite is None:
+        # Windows: the descriptor is this writer's own (`hand`), so its position is too.
+        os.lseek(fd, offset, os.SEEK_SET)
     while view:
-        done = os.pwrite(fd, view, offset)
+        done = os.write(fd, view) if pwrite is None else pwrite(fd, view, offset)
         view, offset = view[done:], offset + done
