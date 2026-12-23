@@ -39,7 +39,7 @@ def test_a_value_is_handed_and_taken_as_on_windows(
     """Windows has no `os.pwrite` and refuses to remove a file still mapped: the buffers are
     written by seek and write, and taken into memory so the file is removed as it is taken.
     The value is the one handed, and writable."""
-    monkeypatch.delattr(os, "pwrite")
+    monkeypatch.delattr(os, "pwrite", raising=False)
     monkeypatch.setattr(handoff, "_REMOVED_MAPPED", False, raising=False)
     monkeypatch.setattr(handoff.mmap, "mmap", None)
     names = np.array([f"rs{i}" for i in range(HEAD_BYTES // 4)], dtype=object)
