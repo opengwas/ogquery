@@ -1081,3 +1081,37 @@ def test_a_walk_reads_its_first_hold_while_it_builds_the_variant_table(
     assert waited == [True], "the table was built before any hold was read"
     assert [(a.section, a.name) for a in together] == [(a.section, a.name) for a in alone]
     assert digests.array_differences(_arrays(alone), _arrays(together)) == []
+
+
+
+def test_a_wide_scatter_of_n_cells_reads_each_shard_s_bytes_once(
+    tmp_path: Path, serial: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole-release top-hit answer's `n` cells, in every column, read by band
+    (`read_n_cells`): a shard's wanted chunk column groups are read together, so each shard's
+    bytes are read at most once, and each cell is the cell's own code."""
+    import zarr.storage._local as local
+
+    values = np.arange(80 * 12, dtype=np.uint32).reshape(80, 12) * 7919 % 100_003
+    group = zarr.open_group(str(tmp_path / "n.zarr"), mode="w")
+    made = group.create_array(
+        "n", shape=values.shape, dtype=values.dtype, chunks=(20, 2), shards=(40, 12)
+    )
+    made[...] = values
+    n_grid = SimpleNamespace(_array=zarr.open_group(str(tmp_path / "n.zarr"), mode="r")["n"])
+    rows, cols = (a.ravel() for a in np.indices(values.shape))
+    read: dict[str, int] = {}
+    real = local._get
+
+    def counting(path: Any, prototype: Any, byte_range: Any) -> Any:
+        out = real(path, prototype, byte_range)
+        if "/n/c/" in str(path).replace("\\", "/"):
+            read[str(path)] = read.get(str(path), 0) + len(out)
+        return out
+
+    monkeypatch.setattr(local, "_get", counting)
+    codes = dense_columns.read_n_cells(n_grid, rows, cols)  # type: ignore[arg-type]
+    assert read, "the cells are read from the shards"
+    again = {p: (n, Path(p).stat().st_size) for p, n in read.items() if n > Path(p).stat().st_size}
+    assert not again, f"a shard's bytes read more than once: {again}"
+    assert _same(codes, values[rows, cols])

@@ -562,18 +562,21 @@ def _band_cells(
     array: Any, rows: np.ndarray, cols: np.ndarray, width: int, band: tuple[int, int]
 ) -> np.ndarray:
     """The codes of the cells of `rows` (sorted) and `cols` that fall in rows `band`, in their
-    order: each chunk column group holding one read once, as a window of the band."""
+    order: each chunk column group holding one read once, as a window of the band, a shard's
+    adjacent groups in one read (`shard_runs`)."""
     r0, r1 = band
     lo, hi = np.searchsorted(rows, [r0, r1], side="left")
     at_rows, at_cols = rows[lo:hi], cols[lo:hi]
     out = np.empty(len(at_rows), dtype=array.dtype)
     groups = at_cols // width
     n_cols = int(array.shape[1])
-    for group in np.unique(groups).tolist():
-        mine = np.flatnonzero(groups == group)
-        first = group * width
-        block = np.asarray(array[r0:r1, first : min(first + width, n_cols)])
-        out[mine] = block[at_rows[mine] - r0, at_cols[mine] - first]
+    wanted: list[tuple[int, int, list[int]]] = [
+        (g * width, g * width + width, []) for g in np.unique(groups).tolist()
+    ]
+    for c0, c1, _ in shard_runs(array, wanted, n_cols):
+        mine = np.flatnonzero((at_cols >= c0) & (at_cols < c1))
+        block = np.asarray(array[r0:r1, c0:c1])
+        out[mine] = block[at_rows[mine] - r0, at_cols[mine] - c0]
     return out
 
 
