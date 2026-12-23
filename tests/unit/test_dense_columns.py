@@ -1115,3 +1115,28 @@ def test_a_wide_scatter_of_n_cells_reads_each_shard_s_bytes_once(
     again = {p: (n, Path(p).stat().st_size) for p, n in read.items() if n > Path(p).stat().st_size}
     assert not again, f"a shard's bytes read more than once: {again}"
     assert _same(codes, values[rows, cols])
+
+
+def test_a_projected_walk_lets_go_of_the_variant_table_once_given() -> None:
+    """The variant table, built beside the first hold, is let go of once it is given: held
+    through the walk, it was 9 GB of the parent on the splice's Increment (opengwasdb#599)."""
+    import gc
+    import weakref
+
+    release = BUNDLES["0.4.0"] / "releases" / "hybrid_completed"
+    with digests.open_query(release) as q:
+        reference = digests.reference_of(q)
+    table: list[weakref.ref[np.ndarray]] = []
+    walked = 0
+    for section, name, arrays in digests.projected_answers(release, reference):
+        if (section, name) == ("tables", "variants_table"):
+            table = [weakref.ref(values) for values in arrays.values()]
+        elif table and section == "shapes":
+            walked += 1
+            if walked == 3:
+                del arrays
+                gc.collect()
+                assert not [r for r in table if r() is not None], "the table is still held"
+                break
+        del arrays
+    assert walked == 3

@@ -1913,7 +1913,7 @@ def _projected_answers(
             # The first answer asked -- the first hold read beside the table -- and held
             # until the tables, which come first, are given.
             first = next(walked, None)
-            columns, names = table.result()
+            columns, names = table.taken()
             yield ProjectedAnswer("tables", "variants_table", columns)
             yield ProjectedAnswer("names", "tables/variants_table", names)
             del columns, names
@@ -1995,6 +1995,12 @@ class _Background[T]:
         if self._error is not None:
             raise self._error
         return cast(T, self._value)
+
+    def taken(self) -> T:
+        """`result`, let go of here: what is given once is not held after it."""
+        value = self.result()
+        self._value = None
+        return value
 
 
 def _first_rows(variants: Mapping[int, Mapping[str, Any]]) -> Mapping[int, Mapping[str, Any]]:
