@@ -1171,3 +1171,96 @@ def test_the_staged_gcst90624455_lookup_at_fixture_scale(layout: str, tmp_path: 
     assert found["n_basis"][0] == "fallback"
     assert found["effective_n"][0] == 5682.086614173229
     assert np.rint(found["r2_pred"][0] * 254) == 250
+
+
+# ── a stated reference N (opengwasdb#599: the splice proof) ──────────────────
+
+
+@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_a_stated_reference_n_reads_a_release_completed_before_it_was_recorded(
+    layout: str, tmp_path: Path
+) -> None:
+    """The pre-#587 shape: no `completion_reference_n`, and `b` keeps per-variant N
+    (`variant_level`), its largest 9,800 against a `sample_size` of 10,000. Read alone its
+    imputed rows are refused; opened with the N its completion applied stated, they read at
+    it -- not at `sample_size` -- in every read and in the digest walk."""
+    from ogquery import digests
+    from ogquery.facade import query_release
+
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
+    drop_column(release, "completion_reference_n")
+    want = {cell: code for cell, code in _expected(release, layout).items() if cell[1] == 1}
+    assert want
+    with query_release(open_release(release), reference_ns={"b": 9800}) as q:
+        got = _by_cell(q.analysis("b"))
+        cpra = _ids_of(q, [next(iter(want))[0]])[0]
+        assert _by_cell(q.phewas(cpra))
+    for cell, code in want.items():
+        assert got[cell]["effective_n"] == 9800 * code / 254 != 10_000 * code / 254
+    stated = digests.release_digests(release, reference_ns={"b": 9800})
+    recorded = digests.release_digests(BUNDLES["0.4.0"] / "releases" / layout)
+    shapes = [k for k in recorded["shapes"] if k.startswith("analysis/b/")]
+    assert shapes and all(stated["shapes"][k] == recorded["shapes"][k] for k in shapes)
+    reference = digests.reference_of(digests.open_query(release))
+    first = next(digests.projected_answers(release, reference, reference_ns={"b": 9800}))
+    assert first.section == "tables"
+
+
+@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_a_stated_reference_n_never_fills_another(layout: str, tmp_path: Path) -> None:
+    """Only the Analyses stated read at a stated N: `b`, unstated, is refused as before, and
+    `a` (`analysis_level`, whose `sample_size` both rules give) may be stated only as that."""
+    from ogquery.facade import query_release
+
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
+    drop_column(release, "completion_reference_n")
+    with query_release(open_release(release), reference_ns={"a": 10_000}) as q:
+        with pytest.raises(record.MissingSampleSize, match="records no completion_reference_n"):
+            q.analysis("b")
+        q.analysis("a")
+    with pytest.raises(ValueError, match=r"a: stated reference N 9000, .* 10000"):
+        query_release(open_release(release), reference_ns={"a": 9000})
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_stated_reference_n_is_refused_against_a_recorded_one(layout: str) -> None:
+    """A release that records `completion_reference_n` is read at it: a stated N that differs
+    is refused by name, one that agrees is read; a stated N for an Analysis the release says
+    was not completed (`c`, blank), for one it does not hold, or that is no positive number,
+    is refused."""
+    from ogquery.analyses import UnknownAnalysisError
+    from ogquery.facade import query_release
+
+    release = BUNDLES["0.4.0"] / "releases" / layout
+    rows = (release / "analyses.tsv").read_text(encoding="utf-8").split("\n")
+    columns = rows[0].split("\t")
+    b = dict(zip(columns, rows[2].split("\t"), strict=True))
+    assert b["analysis_id"] == "b"
+    recorded = float(b["completion_reference_n"])
+    with query_release(open_release(release), reference_ns={"b": recorded}) as q:
+        q.analysis("b")
+    with pytest.raises(ValueError, match=r"b: stated reference N .* records .*completion_ref"):
+        query_release(open_release(release), reference_ns={"b": recorded + 1})
+    # Named: the Analysis, the N stated and the blank the release records.
+    blank = r"^c: stated reference N 5000 .*not completed \(completion_reference_n ''\)"
+    with pytest.raises(ValueError, match=blank):
+        query_release(open_release(release), reference_ns={"c": 5000})
+    with pytest.raises(UnknownAnalysisError):
+        query_release(open_release(release), reference_ns={"nope": 5000})
+    for bad in (0, -1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="positive"):
+            query_release(open_release(release), reference_ns={"b": bad})
+
+
+@pytest.mark.parametrize("layout", ["dense_completed", "hybrid_completed"])
+def test_a_boolean_reference_n_is_refused(layout: str, tmp_path: Path) -> None:
+    """A bool is no reference N, though `float(True)` is 1.0: on the pre-#587 shape, where
+    nothing recorded contradicts it, it would read `b`'s imputed rows at an effective N
+    below 1. It is refused by name, before any conversion."""
+    from ogquery.facade import query_release
+
+    release = copy_release(BUNDLES["0.4.0"] / "releases" / layout, tmp_path)
+    drop_column(release, "completion_reference_n")
+    for flag in (True, False, np.bool_(True)):
+        with pytest.raises(ValueError, match=r"^b: a stated reference N is a positive"):
+            query_release(open_release(release), reference_ns={"b": flag})

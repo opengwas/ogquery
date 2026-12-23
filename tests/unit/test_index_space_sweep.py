@@ -123,6 +123,20 @@ EXEMPT: dict[str, str] = {
         "release's spaces (`_stamped`); it reads nothing"
     ),
     "ogquery.associations.record.Inspection.take": _OWN,
+    "ogquery.top_hits.SharedTiers.slice_rows": (
+        "an Analysis's rows of a tier the walk has already read whole, asked only by "
+        "`TopHitTier.read` after its space check (`_require_space`) with the index it took"
+    ),
+    "ogquery.associations.dense_columns.HeldCodes.gather": (
+        "rows of a column `DenseNGrid.read` holds, asked only by it with the cells it was "
+        "given, whose Analyses it has checked against its own columns; it reads the hold, "
+        "never the store"
+    ),
+    "ogquery.top_hits.SharedTiers.read": (
+        "rows of a tier array the walk has already read whole, asked only by "
+        "`TopHitTier._read` with the bounds `TopHitTier.read` took after its space check "
+        "(`_require_space`); the array is keyed by the tier's own store path"
+    ),
     "ogquery.cpra.CpraSnvs.result": _OWN,
     "ogquery.csr.RaggedCSRReader.analysis_index_at": _POSITIONS,
     "ogquery.csr.RaggedCSRReader.eaf_at": _POSITIONS,
@@ -137,6 +151,17 @@ EXEMPT: dict[str, str] = {
     "ogquery.csr.RaggedCSRReader.z_at": _POSITIONS,
     "ogquery.csr.RaggedCSRReader.z_slice": _POSITIONS,
     "ogquery.encoding.codec.SparseExactTable.lookup": _PLANE,
+    "ogquery.encoding.codec.SparseExactTable.between": _PLANE,
+    "ogquery.encoding.codec.WindowedExactTable.between": _PLANE,
+    "ogquery.encoding.planes.DenseZPlane.window": _PLANE,
+    "ogquery.encoding.planes.DenseSePlane.window": _PLANE,
+    "ogquery.encoding.planes.DenseEafPlane.exceptions_between": _PLANE,
+    "ogquery.encoding.planes.DenseSePlane.exceptions_between": _PLANE,
+    "ogquery.encoding.planes.DenseEafPlane.read_window": _PLANE,
+    "ogquery.variant_columns.VariantColumns.position_of": (
+        "a row of this in-memory table, keyed by the `variant_index` it was built with, as "
+        "`variants_table()`'s dict is: it reads no release (opengwas/opengwasdb#599)"
+    ),
     "ogquery.encoding.codec.WindowedExactTable.lookup": _PLANE,
     "ogquery.encoding.codec.StoreDecoder.decode_eaf": _PLANE,
     "ogquery.encoding.codec.StoreDecoder.decode_se": _PLANE,

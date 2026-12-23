@@ -14,7 +14,9 @@ opengwasdb `c8ebe4ca` (ogquery#2).
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Any, Final
+
+from ogquery.error_pickling import reduce_error
 
 VALID_BASES = frozenset("ACGT")
 
@@ -63,6 +65,10 @@ class UnsupportedChromosome(VariantNormalisationError):
         if self.identifier is not None:
             out["identifier"] = self.identifier
         return out
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its args and attributes, not its __init__'s (`ogquery.error_pickling`).
+        return reduce_error(self)
 
 
 class MalformedIdentity(VariantNormalisationError):

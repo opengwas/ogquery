@@ -10,13 +10,20 @@ Index"). Writing and checking a tier are `opengwasdb.top_hits`'s; the
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import os
+import shutil
+import tempfile
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, NamedTuple
 
 import numpy as np
 import zarr
 
+from ogquery.banded import read_slice
 from ogquery.encoding.plan import SCORE_ARRAY, mask_array_name
+from ogquery.error_pickling import reduce_error
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, require_space
 from ogquery.manifest import ReleaseScope, group_identity
 
@@ -55,6 +62,10 @@ class UnstoredThresholdError(ValueError):
     @property
     def fields(self) -> dict[str, object]:
         return {"threshold": self.threshold, "stored": self.stored}
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its args and attributes, not its __init__'s (`ogquery.error_pickling`).
+        return reduce_error(self)
 
 
 def index_tier(threshold: float, stored: Iterable[float] = TOP_HIT_THRESHOLDS) -> float | None:
@@ -248,6 +259,110 @@ class TierClumps(NamedTuple):
     attribute: dict[str, Any]
 
 
+class SharedTiers:
+    """Whole top-hit tier arrays read once for many questions, kept in files until `close`.
+
+    A walk asks one release's tiers many times (opengwas/opengwasdb#599): the whole tier,
+    unrestricted and Observed-Only, each Analysis's slice, a tier without offsets filtered
+    for each Analysis. Under `sharing`, each array is decoded once, written to a file of its
+    own (in a directory under ``TMPDIR``, made on the first), and every later read of it --
+    whole or a slice -- reads those bytes back into an array of its own. Nothing is held in
+    memory between questions: on OGS-00011 the tiers are 2.5 GB, beside a 110 M-row answer."""
+
+    def __init__(self) -> None:
+        self._dir: str | None = None
+        self._files: dict[tuple[str, str], tuple[str, np.dtype[Any], int]] = {}
+        #: Each tier without offsets kept by Analysis: its Analyses, where each starts, and
+        #: its rows (`keep_slices`).
+        self._slices: dict[str, tuple[np.ndarray, np.ndarray, int]] = {}
+
+    def read(self, key: tuple[str, str], start: int, stop: int) -> np.ndarray | None:
+        """Rows `[start, stop)` of the array `key`, or None where it was never kept."""
+        found = self._files.get(key)
+        if found is None:
+            return None
+        path, dtype, length = found
+        start, stop = min(start, length), min(stop, length)
+        out = np.empty(max(0, stop - start), dtype=dtype)
+        with open(path, "rb", buffering=0) as handle:
+            handle.seek(start * dtype.itemsize)
+            view = memoryview(out).cast("B")
+            while view:
+                done = handle.readinto(view)
+                if not done:
+                    raise RuntimeError(f"a shared tier array's file {path} ends early")
+                view = view[done:]
+        return out
+
+    def keep(self, key: tuple[str, str], whole: np.ndarray) -> None:
+        """The array `key`, whole, kept for later reads."""
+        if self._dir is None:
+            self._dir = tempfile.mkdtemp(prefix="ogquery-tiers-")
+        path = os.path.join(self._dir, str(len(self._files)))
+        values = np.ascontiguousarray(whole)
+        with open(path, "wb", buffering=0) as handle:
+            view = memoryview(values).cast("B")
+            while view:
+                view = view[handle.write(view) or 0 :]
+        self._files[key] = (path, values.dtype, len(values))
+
+    # ── a tier without offsets, by Analysis ──────────────────────────────────
+
+    def has_slices(self, tier: str) -> bool:
+        """Whether `tier`'s rows are kept by Analysis (`keep_slices`)."""
+        return tier in self._slices
+
+    def keep_slices(self, tier: str, whole: TierRows) -> None:
+        """A tier without `analysis_offsets`, by Analysis: each field of `whole` kept in the
+        order of a stable sort on `analysis_index`, and where each Analysis's rows start. An
+        Analysis's rows are then one slice (`slice_rows`), in the order filtering the whole
+        tier gives them, where each Analysis once read the whole tier to filter it."""
+        order = np.argsort(whole.analysis_index, kind="stable")
+        analyses, starts = np.unique(whole.analysis_index[order], return_index=True)
+        for name, values in whole._asdict().items():
+            if values is not None:
+                self.keep((tier, f"{name}@by_analysis"), np.asarray(values)[order])
+        self._slices[tier] = (analyses.astype(np.int64), starts.astype(np.int64), len(order))
+
+    def slice_rows(self, tier: str, analysis_index: int) -> TierRows:
+        """The rows of `analysis_index` in `tier` (`keep_slices`), read from the kept files:
+        that slice alone."""
+        analyses, starts, total = self._slices[tier]
+        at = int(np.searchsorted(analyses, analysis_index))
+        held = at < len(analyses) and int(analyses[at]) == analysis_index
+        start = int(starts[at]) if held else 0
+        stop = (int(starts[at + 1]) if at + 1 < len(starts) else total) if held else 0
+
+        def field(name: str) -> np.ndarray | None:
+            return self.read((tier, f"{name}@by_analysis"), start, stop)
+
+        found = {name: field(name) for name in TierRows._fields}
+        return TierRows(**found)  # type: ignore[arg-type]
+
+    def close(self) -> None:
+        """Remove every kept array."""
+        self._slices = {}
+        self._files = {}
+        if self._dir is not None:
+            shutil.rmtree(self._dir, ignore_errors=True)
+            self._dir = None
+
+
+#: The tiers the questions asked under `sharing` share; None outside it.
+_SHARED: ContextVar[SharedTiers | None] = ContextVar("ogquery_shared_tiers", default=None)
+
+
+@contextmanager
+def sharing(tiers: SharedTiers) -> Iterator[None]:
+    """Every tier read in the block reads each array of its tier whole once, and answers
+    each later read of it from `tiers` (`SharedTiers`), until the caller closes them."""
+    token = _SHARED.set(tiers)
+    try:
+        yield
+    finally:
+        _SHARED.reset(token)
+
+
 class TopHitTier:
     """Address one threshold tier without exposing its physical arrays.
 
@@ -324,8 +439,21 @@ class TopHitTier:
         return int(pair[0]), int(pair[1])
 
     def _read(self, name: str, bounds: tuple[int, int], dtype: str) -> np.ndarray:
+        """One array's rows `bounds`: a whole tier's by band, on forked workers
+        (`banded.read_slice`, opengwas/ogquery#58); under `sharing`, a slice of the whole
+        array, read once."""
         start, stop = bounds
-        return np.asarray(self._required(name)[start:stop], dtype=dtype)
+        shared = _SHARED.get()
+        if shared is None:
+            return np.asarray(read_slice(self._required(name), start, stop), dtype=dtype)
+        key = (str(self.group.store_path), name)
+        kept = shared.read(key, start, stop)
+        if kept is not None:
+            return np.asarray(kept, dtype=dtype)
+        array = self._required(name)
+        whole = np.asarray(read_slice(array, 0, int(array.shape[0])), dtype=dtype)
+        shared.keep(key, whole)
+        return whole if (start, stop) == (0, len(whole)) else whole[start:stop].copy()
 
     def _read_if_present(self, name: str, bounds: tuple[int, int], dtype: str) -> np.ndarray | None:
         return self._read(name, bounds, dtype) if self.has(name) else None
@@ -417,6 +545,13 @@ class TopHitTier:
         self._require_space(analysis_index, expect_space)
         for name in require:
             self._required(name)
+        shared = _SHARED.get()
+        tier = str(self.group.store_path)
+        if analysis_index is not None and not self.has_offsets and shared is not None:
+            # Under `sharing`: the Analysis's slice of the tier kept by Analysis, read alone.
+            if not shared.has_slices(tier):
+                self.read(None, require=require)
+            return shared.slice_rows(tier, int(analysis_index))
         if analysis_index is not None and not self.has_offsets:
             whole = self.read(None, require=require)
             keep = whole.analysis_index == analysis_index
@@ -430,7 +565,7 @@ class TopHitTier:
             )
         bounds = self._bounds(analysis_index)
         mask = self.mask_name
-        return TierRows(
+        rows = TierRows(
             variant_index=self._read("variant_index", bounds, "int32"),
             analysis_index=self._read("analysis_index", bounds, "int32"),
             z=self._read("z", bounds, "float32"),
@@ -438,6 +573,14 @@ class TopHitTier:
             eaf=self._read_if_present("eaf", bounds, "float32"),
             imputed=None if mask is None else self._read(mask, bounds, "uint8"),
         )
+        if (
+            analysis_index is None and not self.has_offsets and shared is not None
+            and not shared.has_slices(tier)
+        ):
+            # The tier read whole, as its Analyses will ask it: kept by Analysis now, from
+            # this read, so no Analysis reads the whole tier again.
+            shared.keep_slices(tier, rows)
+        return rows
 
 
 def clumps_configuration_problem(group: Any) -> str | None:

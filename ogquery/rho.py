@@ -9,9 +9,12 @@ Overflow-only Analyses (`recorded_overflow_only`). A Rho query naming one is ref
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import zarr
 
+from ogquery.error_pickling import reduce_error
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, require_space
 from ogquery.manifest import ReleaseScope, group_identity
 
@@ -40,6 +43,10 @@ class OverflowOnlyAnalysisError(LookupError):
     @property
     def fields(self) -> dict[str, object]:
         return {"analysis_id": self.analysis_id}
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its args and attributes, not its __init__'s (`ogquery.error_pickling`).
+        return reduce_error(self)
 
 
 def recorded_overflow_only(group: zarr.Group, n_analyses: int, source: str) -> frozenset[int]:

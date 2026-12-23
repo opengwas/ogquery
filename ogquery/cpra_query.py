@@ -25,9 +25,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from ogquery.cpra import trim_alleles
+from ogquery.error_pickling import reduce_error
 from ogquery.format import CpraNormalForm
 from ogquery.identity import (
     MalformedIdentity,
@@ -64,6 +65,10 @@ class NotNormalCpra(VariantNormalisationError):
     @property
     def fields(self) -> dict[str, object]:
         return {"identifier": self.identifier, "trimmed": self.trimmed}
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its args and attributes, not its __init__'s (`ogquery.error_pickling`).
+        return reduce_error(self)
 
 
 @dataclass(frozen=True)

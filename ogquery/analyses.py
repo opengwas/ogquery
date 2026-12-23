@@ -15,10 +15,12 @@ import csv
 from collections.abc import ItemsView, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 from ogquery.encoding.plan import N_MAX
+from ogquery.error_pickling import reduce_error
 from ogquery.guard import ANALYSIS, IndexSpace, ReleaseIdentity, ReleaseIdUnknown
 from ogquery.manifest import ReleaseScope, release_identity, release_scope_of
 
@@ -38,6 +40,10 @@ class UnknownAnalysisError(ValueError):
     @property
     def fields(self) -> dict[str, object]:
         return {"analysis_id": self.analysis_id}
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its args and attributes, not its __init__'s (`ogquery.error_pickling`).
+        return reduce_error(self)
 
 
 @dataclass(frozen=True)
@@ -242,6 +248,50 @@ class AnalysesIndex:
             "completion applied (its sample_size before the 14 December 2026 ruling, its "
             "largest stored N since) is not recorded"
         )
+
+    def state_reference_ns(self, stated: Mapping[str, float], *, stores_n: bool) -> None:
+        """Read the Analyses `stated` names at the reference N their caller states, where the
+        release records none: a release completed before `completion_reference_n` was
+        written (opengwasdb#587), whose completion's rule the caller knows (opengwasdb#599,
+        the splice proof). Every other Analysis keeps the reference N `reference_ns` gives,
+        NaN included: none is filled here.
+
+        A stated N is refused, by name, where it is not a positive, finite number; where the
+        release records `completion_reference_n` and it differs, or the Analysis is recorded
+        as not completed (blank); and where the release records no column but both rules give
+        the Analysis's `sample_size` (`_sample_size_is_reference`) and it differs. An unknown
+        Analysis raises `UnknownAnalysisError`."""
+        sizes = self.reference_ns(stores_n=stores_n).copy()
+        for analysis_id, value in stated.items():
+            index = self.require_index(analysis_id)
+            row = self._by_index[index]
+            # A bool is refused before it is converted: `float(True)` is 1.0, a number.
+            n = float("nan") if isinstance(value, (bool, np.bool_)) else float(value)
+            if not (n > 0 and np.isfinite(n)):
+                raise ValueError(
+                    f"{analysis_id}: a stated reference N is a positive, finite number, not "
+                    f"{value!r}"
+                )
+            if self._records_column:
+                recorded = _recorded_reference_n(row)
+                if recorded is None:
+                    raise ValueError(
+                        f"{analysis_id}: stated reference N {n:g} for an Analysis the release "
+                        "records as not completed (completion_reference_n "
+                        f"{_shown(row, 'completion_reference_n')})"
+                    )
+                if recorded != n:
+                    raise ValueError(
+                        f"{analysis_id}: stated reference N {n:g}, where the release records "
+                        f"completion_reference_n {recorded:g}"
+                    )
+            elif self._sample_size_is_reference(row, stores_n=stores_n) and sizes[index] != n:
+                raise ValueError(
+                    f"{analysis_id}: stated reference N {n:g}, where its sample_size "
+                    f"{sizes[index]:g} is its reference N under both rules (spec §8)"
+                )
+            sizes[index] = n
+        self._reference_ns[stores_n] = sizes
 
     @staticmethod
     def _sample_size_is_reference(row: dict[str, str], *, stores_n: bool) -> bool:

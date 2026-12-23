@@ -1,0 +1,121 @@
+"""A banded read holds a bounded window of bands, however slowly it is consumed
+(opengwas/opengwasdb#599 round 5).
+
+`pooled` once handed every band to `Pool.imap`, whose workers read on and queue their results
+while the caller is busy -- writing a spilled hold to disk, say. The splice's Increment then
+queued up to 138 GB of decoded bands. A band is now submitted only as one is taken: at most
+`banded.window(workers)` are read and not yet taken.
+"""
+
+from __future__ import annotations
+
+import multiprocessing
+import time
+from typing import Any
+
+import numpy as np
+import pytest
+from forking import needs_fork
+
+from ogquery import banded
+
+
+@needs_fork
+def test_a_paused_consumer_holds_at_most_the_window() -> None:
+    read_so_far: Any = multiprocessing.get_context("fork").Value("i", 0)
+
+    def read(band: tuple[int, int]) -> np.ndarray:
+        with read_so_far.get_lock():
+            read_so_far.value += 1
+        return np.full(4, band[0])
+
+    bands = [(i, i + 1) for i in range(30)]
+    walk = banded.pooled(read, bands, 2)
+    first = next(walk)
+    settled, seen = time.monotonic(), -1
+    while time.monotonic() - settled < 1.0:  # the workers read all they are given
+        if read_so_far.value != seen:
+            seen, settled = read_so_far.value, time.monotonic()
+        time.sleep(0.05)
+    assert read_so_far.value <= 1 + banded.window(2), read_so_far.value
+    rest = list(walk)
+    assert [band for band, _ in [first, *rest]] == bands
+    assert all(np.array_equal(values, np.full(4, band[0])) for band, values in [first, *rest])
+
+
+@needs_fork
+def test_a_worker_lost_mid_read_fails_the_read() -> None:
+    """A worker killed while it reads -- the kernel's OOM killer, a signal -- fails the read
+    within a bound, naming a band, where the pool would otherwise replace the worker and the
+    read wait forever for the band it lost. The pool is retired."""
+    import os
+    import signal
+    import threading
+
+    def read(band: tuple[int, int]) -> np.ndarray:
+        if band[0] == 3:
+            os.kill(os.getpid(), signal.SIGKILL)
+        time.sleep(0.05)
+        return np.full(4, band[0])
+
+    raised: list[BaseException] = []
+
+    def walk() -> None:
+        try:
+            list(banded.pooled(read, [(i, i + 1) for i in range(12)], 2))
+        except BaseException as error:  # the assertion below names it
+            raised.append(error)
+
+    thread = threading.Thread(target=walk, daemon=True)
+    started = time.monotonic()
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive(), "the read waits for a band a lost worker held"
+    assert time.monotonic() - started < 30
+    assert len(raised) == 1 and isinstance(raised[0], banded.WorkerLost), raised
+    assert "rows" in str(raised[0]) and "exited" in str(raised[0])
+    assert not [p for p in multiprocessing.active_children() if p.is_alive()]
+
+
+@needs_fork
+def test_a_worker_killed_holding_the_result_lock_fails_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker killed as it sends its band -- the result queue's lock taken, never let go
+    -- fails the read within a bound: the cleanup kills the other workers and never waits
+    on that lock, as `Pool.terminate` would, for ever."""
+    import multiprocessing.pool
+    import os
+    import signal
+    import threading
+
+    held: dict[str, Any] = {}
+    real = multiprocessing.pool.worker
+
+    def worker(inqueue: Any, outqueue: Any, *args: Any, **kwargs: Any) -> Any:
+        held["outqueue"] = outqueue
+        return real(inqueue, outqueue, *args, **kwargs)
+
+    monkeypatch.setattr(multiprocessing.pool, "worker", worker)
+
+    def read(band: tuple[int, int]) -> np.ndarray:
+        if band[0] == 3:
+            held["outqueue"]._wlock.acquire()
+            os.kill(os.getpid(), signal.SIGKILL)
+        time.sleep(0.05)
+        return np.full(4, band[0])
+
+    raised: list[BaseException] = []
+
+    def walk() -> None:
+        try:
+            list(banded.pooled(read, [(i, i + 1) for i in range(12)], 2))
+        except BaseException as error:  # the assertion below names it
+            raised.append(error)
+
+    thread = threading.Thread(target=walk, daemon=True)
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive(), "the cleanup waits on the lock the lost worker held"
+    assert len(raised) == 1 and isinstance(raised[0], banded.WorkerLost), raised
+    assert not [p for p in multiprocessing.active_children() if p.is_alive()]

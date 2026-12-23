@@ -1,0 +1,1 @@
+A hold turns each band's decoded block column-major a cache-sized slab of rows at a time, instead of copying each column out of it alone, which touched a cache line an element: the splice's Increment's 435-column hold took 1,083 s and now takes 150 s (opengwas/opengwasdb#599).

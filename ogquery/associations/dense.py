@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, NamedTuple
 
 import numpy as np
 
 from ogquery.associations.cells import Cells, require_within, window_region
+from ogquery.associations.dense_columns import Column, read_columns, reads_in_parallel
 from ogquery.associations.record import (
     Associations,
     Inspection,
@@ -106,6 +107,8 @@ class DenseGridReader:
         # Opened on first use: a top-hit index carrying its decoded EAF must not
         # touch the much larger frequency plane.
         self._eaf_plane: DenseEafPlane | None = None
+        #: Whole columns already read together (`hold`), by Analysis index.
+        self._held: Mapping[int, Column] = {}
 
     @classmethod
     def open(
@@ -151,6 +154,18 @@ class DenseGridReader:
         (a chunk's, unsharded), so each window reads one shard of each plane."""
         array = self._z.array
         return int((getattr(array, "shards", None) or array.chunks)[0])
+
+    # ── whole columns read together (opengwas/ogquery#58) ────────────────────
+
+    def hold(self, columns: Mapping[int, Column]) -> None:
+        """Answer each Analysis of `columns` (`dense_columns.read_columns`, by Analysis index)
+        from them, not from a read of its own, until `release`: a caller asking several whole
+        Analyses, each Observed-Only and not, reads each chunk once."""
+        self._held = columns
+
+    def release(self) -> None:
+        """Forget every held column: each Analysis is read alone again."""
+        self._held = {}
 
     # ── the interface ───────────────────────────────────────────────────────
 
@@ -234,20 +249,18 @@ class DenseGridReader:
         keep = np.ones(state.shape, dtype=bool) if grid.elementwise else state != Status.MISSING
         if observed_only:
             keep &= state != Status.IMPUTED
-        rows, cols = self._coordinates(grid, keep)
+        rows, cols, values = self._selected(grid, keep)
         return Associations(
             rows,
             cols,
-            self._values(grid, grid.z, keep),
-            self._values(grid, grid.se, keep),
-            self._values(grid, grid.eaf, keep),
-            self._values(grid, state, keep),
+            values(grid.z),
+            values(grid.se),
+            values(grid.eaf),
+            values(state),
             variant_space=self.spaces.variant,
             analysis_space=self.spaces.analysis,
             r2_code=(
-                self._values(grid, grid.flags, keep)
-                if self.scored and grid.flags is not None
-                else None
+                values(grid.flags) if self.scored and grid.flags is not None else None
             ),
         )
 
@@ -283,18 +296,26 @@ class DenseGridReader:
         return decode(cells)
 
     def _analysis(self, cells: Cells) -> _Grid:
-        """One column, every variant, in variant order."""
-        col = cells.analysis_index
-        z = self._z.column(col)
-        eaf = self._eaf.read_column(col, want_imputed=True)
-        se = self._se.column(col, eaf=eaf.values)
+        """One column, every variant, in variant order: held (`hold`); read by band, the bands
+        on `banded.worker_count()` processes, where they can be (`reads_in_parallel`); else read
+        as one column, which is faster than its bands read one after another."""
+        col = int(cells.analysis_index)
+        column = self._held.get(col)
+        if column is None and reads_in_parallel(self):
+            with read_columns(self, [col]) as read:
+                column = read[col]
+        if column is None:
+            z = self._z.column(col)
+            eaf = self._eaf.read_column(col, want_imputed=True)
+            se = self._se.column(col, eaf=eaf.values)
+            column = Column(z, se, np.asarray(eaf.values), eaf.imputed)
         return _Grid(
-            np.arange(len(z), dtype=np.int64),
+            np.arange(len(column.z), dtype=np.int64),
             np.array([col], dtype=np.int64),
-            z[:, None],
-            se[:, None],
-            np.asarray(eaf.values)[:, None],
-            None if eaf.imputed is None else np.asarray(eaf.imputed)[:, None],
+            column.z[:, None],
+            column.se[:, None],
+            column.eaf[:, None],
+            None if column.flags is None else np.asarray(column.flags)[:, None],
             analysis_major=True,
             elementwise=False,
         )
@@ -349,6 +370,25 @@ class DenseGridReader:
         points = self._eaf.read_points(rows, cols, want_imputed=True)
         se = self._se.points(rows, cols, eaf=points.values)
         return _Grid(rows, cols, z, se, np.asarray(points.values), points.imputed, False, True)
+
+    @classmethod
+    def _selected(
+        cls, grid: _Grid, mask: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, Callable[[np.ndarray], np.ndarray]]:
+        """`_coordinates` of the selected cells, and `_values` of each plane asked of them.
+        One whole column -- a whole-Analysis read -- finds its selected rows once, and takes
+        each plane's at them: the mask is not searched again a plane (0.2 s each on a 24 M-row
+        column, opengwas/opengwasdb#599). The values are the same either way."""
+        if grid.elementwise or not grid.analysis_major or np.shape(mask)[1] != 1:
+            rows, cols = cls._coordinates(grid, mask)
+            return rows, cols, lambda values: cls._values(grid, values, mask)
+        at = np.flatnonzero(mask[:, 0])
+
+        def values(plane: np.ndarray) -> np.ndarray:
+            taken: np.ndarray = np.asarray(plane)[:, 0][at]
+            return taken
+
+        return grid.rows[at], grid.cols[np.zeros(len(at), dtype=np.intp)], values
 
     @staticmethod
     def _coordinates(grid: _Grid, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

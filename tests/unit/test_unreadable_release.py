@@ -12,10 +12,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
+import zarr
 from contract_reader import BUNDLES, open_query
+from forking import WORKERS
 from release_edits import copy_release
 
+from ogquery import banded
 from ogquery.cli import main
 from ogquery.opening import UnreadableRelease
 
@@ -188,3 +192,53 @@ def test_a_manifest_that_is_not_utf_8_is_unreadable(release: Path) -> None:
     assert isinstance(raised.value.__cause__, UnicodeDecodeError)
     assert _posix(raised.value).endswith("manifest.json")
     assert main(["info", "-s", str(release)]) == 3
+
+
+def _banded_z(release: Path) -> None:
+    """The Z plane cut into shards of 80 rows, four bands: a whole Analysis is read by band,
+    on forked workers where there are several (`dense_columns.read_columns`)."""
+    group = zarr.open_group(str(release / "data.zarr"), mode="r+")
+    old = group["z"]
+    values, fill, attributes = np.asarray(old[...]), old.fill_value, dict(old.attrs)
+    del group["z"]
+    made = group.create_array(
+        "z", shape=values.shape, dtype=values.dtype, chunks=(40, values.shape[1]),
+        shards=(80, values.shape[1]), fill_value=fill, attributes=attributes,
+    )
+    made[...] = values
+
+
+@pytest.mark.parametrize("workers", WORKERS)
+def test_a_damaged_band_s_chunk_is_unreadable_on_any_worker(
+    release: Path, monkeypatch: pytest.MonkeyPatch, workers: int
+) -> None:
+    """A damaged chunk of a whole Analysis read by band is `UnreadableRelease`, naming the
+    chunk and keeping zarr's error as its cause, read in this process or on forked workers:
+    a worker classifies its own damage, as a pool carries no traceback to classify."""
+    _banded_z(release)
+    _damage(release / "data.zarr/z/c/1/0")
+    monkeypatch.setattr(banded, "DEFAULT_WORKERS", workers)
+    query = open_query(release)
+    with pytest.raises(UnreadableRelease) as raised:
+        query.analysis(FIRST_ANALYSIS)
+    assert _checksum_mismatch(raised.value)
+    assert "data.zarr/z/c/1/0" in _posix(raised.value)
+
+
+@pytest.mark.parametrize("workers", WORKERS)
+def test_a_damaged_chunk_in_a_walk_s_grouped_read_is_unreadable(
+    release: Path, workers: int
+) -> None:
+    """The walk reads the Analyses it asks whole in one grouped read before it asks them
+    (`dense_columns.holding_analyses`): a damaged chunk met there is `UnreadableRelease`,
+    naming it and keeping zarr's error, in this process as on forked workers."""
+    from ogquery import digests
+
+    _banded_z(release)
+    reference = digests.reference_of(open_query(release))
+    _damage(release / "data.zarr/z/c/1/0")
+    with pytest.raises(UnreadableRelease) as raised:
+        for _ in digests.projected_answers(release, reference, workers=workers):
+            pass
+    assert _checksum_mismatch(raised.value)
+    assert "data.zarr/z/c/1/0" in _posix(raised.value)

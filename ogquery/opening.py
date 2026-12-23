@@ -28,6 +28,8 @@ import zarr
 from zarr.core.sync import sync as zarr_sync
 from zarr.storage import LocalStore, StorePath
 
+from ogquery.error_pickling import reduce_error
+
 #: The schemes `open_group` reads over the network, and what reading them imports: zarr
 #: opens an http(s) URL through fsspec's HTTP filesystem, which is async and runs on aiohttp.
 HTTP_SCHEMES: Final = ("http", "https")
@@ -57,6 +59,10 @@ class UnreadableRelease(ValueError):
     def fields(self) -> dict[str, object]:
         """What a client's condition carries: the `path` whose read failed."""
         return {"path": self.path}
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its args and attributes, not its __init__'s (`ogquery.error_pickling`).
+        return reduce_error(self)
 
 
 #: The packages that read a release's bytes: an error of a `DAMAGE` type raised in one of their
@@ -99,7 +105,7 @@ def reading_release(location: str | os.PathLike[str]) -> Iterator[None]:
     except DAMAGE as error:
         if not damaged(error):
             raise
-        raise UnreadableRelease(_failed_path(error) or os.fspath(location), error) from error
+        raise UnreadableRelease(failed_path(error) or os.fspath(location), error) from error
 
 
 def _innermost(trace: TracebackType | None) -> TracebackType | None:
@@ -109,7 +115,7 @@ def _innermost(trace: TracebackType | None) -> TracebackType | None:
     return trace
 
 
-def _failed_path(error: BaseException) -> str | None:
+def failed_path(error: BaseException) -> str | None:
     """The file or array zarr was reading when it raised `error`: the innermost `StorePath` in
     the frames that raised it (a chunk's key, else its array's or group's), a local one as a
     path; None when no frame holds one (a Blosc error inside numcodecs' frames is still

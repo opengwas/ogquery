@@ -14,7 +14,9 @@ import numpy as np
 import zarr
 
 from ogquery import arrays as store_arrays
+from ogquery import banded
 from ogquery.arrays import array_length
+from ogquery.banded import pooled
 from ogquery.encoding.codec import (
     StoreDecoder,
     ZOverflowTable,
@@ -63,6 +65,7 @@ def decode_n_of_members(
     if keep.any():
         out[keep] = decode(codes[keep])
     return out
+
 
 #: Association-array chunks one scan window spans. A window of a single chunk
 #: makes a whole-store scan issue one zarr read per chunk, which measured ~5x
@@ -586,18 +589,42 @@ class RaggedCSRReader:
         variant_index = np.asarray(variant_index)
         analysis_index = np.asarray(analysis_index)
         offsets = self._offsets[:]
+        # Each Analysis's slots, ascending: one stable sort of the request, never a scan of
+        # it per Analysis (opengwas/opengwasdb#599).
+        by_analysis = np.argsort(analysis_index, kind="stable")
+        analyses, firsts = np.unique(analysis_index[by_analysis], return_index=True)
+        edges = np.append(firsts, len(by_analysis))
+        groups: list[tuple[int, int, np.ndarray]] = []
+        for k, ai in enumerate(analyses.tolist()):
+            if ai < 0 or ai + 1 >= len(offsets) or offsets[ai] == offsets[ai + 1]:
+                continue
+            groups.append(
+                (int(offsets[ai]), int(offsets[ai + 1]), by_analysis[edges[k] : edges[k + 1]])
+            )
+
+        def place(band: tuple[int, int]) -> tuple[list[np.ndarray], list[np.ndarray]]:
+            return self._placed(groups[band[0] : band[1]], variant_index)
+
+        slots: list[np.ndarray] = []
+        found: list[np.ndarray] = []
+        bands = _group_bands(groups, len(variant_index))
+        for _, (placed, positions) in pooled(place, bands):
+            slots.extend(placed)
+            found.extend(positions)
+        if not slots:
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+        return np.concatenate(slots), np.concatenate(found)
+
+    def _placed(
+        self, groups: list[tuple[int, int, np.ndarray]], variant_index: np.ndarray
+    ) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """`pair_positions` of some Analyses' requested slots, each Analysis's segment
+        `[start, end)` and its `slot`s: the slots held, and their flat positions."""
         total = array_length(self._variant_index)
         cache: dict[int, np.ndarray] = {}
         slots: list[np.ndarray] = []
         found: list[np.ndarray] = []
-        for ai in np.unique(analysis_index):
-            ai_int = int(ai)
-            if ai_int < 0 or ai_int + 1 >= len(offsets):
-                continue
-            start, end = int(offsets[ai_int]), int(offsets[ai_int + 1])
-            if start == end:
-                continue
-            slot = np.where(analysis_index == ai)[0]
+        for start, end, slot in groups:
             targets, back = np.unique(variant_index[slot], return_inverse=True)
             if self._searches_sparsely(start, end, len(targets)):
                 first = np.array(
@@ -615,6 +642,18 @@ class RaggedCSRReader:
             if hit.any():
                 slots.append(slot[hit])
                 found.append(pos[hit].astype(np.int64) + start)
-        if not slots:
-            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
-        return np.concatenate(slots), np.concatenate(found)
+        return slots, found
+
+
+def _group_bands(groups: list[tuple[int, int, np.ndarray]], cells: int) -> list[tuple[int, int]]:
+    """`pair_positions`' Analyses cut into bands of about equal segment length, for
+    `banded.pooled`: one band, read in this process, below `banded.BANDED_CELLS` cells."""
+    if not groups:
+        return []
+    if cells < banded.BANDED_CELLS or len(groups) == 1:
+        return [(0, len(groups))]
+    sizes = np.cumsum([end - start for start, end, _ in groups])
+    n_bands = min(len(groups), 4 * banded.worker_count())
+    cuts = np.searchsorted(sizes, sizes[-1] * np.arange(1, n_bands) / n_bands, side="right")
+    edges = sorted({0, *cuts.tolist(), len(groups)})
+    return list(zip(edges[:-1], edges[1:], strict=True))

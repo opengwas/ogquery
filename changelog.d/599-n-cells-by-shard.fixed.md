@@ -1,0 +1,1 @@
+A wide scatter of `n` cells, such as a whole-release top-hit answer's, reads a shard's adjacent chunk column groups in one read, so no chunk is read again for its neighbour's sake (opengwas/opengwasdb#599).

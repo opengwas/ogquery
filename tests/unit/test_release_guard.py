@@ -296,6 +296,10 @@ def entry_points() -> dict[str, tuple[Any, Callable[[Any], Any]]]:
             ragged.variant_space,
             lambda e: ragged._variant_axis.rows_by_indices(rows, expect_space=e),
         ),
+        "VariantAxis.variant_columns_of": (
+            ragged.variant_space,
+            lambda e: ragged._variant_axis.variant_columns_of(rows, expect_space=e),
+        ),
         "VariantAxis.sidecar_records": (
             ragged.variant_space,
             lambda e: ragged._variant_axis.sidecar_records(rows, expect_space=e),
@@ -553,6 +557,7 @@ def test_the_space_is_required_not_defaulted() -> None:
             "rsids_by_indices",
             "source_alids_by_indices",
             "rows_by_indices",
+            "variant_columns_of",
             "sidecar_records",
         ),
         PanelVariantAxis: (

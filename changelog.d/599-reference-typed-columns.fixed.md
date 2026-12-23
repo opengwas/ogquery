@@ -1,0 +1,1 @@
+**`reference_of` reads the axis's typed columns as they are (opengwas/opengwasdb#599).** It copied every key and every chromosome into a new array by a Python pass over each row (47 M on OGS-00011). The Variant Axis now marks the columns it spells as `str` (`VariantColumns.text`), and these are read as they are; a table from an adapter's rows is converted as before.

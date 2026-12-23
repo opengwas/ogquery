@@ -105,7 +105,7 @@ from ogquery.associations import (
     DenseGridReader,
     SubsetReader,
 )
-from ogquery.associations.dense_n import DenseNGrid
+from ogquery.associations.dense_n import DenseNGrid, kept_n
 from ogquery.clumped_top_hits import (
     ClumpedTopHits,
     TopHitClumper,
@@ -587,6 +587,17 @@ class _StoreQueryBase:
 
     def __exit__(self, *_: object) -> None:
         self.close()
+
+    def _stated_reference_ns(self, reference_ns: Mapping[str, float]) -> Self:
+        """This facade, each Analysis `reference_ns` names read at the reference N stated for
+        it (`AnalysesIndex.state_reference_ns`, which refuses one the release contradicts);
+        closed and the refusal raised where it is refused (`query_release`)."""
+        try:
+            self._analyses.state_reference_ns(reference_ns, stores_n=self._stores_n)
+        except BaseException:
+            self.close()
+            raise
+        return self
 
     def variants_table(self) -> dict[int, dict[str, Any]]:
         """Return all variants keyed by variant_index."""
@@ -1663,10 +1674,26 @@ class HybridStoreQuery(_StoreQueryBase):
     def _overflow_n(self, variant_index: np.ndarray, analysis_index: np.ndarray) -> np.ndarray:
         """The stored N of Overflow rows, gathered by the sequence's own reader. Every row an
         answer holds is a pair the sequence holds (a missing one too), so the gather is
-        strict: a pair it does not hold is a damaged release, refused rather than given no N."""
-        return self._csr.n_pairs(
+        strict: a pair it does not hold is a damaged release, refused rather than given no N.
+        Within a walk's top hits (`keeping_n`), a gather is kept, and answers the cells it
+        holds again: the other flag's, an Analysis's slice."""
+        kept = kept_n()
+        cells = (
+            (np.asarray(variant_index, dtype=np.int64) << 32)
+            | np.asarray(analysis_index, dtype=np.int64)
+            if kept is not None
+            else None
+        )
+        if kept is not None and cells is not None:
+            found = kept.find(self._csr, cells)
+            if found is not None:
+                return found
+        n = self._csr.n_pairs(
             variant_index, analysis_index, expect_spaces=self._overflow.spaces, strict=True
         )
+        if kept is not None and cells is not None:
+            kept.keep(self._csr, cells, n)
+        return n
 
     def _clump_tiers(self) -> tuple[TopHitTiers, ...]:
         return (self._dense._top_hits, self._top_hits)
@@ -1837,13 +1864,23 @@ class HybridStoreQuery(_StoreQueryBase):
         return merged.in_genomic_order()
 
 
-def query_release(store: StoreRelease) -> StoreQuery | RaggedStoreQuery | HybridStoreQuery:
+def query_release(
+    store: StoreRelease, *, reference_ns: Mapping[str, float] | None = None
+) -> StoreQuery | RaggedStoreQuery | HybridStoreQuery:
     """The layout-independent query facade over an opened release, by its layout. A release
     whose arrays or metadata are damaged raises `UnreadableRelease` here or at the read that
-    meets the damage (`_reading`)."""
+    meets the damage (`_reading`).
+
+    `reference_ns`, by `analysis_id`, states the reference N an Analysis's completion
+    applied, where the release records none (opengwasdb#599): its imputed rows'
+    `effective_n` is made from it. A stated N the release contradicts is refused
+    (`AnalysesIndex.state_reference_ns`), and an Analysis not named keeps what the release
+    gives, never a value filled in."""
     with reading_release(store.path):
         if store.manifest.primary_layout is PrimaryStorageLayout.RAGGED:
-            return RaggedStoreQuery(store)
-        if store.manifest.primary_layout is PrimaryStorageLayout.HYBRID:
-            return HybridStoreQuery(store)
-        return StoreQuery(store)
+            query: StoreQuery | RaggedStoreQuery | HybridStoreQuery = RaggedStoreQuery(store)
+        elif store.manifest.primary_layout is PrimaryStorageLayout.HYBRID:
+            query = HybridStoreQuery(store)
+        else:
+            query = StoreQuery(store)
+    return query if reference_ns is None else query._stated_reference_ns(reference_ns)

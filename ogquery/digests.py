@@ -74,22 +74,38 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
+import shutil
+import tempfile
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 
+from ogquery import banded
 from ogquery.analyses import UnknownAnalysisError
 from ogquery.associations import Associations
+from ogquery.associations.dense_columns import (
+    HELD_BYTES,
+    KeptExceptions,
+    hold_batch_columns,
+    holding_analyses,
+)
+from ogquery.associations.dense_n import KeptN, keeping_n
 from ogquery.encoding import codec
 from ogquery.guard import IndexSpace, ReleaseIdentity
+from ogquery.handoff import Handed, hand, taken
 from ogquery.identity import VariantNormalisationError
 from ogquery.indexed import list_indexed_subsets
+from ogquery.opening import reading_release
 from ogquery.rho import OverflowOnlyAnalysisError
-from ogquery.top_hits import UnstoredThresholdError
+from ogquery.top_hits import SharedTiers, UnstoredThresholdError, sharing
+from ogquery.variant_columns import VariantColumns
+from ogquery.variant_keys import VariantKeys, utf8_lengths
 
 #: Opens a release for its questions: the query facade over the release at a path.
 QueryOpener = Callable[[Path], Any]
@@ -142,7 +158,48 @@ _ABSENT_RSIDS_CPRA = ("rs999999999",)
 
 def _is_cpra(variants: Mapping[int, Mapping[str, Any]]) -> bool:
     """Whether `variants` (a `variants_table()`) are a 0.4.0 release's: they have a `cpra`."""
+    if isinstance(variants, VariantColumns):
+        return len(variants) > 0 and "cpra" in variants.columns
     return any("cpra" in row for row in variants.values())
+
+
+def _text_column(variants: VariantColumns, name: str) -> np.ndarray:
+    """Column `name` as an object array of `str`, in row order: a column its maker types as
+    text (`VariantColumns.text`, the axis's own) as it is; any other converted row by row."""
+    values = variants.column(name)
+    if name in variants.text:
+        return values
+    out = np.empty(len(values), dtype=object)
+    out[:] = [v if type(v) is str else str(v) for v in values.tolist()]
+    return out
+
+
+def _key_column(variants: VariantColumns) -> np.ndarray:
+    """Each row's key (`_variant_key`), in row order, as an object array of `str`."""
+    return _text_column(variants, "cpra" if "cpra" in variants.columns else "alid")
+
+
+def variant_columns(q: Any) -> VariantColumns:
+    """`q.variants_table()` as columns (`VariantColumns`): read by column from the facade's
+    own Variant Axis (`VariantAxis.variant_columns`), never a record per row, where `q` is a
+    facade whose class answers `variants_table` as the Store Reader's facades do; otherwise
+    `q.variants_table()`'s rows, as columns. Looked up on the class, as `_walk` looks up
+    `_answering_only`, so an adapter's own `variants_table` is the one asked."""
+    axis = _own_axis(q)
+    if axis is not None:
+        columns: VariantColumns = axis.variant_columns()
+        return columns
+    return VariantColumns.of_table(q.variants_table())
+
+
+def _own_axis(q: Any) -> Any:
+    """`q`'s Variant Axis where `q` answers `variants_table` as the Store Reader's facades do
+    (`variant_columns`), else None."""
+    from ogquery.facade import _StoreQueryBase
+
+    axis = getattr(q, "_variant_axis", None)
+    own = getattr(type(q), "variants_table", None) is _StoreQueryBase.variants_table
+    return axis if own and hasattr(axis, "variant_columns") else None
 
 
 #: The chromosomes a range probe looks for one the release lacks in, in their order.
@@ -256,8 +313,23 @@ def _spread(values: list[Any], count: int) -> list[Any]:
     return [values[int(i)] for i in positions]
 
 
-def _table_digests(table: dict[int, dict[str, Any]]) -> dict[str, str]:
+def _spread_range(n: int, count: int) -> list[int]:
+    """`_spread` of ``range(n)``, without the list: the positions `count` items spread evenly
+    over `n` sit at."""
+    if n <= count:
+        return list(range(n))
+    return [int(i) for i in np.linspace(0, n - 1, count).round().astype(int)]
+
+
+def _table_digests(table: Mapping[int, Mapping[str, Any]]) -> dict[str, str]:
     """A `variants_table()` or `analyses_table()` as one digest per column."""
+    if isinstance(table, VariantColumns):
+        out = {"__keys__": digest_array(np.asarray(table.index, dtype="int64"))}
+        for name in sorted(table.names) if len(table) else []:
+            values = np.empty(len(table), dtype=object)
+            values[:] = [repr(v) for v in table.objects(name).tolist()]
+            out[name] = digest_array(values)
+        return out
     keys = sorted(table)
     columns = sorted({name for row in table.values() for name in row})
     out = {"__keys__": digest_array(np.asarray(keys, dtype="int64"))}
@@ -270,7 +342,7 @@ def _table_digests(table: dict[int, dict[str, Any]]) -> dict[str, str]:
 
 def query_shapes(
     q: Any,
-    variants: dict[int, dict[str, Any]] | None = None,
+    variants: Mapping[int, Mapping[str, Any]] | None = None,
     reference: Reference | None = None,
 ) -> dict[str, Callable[[], Any]]:
     """Every association-returning question the facade answers, by a stable name.
@@ -336,7 +408,11 @@ class Reference:
         field, the index maps included, and `from_json` reads it back equal."""
         return {
             "analyses": dict(self.analyses),
-            "variants": dict(self.variants),
+            "variants": (
+                self.variants.as_dict()
+                if isinstance(self.variants, VariantKeys)
+                else dict(self.variants)
+            ),
             "ids": list(self.ids),
             "identifiers": list(self.identifiers),
             "probed": list(self.probed),
@@ -353,7 +429,9 @@ class Reference:
         """A reference written by `to_json`. A field it lacks is an error, not a default."""
         return cls(
             analyses={str(k): int(v) for k, v in data["analyses"].items()},
-            variants={str(k): int(v) for k, v in data["variants"].items()},
+            variants=VariantKeys.of_mapping(
+                {str(k): int(v) for k, v in data["variants"].items()}
+            ),
             ids=[str(a) for a in data["ids"]],
             identifiers=[str(i) for i in data["identifiers"]],
             probed=[str(a) for a in data["probed"]],
@@ -383,11 +461,18 @@ def _space_from_json(data: Mapping[str, str] | None) -> IndexSpace | None:
     return IndexSpace(ReleaseIdentity(data["store_id"], data["release_id"]), data["space"])
 
 
-def reference_of(q: Any, variants: dict[int, dict[str, Any]] | None = None) -> Reference:
+def reference_of(q: Any, variants: Mapping[int, Mapping[str, Any]] | None = None) -> Reference:
     """The questions `q`'s release poses: the reference an unprojected release is its own
     of. `variants` is `q.variants_table()`, passed when the caller already read it."""
-    variants = q.variants_table() if variants is None else variants
+    if variants is None:
+        native = _reference_of_sidecars(q)
+        if native is not None:
+            return native
+    variants = variant_columns(q) if variants is None else variants
     analyses = q.analyses_table()
+    if isinstance(variants, VariantColumns):
+        return _reference_of_columns(q, variants, analyses)
+    variants = cast(dict[int, dict[str, Any]], variants)
     ordered = [row["analysis_id"] for _, row in sorted(analyses.items())]
     records = [variants[key] for key in sorted(variants)]
     narrowed = narrowed_range_question(records, len(analyses))
@@ -404,6 +489,180 @@ def reference_of(q: Any, variants: dict[int, dict[str, Any]] | None = None) -> R
         variant_space=q.variant_space,
         analysis_space=q.analysis_space,
     )
+
+
+def _reference_of_columns(
+    q: Any, variants: VariantColumns, analyses: dict[int, dict[str, str]]
+) -> Reference:
+    """`reference_of` over a variant table's columns: the same questions, chosen by the
+    same rules from the same rows, with no record or dict made per row."""
+    ordered = [row["analysis_id"] for _, row in sorted(analyses.items())]
+    keys = _key_column(variants)
+    chromosomes, positions = _sites(variants)
+    narrowed = _narrowed_columns(chromosomes, positions, len(analyses))
+    n = len(variants)
+    first, last = variants.row(0), variants.row(n - 1)
+    if narrowed is not None:
+        last = {**last, "position": narrowed["end"]}
+    spread = _spread_range(n, N_VARIANTS_ASKED)
+    variant_keys = VariantKeys(keys, variants.index)
+    # The keys' UTF-8 lengths are their offsets' steps, encoded together; a repeated key
+    # (which a release's own table never holds) is measured again, row by row.
+    lengths = variant_keys.byte_lengths() if len(variant_keys) == n else utf8_lengths(keys)
+    return Reference(
+        analyses={row["analysis_id"]: int(i) for i, row in analyses.items()},
+        variants=variant_keys,
+        ids=_spread(ordered, N_ANALYSES_ASKED),
+        identifiers=_identifiers([variants.row(at) for at in spread]),
+        probed=_probed_columns(keys, lengths),
+        ranges=_range_questions_columns(chromosomes, positions),
+        first=first,
+        last=last,
+        narrowed=narrowed,
+        variant_space=q.variant_space,
+        analysis_space=q.analysis_space,
+    )
+
+
+def _reference_of_sidecars(q: Any) -> Reference | None:
+    """`reference_of` a native release from its sidecars (opengwas/opengwasdb#599): every
+    row's key from the packed key sidecar, its site from the position sidecar, and whole
+    rows for the variants the questions sample alone -- never the table's columns, which
+    split every key. None where `q` is no Store Reader facade over sidecars (the 0.2
+    series, an adapter), or its axis is empty: `reference_of` reads its table."""
+    from ogquery.facade import _StoreQueryBase
+
+    axis = getattr(q, "_variant_axis", None)
+    own = getattr(type(q), "variants_table", None) is _StoreQueryBase.variants_table
+    if not own or not hasattr(axis, "packed_keys"):
+        return None
+    packed, sites = axis.packed_keys(), axis.sites()  # type: ignore[union-attr]
+    if packed is None or sites is None or len(packed[1]) < 2:
+        return None
+    data, offsets = packed
+    chromosomes, positions = sites
+    n = len(offsets) - 1
+    analyses = q.analyses_table()
+    ordered = [row["analysis_id"] for _, row in sorted(analyses.items())]
+    narrowed = _narrowed_columns(chromosomes, positions, len(analyses))
+    spread = _spread_range(n, N_VARIANTS_ASKED)
+    rows = axis.rows_by_indices(  # type: ignore[union-attr]
+        np.asarray(sorted({0, n - 1, *spread}), dtype=np.int64),
+        expect_space=axis.index_space,  # type: ignore[union-attr]
+    )
+    first, last = rows[0], rows[n - 1]
+    if narrowed is not None:
+        last = {**last, "position": narrowed["end"]}
+    lengths = np.diff(offsets)
+
+    def key_at(at: int) -> str:
+        return bytes(data[offsets[at] : offsets[at + 1]]).decode("utf-8")
+
+    return Reference(
+        analyses={row["analysis_id"]: int(i) for i, row in analyses.items()},
+        variants=VariantKeys.of_packed(data, offsets, np.arange(n, dtype=np.int64)),
+        ids=_spread(ordered, N_ANALYSES_ASKED),
+        identifiers=_identifiers([rows[at] for at in spread]),
+        probed=_probed(lengths, key_at),
+        ranges=_range_questions_columns(chromosomes, positions),
+        first=first,
+        last=last,
+        narrowed=narrowed,
+        variant_space=q.variant_space,
+        analysis_space=q.analysis_space,
+    )
+
+
+def _sites(variants: VariantColumns) -> tuple[np.ndarray, np.ndarray]:
+    """Each row's chromosome (`str`) and position (int64), in row order."""
+    chromosomes = _text_column(variants, "chromosome")
+    return chromosomes, np.asarray(variants.column("position"), dtype=np.int64)
+
+
+def _narrowed_columns(
+    chromosomes: np.ndarray, positions: np.ndarray, n_analyses: int
+) -> dict[str, Any] | None:
+    """`narrowed_range_question` over the rows' sites."""
+    if not len(positions):
+        return None
+    limit = max(1, min(RANGE_ROWS_ASKED, RANGE_CELLS_ASKED // max(n_analyses, 1)))
+    inside = (chromosomes == chromosomes[0]) & (positions <= positions[-1])
+    held = positions[inside]
+    if len(held) <= limit:
+        return None
+    return {
+        "chromosome": str(chromosomes[0]),
+        "start": int(positions[0]),
+        "end": int(held[limit - 1]),
+        "unbounded_end": int(positions[-1]),
+        "variants": limit,
+        "unbounded_variants": len(held),
+        "analyses": n_analyses,
+    }
+
+
+def _probed_columns(keys: np.ndarray, lengths: np.ndarray | None = None) -> list[str]:
+    """`probed_alids` over the rows' keys, `lengths` their UTF-8 lengths where the caller
+    has them (`utf8_lengths`)."""
+    lengths = utf8_lengths(keys) if lengths is None else lengths
+    return _probed(lengths, lambda at: str(keys[at]))
+
+
+def _probed(lengths: np.ndarray, key_at: Callable[[int], str]) -> list[str]:
+    """`probed_alids` over keys of UTF-8 `lengths`, each read (`key_at`) only if chosen."""
+    by_length = np.argsort(-lengths, kind="stable")
+    chosen = [key_at(i) for i in by_length[:N_LONGEST_PROBED].tolist()]
+    for length in PROBED_ALID_LENGTHS:
+        at = np.flatnonzero(lengths == length)
+        if len(at) and key_at(int(at[0])) not in chosen:
+            chosen.append(key_at(int(at[0])))
+    return chosen
+
+
+def _range_questions_columns(
+    chromosomes: np.ndarray, positions: np.ndarray
+) -> dict[str, tuple[str, int, int]]:
+    """`range_questions` over the rows' sites, in row order: the same ranges, by the same
+    rules (`_boundary_questions`, `_empty_questions`, `_shared_questions`)."""
+    n = len(positions)
+    if not n:
+        return {}
+    first_chrom, first_pos = str(chromosomes[0]), int(positions[0])
+    last_chrom, last_pos = str(chromosomes[-1]), int(positions[-1])
+    asked = {
+        "first": (first_chrom, first_pos, first_pos),
+        "to_first": (first_chrom, 1, first_pos),
+        "last": (last_chrom, last_pos, last_pos),
+        "from_last": (last_chrom, last_pos, CHROMOSOME_END),
+    }
+    same = chromosomes[1:] == chromosomes[:-1]
+    changes = np.flatnonzero(~same)
+    if len(changes):
+        k = int(changes[0])
+        asked["boundary/before"] = (str(chromosomes[k]), int(positions[k]), CHROMOSOME_END)
+        asked["boundary/after"] = (str(chromosomes[k + 1]), 1, int(positions[k + 1]))
+    gaps = np.flatnonzero(same & (positions[1:] - positions[:-1] >= 2))
+    if len(gaps):
+        k = int(gaps[0])
+        asked["empty/between"] = (
+            str(chromosomes[k]), int(positions[k]) + 1, int(positions[k + 1]) - 1
+        )
+    held = set(chromosomes[np.r_[0, changes + 1]].tolist())
+    lacked = next((c for c in PROBED_CHROMOSOMES if c not in held), None)
+    if lacked is not None:
+        asked["empty/chromosome"] = (lacked, 1, CHROMOSOME_END)
+    shared = np.flatnonzero(same & (positions[1:] == positions[:-1]))
+    if len(shared):
+        k = int(shared[0])
+        chrom, pos = str(chromosomes[k]), int(positions[k])
+        on = positions[chromosomes == chromosomes[k]]
+        lower, higher = on[on < pos], on[on > pos]
+        before = int(lower.max()) if len(lower) else 1
+        after = int(higher.min()) if len(higher) else CHROMOSOME_END
+        asked["shared"] = (chrom, pos, pos)
+        asked["shared/from_before"] = (chrom, before, pos)
+        asked["shared/to_after"] = (chrom, pos, after)
+    return asked
 
 
 def _held(q: Any, ids: Sequence[str]) -> list[str]:
@@ -423,23 +682,65 @@ class _Projector:
     def __init__(
         self,
         reference: Reference,
-        variants: dict[int, dict[str, Any]],
+        variants: Mapping[int, Mapping[str, Any]] | None,
         analyses: dict[int, dict[str, str]],
+        packed: tuple[np.ndarray, np.ndarray] | None = None,
     ) -> None:
+        """`packed`, a Variant Axis's keys as its sidecar stores them (`packed_keys`), maps
+        every row of the axis in place of `variants`' key column: no key made a `str`."""
         self.reference = reference
-        self.variants = _index_map(
-            {i: reference.variants.get(_variant_key(row), -1) for i, row in variants.items()}
-        )
+        if packed is not None:
+            self.variants = VariantKeys.of_mapping(reference.variants).lookup_packed(*packed)
+        elif variants is None:
+            raise ValueError("a projection maps a variant table or an axis's packed keys")
+        elif isinstance(variants, VariantColumns):
+            keys = _key_column(variants)
+            self.variants = np.full(int(variants.index.max(initial=-1)) + 1, -1, dtype=np.int64)
+            self.variants[variants.index] = VariantKeys.of_mapping(reference.variants).lookup(
+                keys
+            )
+        else:
+            self.variants = _index_map(
+                {i: reference.variants.get(_variant_key(row), -1) for i, row in variants.items()}
+            )
         self.analyses = _index_map(
             {i: reference.analyses.get(row["analysis_id"], -1) for i, row in analyses.items()}
         )
 
     def tables(
-        self, variants: dict[int, dict[str, Any]], analyses: dict[int, dict[str, str]]
-    ) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, str]]]:
-        return self.rows(variants, self.variants, "variant_index"), self.rows(
-            analyses, self.analyses, "analysis_index"
+        self, variants: Mapping[int, Mapping[str, Any]], analyses: dict[int, dict[str, str]]
+    ) -> tuple[Any, dict[int, dict[str, str]]]:
+        projected = (
+            self.columns(variants)
+            if isinstance(variants, VariantColumns)
+            else self.rows(
+                cast(dict[int, dict[str, Any]], variants), self.variants, "variant_index"
+            )
         )
+        return projected, self.rows(analyses, self.analyses, "analysis_index")
+
+    def columns(self, table: VariantColumns) -> VariantColumns:
+        """`rows` of a variant table's columns: the rows the reference holds, at its index,
+        ascending; of two rows at one index the later, as `rows` keeps it. A table made from
+        an adapter's rows (`VariantColumns.of_table`) is projected as rows, and its columns
+        collected from the rows kept: a field only a pruned row holds is no column."""
+        if table._rows is not None:
+            return VariantColumns.of_table(self.rows(table._rows, self.variants, "variant_index"))
+        at = self.variants[table.index]
+        kept = np.flatnonzero(at >= 0)
+        order = kept[np.argsort(at[kept], kind="stable")]
+        index = at[order]
+        if len(index) > 1:
+            last = np.r_[index[1:] != index[:-1], True]
+            order, index = order[last], index[last]
+        columns = {name: values[order] for name, values in table.columns.items()}
+        if "variant_index" in columns:
+            own = columns["variant_index"]
+            columns["variant_index"] = np.empty(len(own), dtype=object)
+            columns["variant_index"][:] = [
+                type(v)(a) for v, a in zip(own.tolist(), index.tolist(), strict=True)
+            ]
+        return VariantColumns(index, columns)
 
     @staticmethod
     def rows(table: dict[int, dict[str, Any]], mapping: np.ndarray, key: str) -> Any:
@@ -816,7 +1117,7 @@ class Question:
 
 def questions(
     q: Any,
-    variants: dict[int, dict[str, Any]],
+    variants: Mapping[int, Mapping[str, Any]],
     path: str | Path,
     reference: Reference | None = None,
 ) -> Iterator[Question]:
@@ -852,7 +1153,7 @@ def questions(
 
 
 def _shape_questions(
-    q: Any, variants: dict[int, dict[str, Any]], reference: Reference | None
+    q: Any, variants: Mapping[int, Mapping[str, Any]], reference: Reference | None
 ) -> Iterator[Question]:
     """`query_shapes`, with the refusal a Dense or Hybrid release gives an unstored tier."""
     for name, shape in query_shapes(q, variants, reference).items():
@@ -946,14 +1247,19 @@ def _subset_questions(q: Any, path: str | Path, ids: list[str]) -> Iterator[Ques
 
 def _walk(
     q: Any,
-    variants: dict[int, dict[str, Any]],
+    variants: Mapping[int, Mapping[str, Any]],
     path: str | Path,
     reference: Reference | None = None,
     projector: _Projector | None = None,
+    workers: int | None = None,
+    owned: bool = True,
 ) -> Iterator[tuple[Question, Any, Any]]:
     """Each question with its answer: what it returned, or the refusal it is expected to
-    raise, and, projected (`_Projector`), the answer's rows in the release's own indices.
-    Any other error is a failure, raised.
+    raise, and, projected (`_Projector`), the answer's rows in the release's own indices
+    (None unless `owned`). Any other error is a failure, raised.
+
+    The whole-Analysis questions a hold holds are asked on forked workers, each answer
+    projected where it is asked, and taken in question order (`_Answering`).
 
     Projected, a native facade is asked through its `_answering_only` the Analyses the
     projection maps (`_Projector.analyses`): a row of an Analysis the reference does not map
@@ -967,16 +1273,324 @@ def _walk(
         scope = getattr(type(q), "_answering_only", None)
         if scope is not None:
             q = scope(q, projector.analyses >= 0)
-    for question in questions(q, variants, path, reference):
-        try:
-            answer = question.ask()
-        except question.refusals as refused:
-            answer = refused
-        if projector is None:
-            yield question, answer, None
+    with banded.budget(workers):
+        asked = list(questions(q, variants, path, reference))
+    whole = [k for k, question in enumerate(asked) if _whole_analysis(question) is not None]
+    top = {k for k, question in enumerate(asked) if _top_hit(question)}
+    holds = _hold_batches(q, asked, whole, top, workers)
+    # Each top-hit tier array read once for every question that asks it (`top_hits.sharing`),
+    # and each tier's `n` cells read once for both flags and every slice (`keeping_n`).
+    tiers = SharedTiers()
+    kept_n = KeptN()
+    upcoming = list(holds)
+    # The exceptions every hold's bands share, read once a walk where it holds more than
+    # once (`KeptExceptions`).
+    kept_exceptions = _kept_exceptions(q, holds)
+    open_holds: list[tuple[_HoldBatch, ExitStack, Any]] = []
+    answering: _Answering | None = None
+    try:
+        with ExitStack() as held:
+            for k, question in enumerate(asked):
+                # Every read of the question within the walk's worker budget (`banded.budget`)
+                # and its shared tiers, set and reset around it: neither is left set while
+                # the caller runs.
+                kept: AbstractContextManager[None] = (
+                    keeping_n(kept_n) if k in top else nullcontext()
+                )
+                found: tuple[Any, Any] | None = None
+                with banded.budget(workers), sharing(tiers), kept:
+                    if upcoming and k == upcoming[0].first:
+                        batch = upcoming.pop(0)
+                        stack = held.enter_context(ExitStack())
+                        # The grouped read is the release's, as a question's is: its damage
+                        # is `UnreadableRelease`, read here or on workers (`banded._run`).
+                        with reading_release(path):
+                            holding = stack.enter_context(
+                                holding_analyses(
+                                    q, batch.ids, workers=workers, exceptions=kept_exceptions
+                                )
+                            )
+                        if holding is not None:
+                            answering = _Answering(
+                                asked, batch.asked, projector, owned,
+                                _answer_workers(q, workers),
+                            )
+                            stack.callback(answering.close)
+                        open_holds.append((batch, stack, holding))
+                    if answering is not None and k in answering:
+                        found = answering.take(k)
+                    else:
+                        try:
+                            answer = question.ask()
+                        except question.refusals as refused:
+                            answer = refused
+                for batch, stack, holding in list(open_holds):
+                    if k == batch.last and holding is not None:
+                        holding.release_planes()
+                    if k == batch.kept_until:
+                        stack.close()
+                        open_holds.remove((batch, stack, holding))
+                        answering = None
+                if found is not None:
+                    yield question, found[0], found[1]
+                    found = None
+                elif projector is None:
+                    yield question, answer, None
+                else:
+                    projected, own = projector.apply(question, answer)
+                    answer = None
+                    yield question, projected, own if owned else None
+                    # Let go of this answer before the next is asked: a whole tier's rows are
+                    # gigabytes, and the walk holds one answer at a time (opengwasdb#599).
+                    projected = own = None
+                answer = None
+    finally:
+        tiers.close()
+        kept_n.clear()
+        if kept_exceptions is not None:
+            kept_exceptions.close()
+
+
+def _kept_exceptions(q: Any, holds: Sequence[_HoldBatch]) -> KeptExceptions | None:
+    """The exceptions of every column `holds` hold, kept for the walk (`KeptExceptions`)
+    where it holds more than once; None where one hold reads them all."""
+    if len(holds) < 2:
+        return None
+    cols = {c for batch in holds for c in _columns_of(q, batch.ids).values() if c is not None}
+    return KeptExceptions(sorted(cols)) if cols else None
+
+
+@dataclass(frozen=True)
+class _HoldBatch:
+    """Whole Analyses `_walk` holds together: from question `first` to `last`, its planes;
+    its `n` columns to `kept_until`."""
+
+    first: int
+    last: int
+    kept_until: int
+    ids: list[str]
+    #: The whole-Analysis questions it holds for, in order.
+    asked: tuple[int, ...] = ()
+
+
+def _hold_batches(
+    q: Any, asked: list[Question], whole: list[int], top: Collection[int], workers: int | None
+) -> list[_HoldBatch]:
+    """The holds of the whole-Analysis questions `whole` (positions in `asked`).
+
+    Where every Analysis they ask fits one hold (`dense_columns.hold_batch_columns`), they
+    are held once, from the first to the last, Observed-Only and not, and their `n` kept
+    through the top hits, whose Analyses' slices read it: each chunk read once a walk. Where
+    they do not -- the splice's Increment asks 435 Analyses whole, 142 GB decoded a release
+    (opengwas/opengwasdb#599) -- each run of consecutive whole questions is held in
+    consecutive batches of at most that many Analyses, each batch let go of after its last
+    question, and a batch cut, where it can be, where a chunk column group starts."""
+    if not whole:
+        return []
+    ids = [cast(str, _whole_analysis(asked[k])) for k in whole]
+    column = _columns_of(q, ids)
+    capacity = _hold_capacity(q)
+    distinct = {c for c in column.values() if c is not None}
+    if capacity is None or len(distinct) <= capacity[0]:
+        kept_until = max(whole[-1], max(top)) if top else whole[-1]
+        return [
+            _HoldBatch(whole[0], whole[-1], kept_until, list(dict.fromkeys(ids)), tuple(whole))
+        ]
+    most, width = capacity
+    batches: list[_HoldBatch] = []
+    runs: list[list[int]] = []
+    for k in whole:
+        if runs and k == runs[-1][-1] + 1:
+            runs[-1].append(k)
         else:
-            projected, own = projector.apply(question, answer)
-            yield question, projected, own
+            runs.append([k])
+    at = dict(zip(whole, ids, strict=True))
+    for run in runs:
+        current: list[int] = []
+        held: set[int] = set()
+        for k in run:
+            col = column[at[k]]
+            if col is not None and col not in held and len(held) == most:
+                # Full: the batch ends, before the columns of the next one's chunk group
+                # where it holds some and others before them.
+                group = col // width
+                tail = 0
+                while tail < len(current) and _group(column[at[current[-1 - tail]]], width) in (
+                    group, None
+                ):
+                    tail += 1
+                cut = len(current) - tail if 0 < tail < len(current) else len(current)
+                batches.append(_batch(current[:cut], at))
+                current = current[cut:]
+                held = {c for c in (column[at[j]] for j in current) if c is not None}
+            current.append(k)
+            if col is not None:
+                held.add(col)
+        if current:
+            batches.append(_batch(current, at))
+    return batches
+
+
+def _batch(ks: list[int], at: Mapping[int, str]) -> _HoldBatch:
+    return _HoldBatch(ks[0], ks[-1], ks[-1], list(dict.fromkeys(at[k] for k in ks)), tuple(ks))
+
+
+def _group(col: int | None, width: int) -> int | None:
+    return None if col is None else col // width
+
+
+def _columns_of(q: Any, ids: Sequence[str]) -> dict[str, int | None]:
+    """Each of `ids`' column in `q`'s Analyses, None for one it does not hold (it refuses
+    when asked, and is held by no batch) or a facade that says none."""
+    analyses = getattr(q, "_analyses", None)
+    out: dict[str, int | None] = {}
+    for analysis_id in dict.fromkeys(ids):
+        try:
+            out[analysis_id] = None if analyses is None else analyses.require_index(analysis_id)
+        except UnknownAnalysisError:  # not the release's: asked, and refused
+            out[analysis_id] = None
+    return out
+
+
+def _hold_capacity(q: Any) -> tuple[int, int] | None:
+    """The most columns one hold of `q`'s Dense grid reads together, and its chunks'
+    column width; None where `q` has no Dense grid, and so holds nothing."""
+    from ogquery.associations.dense import DenseGridReader
+
+    dense = getattr(q, "_dense", None)
+    reader = getattr(dense if dense is not None else q, "_grid", None)
+    if not isinstance(reader, DenseGridReader):
+        return None
+    return hold_batch_columns(reader), int(reader._z.array.chunks[1])
+
+
+#: Bytes a worker asking and projecting a whole-Analysis answer takes of its own, per row of
+#: the Dense grid: on the splice's staged release (24.4 M rows, opengwas/opengwasdb#599),
+#: 16 workers took 18.8 GB over their parent's 20.9 GB (proportional set size, the whole
+#: process tree 39.7 GB), 48 bytes a row each; rounded up.
+ANSWER_ROW_BYTES = 64
+
+#: Bytes the whole-Analysis answers asked at once may take, together: eight holds'
+#: (`dense_columns.HELD_BYTES`), which on that release keeps 16 answers asked at once and
+#: the walk within 40 GB.
+ANSWER_BYTES = 8 * HELD_BYTES
+
+
+def _answer_workers(q: Any, workers: int | None) -> int:
+    """The workers a hold's whole-Analysis questions are asked on (`_Answering`): the walk's
+    (`banded.worker_count`), no more than keep the answers being asked at once -- one a
+    worker, each up to `ANSWER_ROW_BYTES` a row of `q`'s Dense grid -- within
+    `ANSWER_BYTES`. At least one, which asks them here."""
+    count = banded.worker_count(workers)
+    dense = getattr(q, "_dense", None)
+    reader = getattr(dense if dense is not None else q, "_grid", None)
+    rows = int(getattr(reader, "n_variants", 0) or 0)
+    if rows <= 0:
+        return count
+    return max(1, min(count, ANSWER_BYTES // (rows * ANSWER_ROW_BYTES)))
+
+
+class _Answering:
+    """A hold's whole-Analysis questions `ks` (positions in `asked`), asked on `workers`
+    forked processes while the hold holds their columns (`banded.pooled`): each worker
+    inherits the hold, asks its question, projects the answer (`_Projector.apply`) and hands
+    it back through a file (`handoff`), never a pipe; the walk takes them in question order.
+    At most `banded.window(workers)` are asked and not yet taken. A question's refusal is
+    its answer, as asked here; any other error -- `UnreadableRelease` among them -- is
+    raised as the walk takes that question. Where the workers cannot fork, each question is
+    asked here as it is taken, as the walk asks any other."""
+
+    def __init__(
+        self,
+        asked: Sequence[Question],
+        ks: Sequence[int],
+        projector: _Projector | None,
+        owned: bool,
+        workers: int,
+    ) -> None:
+        self._ks = list(ks)
+        self._last = self._ks[-1] if self._ks else -1
+        self._directory = tempfile.mkdtemp(prefix="ogquery-answers-")
+        parent = os.getpid()
+        directory = self._directory
+
+        def answer(band: banded.Band) -> Any:
+            question = asked[band[0]]
+            try:
+                found = question.ask()
+            except question.refusals as refused:
+                found = refused
+            if projector is None:
+                pair: tuple[Any, Any] = (found, None)
+            else:
+                pair = projector.apply(question, found)
+            found = None
+            if not owned:
+                pair = (pair[0], None)
+            if os.getpid() == parent:
+                return pair
+            _derive(pair[0])
+            return hand(pair, directory)
+
+        self._results: Iterator[tuple[banded.Band, Any]] | None = banded.pooled(
+            answer, [(k, k + 1) for k in self._ks], workers
+        )
+
+    def __contains__(self, k: object) -> bool:
+        return k in self._ks
+
+    def take(self, k: int) -> tuple[Any, Any]:
+        """Question `k`'s answer: `(projected, own)`, as the walk yields it."""
+        assert self._results is not None
+        band, value = next(self._results)
+        if band[0] != k:
+            raise RuntimeError(f"question {band[0]} was answered where {k} was taken")
+        if k == self._last:
+            # The last taken: the pool ends as a finished read does (`banded.pooled`).
+            if next(self._results, None) is not None:
+                raise RuntimeError("a hold's questions were answered past its last")
+            self._results = None
+        return cast(tuple[Any, Any], taken(value) if isinstance(value, Handed) else value)
+
+    def close(self) -> None:
+        """The workers ended, and every answer not taken removed."""
+        if self._results is not None:
+            close = getattr(self._results, "close", None)
+            self._results = None
+            if close is not None:
+                close()
+        shutil.rmtree(self._directory, ignore_errors=True)
+
+
+#: The columns an answer derives as object arrays of labels: derived where it is taken,
+#: as they would cross as a pickled object per row.
+_LABELS = frozenset({"association_status", "n_basis"})
+
+
+def _derive(answer: Any) -> None:
+    """Every numeric column `answer` derives -- `beta` and `pval` from `z` and `se`,
+    `r2_pred`, `effective_n` -- derived now, and kept on the record, on the worker that
+    asked it (`_Answering`): 2 s of a 9.5 M-row answer on the splice's staged release, which
+    the walk taking each answer in turn would otherwise spend (opengwas/opengwasdb#599). The
+    values are the record's own either way."""
+    if isinstance(answer, Associations):
+        for key in answer:
+            if key not in _LABELS:
+                answer[key]
+
+
+def _top_hit(question: Question) -> bool:
+    """Whether a question is a ``shapes`` ``top_hits/...`` one (`_walk` keeps their `n`)."""
+    return question.section == "shapes" and question.name.startswith("top_hits/")
+
+
+def _whole_analysis(question: Question) -> str | None:
+    """The Analysis a question asks for whole -- ``shapes`` ``analysis/<id>/<flag>``, each
+    Analysis asked Observed-Only and not -- or None: the questions `_walk` answers from one
+    grouped read of their columns (`dense_columns.holding_analyses`, opengwas/ogquery#58)."""
+    if question.section != "shapes" or not question.name.startswith("analysis/"):
+        return None
+    return question.name[len("analysis/") :].rsplit("/", 1)[0]
 
 
 def _digested(answer: Any) -> dict[str, str]:
@@ -1009,8 +1623,13 @@ def open_query(path: str | Path) -> Any:
     return query_release(open_release(Path(path)))
 
 
-def _open(path: str | Path, query: QueryOpener | None) -> Any:
-    return (query if query is not None else open_query)(Path(path))
+def _open(
+    path: str | Path, query: QueryOpener | None, reference_ns: Mapping[str, float] | None = None
+) -> Any:
+    """The release at `path` opened by `query` (`open_query`), each Analysis `reference_ns`
+    names read at the reference N stated for it (`facade.query_release`)."""
+    opened = (query if query is not None else open_query)(Path(path))
+    return opened if reference_ns is None else opened._stated_reference_ns(reference_ns)
 
 
 def release_answers(
@@ -1019,6 +1638,8 @@ def release_answers(
     query: QueryOpener | None = None,
     readable: bool = True,
     reference: Reference | None = None,
+    workers: int | None = None,
+    reference_ns: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Every answer the release at `path` gives, asked once (`questions`) and rendered
     twice: ``digests`` (`release_digests`) and, with `readable`, ``readable``
@@ -1041,14 +1662,20 @@ def release_answers(
     projection. Its rows can differ from the same release's unprojected `limit=3`, whose
     selection follows the facade's order. Projected of itself equals the unlimited native
     answer in canonical order, limited. Every digest the projection produces is stamped with
-    the reference's index spaces, never the release's own."""
-    with _open(path, query) as q:
-        own_variants = q.variants_table()
+    the reference's index spaces, never the release's own. `workers` and `reference_ns` are
+    `projected_answers`'."""
+    if workers is not None:
+        banded.checked_workers(workers)
+    with _open(path, query, reference_ns) as q:
+        own_variants = variant_columns(q)
         variants, analyses = own_variants, q.analyses_table()
         asked = reference_of(q, variants) if reference is None else reference
         projector = None
         if reference is not None:
-            projector = _Projector(reference, variants, analyses)
+            axis = _own_axis(q)
+            packed = None if axis is None else axis.packed_keys()
+            projector = _Projector(reference, variants, analyses, packed=packed)
+            del packed
             variants, analyses = projector.tables(variants, analyses)
         digests: dict[str, Any] = {
             "adapter": adapter_name(q),
@@ -1065,7 +1692,7 @@ def release_answers(
             "analyses_table": readable_answer(analyses, len(analyses), key="analysis_index"),
             **{section: {} for section in SECTIONS},
         }
-        walked = _walk(q, own_variants, path, reference, projector)
+        walked = _walk(q, own_variants, path, reference, projector, workers)
         for question, answer, own in walked:
             _render(q, question, answer, digests, shown if readable else None, own)
     return {"digests": digests, "readable": shown} if readable else {"digests": digests}
@@ -1095,18 +1722,34 @@ def _render(
 
 
 def release_digests(
-    path: str | Path, *, query: QueryOpener | None = None, reference: Reference | None = None
+    path: str | Path,
+    *,
+    query: QueryOpener | None = None,
+    reference: Reference | None = None,
+    workers: int | None = None,
+    reference_ns: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Every answer the release at `path` gives, digested; `VALUES` kept as numbers.
-    The rewrite's proof (`release_answers`, without the readable rows)."""
+    The rewrite's proof (`release_answers`, without the readable rows). `workers` and
+    `reference_ns` are `projected_answers`'."""
     digests: dict[str, Any] = release_answers(
-        path, query=query, readable=False, reference=reference
+        path,
+        query=query,
+        readable=False,
+        reference=reference,
+        workers=workers,
+        reference_ns=reference_ns,
     )["digests"]
     return digests
 
 
 def projected_arrays(
-    path: str | Path, reference: Reference, *, query: QueryOpener | None = None
+    path: str | Path,
+    reference: Reference,
+    *,
+    query: QueryOpener | None = None,
+    workers: int | None = None,
+    reference_ns: Mapping[str, float] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """The decoded, projected answers themselves, before any hashing: the numbers the
     **answer proof** of a splice compares (ADR 0109 §8b, part 2), exactly, or `eaf` within
@@ -1134,24 +1777,145 @@ def projected_arrays(
     not among a variant table's columns: they are under ``names``, keyed by
     ``<section>/<question>``, so a rename §7 permits fails no numeric comparison and the
     proof can hold each name difference against the list splice made. `release_digests` is
-    unchanged and digests the same answers."""
-    with _open(path, query) as q:
-        own_variants, own_analyses = q.variants_table(), q.analyses_table()
-        projector = _Projector(reference, own_variants, own_analyses)
-        variants, analyses = projector.tables(own_variants, own_analyses)
-        found: dict[str, dict[str, Any]] = {
-            **{section: {} for section in SECTIONS},
-            "tables": {},
-            "names": {},
-        }
-        _put(found, "tables", "variants_table", variants, "variant_index", named=True)
-        _put(found, "tables", "analyses_table", analyses, "analysis_index", named=False)
-        for question, answer, _ in _walk(q, own_variants, path, reference, projector):
-            if question.section == "variant_reads" and isinstance(answer, dict):
-                _put(found, question.section, question.name, answer, "variant_index", named=True)
-            else:
-                found[question.section][question.name] = _arrays_of(answer)
+    unchanged and digests the same answers.
+
+    It is `projected_answers`, each answer kept: a caller comparing two releases walks
+    both with `projected_answers` in lockstep instead, and holds one answer of each.
+    `workers` and `reference_ns` are `projected_answers`'."""
+    found: dict[str, dict[str, Any]] = {
+        **{section: {} for section in SECTIONS},
+        "tables": {},
+        "names": {},
+    }
+    for section, name, answer in projected_answers(
+        path, reference, query=query, workers=workers, reference_ns=reference_ns
+    ):
+        found[section][name] = answer
     return found
+
+
+class ProjectedAnswer(NamedTuple):
+    """One answer of `projected_answers`: where `projected_arrays` puts it, and what it is."""
+
+    section: str
+    name: str
+    answer: Any
+
+
+def projected_answers(
+    path: str | Path,
+    reference: Reference,
+    *,
+    query: QueryOpener | None = None,
+    workers: int | None = None,
+    reference_ns: Mapping[str, float] | None = None,
+) -> Iterator[ProjectedAnswer]:
+    """`projected_arrays`' answers one at a time, in question order, each as
+    ``(section, name, answer)`` where `projected_arrays` puts it: the projected
+    ``tables`` first -- ``variants_table`` with its names under ``names`` at
+    ``tables/variants_table``, then ``analyses_table`` -- then each question's answer, a
+    variant-only read's names after it. `projected_arrays` is this, collected.
+
+    Two releases asked the same `reference` yield the same answers in the same order, so a
+    proof walks both in lockstep (``zip``), compares each pair (`array_differences` of the
+    two as one-answer sections) and drops it: it holds one answer of each release at a time,
+    never all of them (opengwas/opengwasdb#599). The release stays open until the walk ends
+    or the generator is closed.
+
+    The variant table is read by column (`variant_columns`), and the Analyses the questions
+    ask whole are read together, each chunk once (`dense_columns.holding_analyses`).
+
+    **`workers`.** Every banded read of the walk -- the whole Analyses, a wide scatter of
+    `n` cells, a whole top-hit tier, the Overflow's pair placement -- runs on at most
+    `workers` forked processes (`banded.budget`; `banded.DEFAULT_WORKERS`, at most 16,
+    unless given). A caller that already runs several walks at once, on a pool of its own,
+    gives each its share: 1 reads in this process, and forks nothing. `workers` is a
+    positive int; anything else is refused (`ValueError`) when the walk is asked for, before
+    the release is opened. The reads fall back to this process, in band order, by themselves
+    where they cannot fork: on a platform without `fork`, and in a daemonic process (a
+    `multiprocessing.Pool` worker, which cannot have children). Either way the answers are
+    the same, byte for byte (`ogquery.banded`). The default is the module's at the moment
+    a read starts.
+
+    **`reference_ns`.** By `analysis_id`, the reference N each named Analysis's completion
+    applied, for a release that records none (`facade.query_release`): a release completed
+    before `completion_reference_n` was written, whose rule the caller can state. A stated N
+    the release contradicts is refused, and no other Analysis is given one."""
+    if workers is not None:
+        banded.checked_workers(workers)
+    return _projected_answers(path, reference, query, workers, reference_ns)
+
+
+def _projected_answers(
+    path: str | Path,
+    reference: Reference,
+    query: QueryOpener | None,
+    workers: int | None,
+    reference_ns: Mapping[str, float] | None,
+) -> Iterator[ProjectedAnswer]:
+    with _open(path, query, reference_ns) as q:
+        own_analyses = q.analyses_table()
+        axis = _own_axis(q)
+        packed = None if axis is None else axis.packed_keys()
+        own_variants: Mapping[int, Mapping[str, Any]]
+        if packed is not None:
+            # Each row mapped by its packed key, and only the rows the reference keeps read
+            # as columns: the variant table is the reference's rows (opengwas/opengwasdb#599).
+            projector = _Projector(reference, None, own_analyses, packed=packed)
+            del packed
+            space = axis.index_space
+            kept = axis.variant_columns_of(
+                np.flatnonzero(projector.variants >= 0), expect_space=space
+            )
+            variants, analyses = projector.tables(kept, own_analyses)
+            del kept
+            own_variants = axis.variant_columns_of(
+                np.arange(min(1, axis.n_variants)), expect_space=space
+            )
+        else:
+            own_variants = variant_columns(q)
+            projector = _Projector(reference, own_variants, own_analyses)
+            variants, analyses = projector.tables(own_variants, own_analyses)
+        # Asked with a reference, the questions read only whether the table is 0.4.0's
+        # (`_is_cpra`): its first row says, and the rest is not held through the walk.
+        own_variants = _first_rows(own_variants)
+        columns, names = _table_columns(variants, "variant_index", named=True)
+        del variants
+        yield ProjectedAnswer("tables", "variants_table", columns)
+        yield ProjectedAnswer("names", "tables/variants_table", names)
+        del columns, names
+        columns, _ = _table_columns(analyses, "analysis_index", named=False)
+        yield ProjectedAnswer("tables", "analyses_table", columns)
+        del columns
+        walked = _walk(q, own_variants, path, reference, projector, workers, owned=False)
+        for question, answer, own in walked:
+            # Each answer let go of before the next is asked (`_walk`): one held at a time.
+            del own
+            if question.section == "variant_reads" and isinstance(answer, dict):
+                columns, names = _table_columns(answer, "variant_index", named=True)
+                del answer
+                yield ProjectedAnswer(question.section, question.name, columns)
+                yield ProjectedAnswer("names", f"{question.section}/{question.name}", names)
+                del columns, names
+            else:
+                arrays = _arrays_of(answer)
+                del answer
+                yield ProjectedAnswer(question.section, question.name, arrays)
+                del arrays
+
+
+def _first_rows(variants: Mapping[int, Mapping[str, Any]]) -> Mapping[int, Mapping[str, Any]]:
+    """A variant table's first row alone (none for an empty one): as `_is_cpra` reads it.
+    Copied, never a view: a view would keep every column of the whole table alive through
+    the walk (3 GB on OGS-00011)."""
+    if isinstance(variants, VariantColumns):
+        return VariantColumns(
+            variants.index[:1].copy(),
+            {name: np.array(values[:1], copy=True) for name, values in variants.columns.items()},
+            text=variants.text,
+        )
+    first = sorted(variants)[:1]
+    return {key: variants[key] for key in first}
 
 
 #: A variant's names: what a splice may change at the variants it lists (ADR 0109 §7), and
@@ -1182,6 +1946,24 @@ def _put(
 ) -> None:
     """A row table as columns, keyed by `key`: its names (a variant table's) under
     ``names``, everything else in `section`."""
+    columns, names = _table_columns(table, key, named=named)
+    found[section][name] = columns
+    if named:
+        found["names"][f"{section}/{name}"] = names
+
+
+def _table_columns(
+    table: Mapping[int, Mapping[str, Any]], key: str, *, named: bool
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """`_put`'s columns and names of a row table, or of a variant table's columns."""
+    if isinstance(table, VariantColumns):
+        fields = sorted(set(table.names) - {key}) if len(table) else []
+        out: dict[str, np.ndarray] = {key: np.asarray(table.index, dtype=np.int64)}
+        apart_of: dict[str, np.ndarray] = {}
+        apart = _name_columns(fields) if named else ()
+        for field in sorted({*fields, *apart}):
+            (apart_of if field in apart else out)[field] = table.objects(field)
+        return out, apart_of
     keys = sorted(table)
     fields = sorted({field for row in table.values() for field in row} - {key})
     columns: dict[str, np.ndarray] = {key: np.asarray(keys, dtype=np.int64)}
@@ -1191,9 +1973,7 @@ def _put(
         values = np.empty(len(keys), dtype=object)
         values[:] = [table[k].get(field) for k in keys]
         (names if field in apart else columns)[field] = values
-    found[section][name] = columns
-    if named:
-        found["names"][f"{section}/{name}"] = names
+    return columns, names
 
 
 def _arrays_of(answer: Any) -> Any:
@@ -1362,8 +2142,30 @@ def _arrays_agree(a: np.ndarray, b: np.ndarray, tolerance: float) -> bool:
             return False
         return bool(np.all(np.abs(pairs[0].astype("float64") - pairs[1]) <= tolerance))
     if a.dtype.kind == "O" or b.dtype.kind == "O":
+        texts = _texts_agree(a, b)
+        if texts is not None:
+            return texts
         return all(_values_equal(x, y) for x, y in zip(a.ravel(), b.ravel(), strict=True))
     return bool(np.array_equal(a, b))
+
+
+#: The types `_texts_agree` compares as whole arrays.
+_TEXT_TYPES = frozenset({str, type(None)})
+
+
+def _texts_agree(a: np.ndarray, b: np.ndarray) -> bool | None:
+    """`_values_equal` of every pair, for two object arrays of `str` and None alone -- a
+    variant table's names, an answer's labels -- as whole arrays, in numpy's loop rather than
+    a Python call a pair (215 s of a splice proof's walk, opengwas/opengwasdb#599). None
+    where either holds anything else -- `np.str_`, bytes, a number, NaN -- which
+    `_values_equal` compares pair by pair. The rule is the same: of two such values, equal
+    ones are of one type (None is equal to None alone), and neither is NaN."""
+    if a.dtype.kind != "O" or b.dtype.kind != "O":
+        return None
+    for values in (a, b):
+        if not set(map(type, values.ravel().tolist())) <= _TEXT_TYPES:
+            return None
+    return bool(np.all(a == b))
 
 
 def _values_equal(a: Any, b: Any) -> bool:
@@ -1461,9 +2263,19 @@ def _readable(answer: Any) -> Any:
     return readable_answer(answer)
 
 
-def _readable_variants(variants: dict[int, dict[str, Any]], alids: list[str]) -> dict[str, Any]:
+def _readable_variants(
+    variants: Mapping[int, Mapping[str, Any]], alids: list[str]
+) -> dict[str, Any]:
     """The Variant Table's first rows and the rows of the probed ALIDs `alids` that it holds."""
-    by_alid = {_variant_key(row): key for key, row in variants.items()}
+    if isinstance(variants, VariantColumns):
+        wanted = set(alids)
+        by_alid = {
+            alid: int(variants.index[at])
+            for at, alid in enumerate(_key_column(variants).tolist())
+            if alid in wanted
+        }
+    else:
+        by_alid = {_variant_key(row): key for key, row in variants.items()}
     probed = {by_alid[alid]: variants[by_alid[alid]] for alid in alids if alid in by_alid}
     first = {key: variants[key] for key in sorted(variants)[:READABLE_ROWS]}
     return {

@@ -1,0 +1,1 @@
+**A projected walk holds one answer at a time (opengwas/opengwasdb#599).** `projected_answers` kept the answer just yielded -- its rows as asked, projected, and in the release's own indices -- while it asked and projected the next, so two whole-tier Top-Hit answers (110 M rows each on OGS-00011) were held at once. Each is now let go of before the next question is asked.

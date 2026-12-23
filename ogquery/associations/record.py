@@ -33,8 +33,10 @@ from ogquery.encoding.plan import (
     imputed_cells,
     mask_array_name,
 )
+from ogquery.error_pickling import reduce_error
 from ogquery.format import carries_cpra
 from ogquery.guard import IndexSpace
+from ogquery.sorting import lexical_order
 from ogquery.stats import AssociationStatistics, association_statistics
 
 if TYPE_CHECKING:
@@ -428,6 +430,10 @@ class InvalidAssociations(ValueError):
 
 
 #: The keys a record derives from its z and SE rather than reading (ADR 0104).
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its args and attributes, not its __init__'s (`ogquery.error_pickling`).
+        return reduce_error(self)
 _DERIVED = ("beta", "pval")
 
 
@@ -815,7 +821,7 @@ class Associations(Mapping[str, np.ndarray]):
 
     def in_genomic_order(self) -> Associations:
         """Sorted by `(analysis_index, variant_index)`, ties in their current order."""
-        return self.take(np.lexsort((self.variant_index, self.analysis_index)))
+        return self.take(lexical_order(self.analysis_index, self.variant_index))
 
     @staticmethod
     def concat(parts: Sequence[Associations], *, with_n: bool = False) -> Associations:
