@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 from decimal import Decimal, localcontext
+from typing import Any
 
 import numpy as np
 import pytest
@@ -198,3 +199,37 @@ def test_z_critical_cuts_every_float32_z_where_scipy_did(threshold: float):
 @pytest.mark.parametrize("threshold", [1e-300, 1e-100, 1e-20, 1e-10, 1e-3, 0.01, 0.05, 0.2, 0.9])
 def test_z_critical_agrees_with_scipy_for_any_threshold(threshold: float):
     assert math.isclose(z_critical(threshold), scipy_z_critical(threshold), rel_tol=1e-15)
+
+
+@pytest.mark.parametrize("dtype", ["float16", "float32", "float64"])
+def test_association_statistics_finds_the_distinct_z_once_and_answers_bit_for_bit(
+    dtype: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pval` and `log10_p` come from one search for the distinct |z| (a sort of every row,
+    579 s of a splice proof's walk, opengwas/opengwasdb#599), each still `p_value_from_z`'s
+    and `log10_p_two_sided`'s of the float64 z, bit for bit: signed zeros, NaN and the
+    infinities among them."""
+    import numpy as np
+
+    from ogquery import stats
+
+    z = np.array(
+        [0.0, -0.0, 1.5, -1.5, 3.25, np.nan, np.inf, -np.inf, 40.0, -7.0, 1.5], dtype=dtype
+    )
+    se = np.ones(len(z), dtype=dtype)
+    se[3] = np.inf
+    pval = np.array([stats.p_value_from_z(float(v)) for v in z.astype("float64")])
+    log10_p = stats.log10_p_two_sided(z.astype("float64"))
+    pval[3] = log10_p[3] = np.nan
+    calls: list[int] = []
+    unique = np.unique
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        return unique(*args, **kwargs)
+
+    monkeypatch.setattr(np, "unique", counted)
+    found = stats.association_statistics(z, se)
+    assert len(calls) == 1, calls
+    assert found.pval.tobytes() == pval.tobytes()
+    assert found.log10_p.tobytes() == log10_p.tobytes()

@@ -114,7 +114,12 @@ def log10_p_two_sided(z: np.ndarray) -> np.ndarray:
     against 0.17 s). A result of millions of distinct unquantised z, which no
     Store holds, takes about four times scipy's.
     """
-    return _each_distinct_magnitude(z, lambda y: _log_erfc(y * _SQRT_HALF) / _LN10)
+    return _each_distinct_magnitude(z, _log10_p_of)
+
+
+def _log10_p_of(y: float) -> float:
+    """log10 of `p_value_from_z` at ``|z| = y`` (`log10_p_two_sided`)."""
+    return _log_erfc(y * _SQRT_HALF) / _LN10
 
 
 def p_text_from_log10(log10_p: float) -> str:
@@ -138,13 +143,28 @@ def p_text_from_log10(log10_p: float) -> str:
 def _each_distinct_magnitude(z: np.ndarray, rule: Callable[[float], float]) -> np.ndarray:
     """``rule(|z|)`` for every element of `z`, as float64, evaluated once per
     distinct |z| (see `log10_p_two_sided` for why that is fast on a stored z)."""
-    magnitude = np.abs(np.asarray(z))
-    distinct, where = np.unique(magnitude.ravel(), return_inverse=True)
-    values = np.fromiter(
-        map(rule, distinct.astype("float64").tolist()), dtype="float64", count=len(distinct)
-    )
-    result: np.ndarray = values[where].reshape(magnitude.shape)
+    (result,) = _each_distinct_magnitude_of(z, rule)
     return result
+
+
+def _each_distinct_magnitude_of(
+    z: np.ndarray, *rules: Callable[[float], float]
+) -> tuple[np.ndarray, ...]:
+    """`_each_distinct_magnitude` of each of `rules`, from one search for the distinct |z|.
+
+    |z| is found in `z`'s own floating dtype, where `abs` is exact and each value casts to
+    float64 exactly: the same distinct values, in the same order, as in float64, from a sort
+    of half the bytes of a `float32` plane's z (opengwas/opengwasdb#599: 579 s of a walk)."""
+    z = np.asarray(z)
+    own = z if np.issubdtype(z.dtype, np.floating) else z.astype("float64")
+    magnitude = np.abs(own)
+    distinct, where = np.unique(magnitude.ravel(), return_inverse=True)
+    at = distinct.astype("float64").tolist()
+    out = []
+    for rule in rules:
+        values = np.fromiter(map(rule, at), dtype="float64", count=len(at))
+        out.append(values[where].reshape(magnitude.shape))
+    return tuple(out)
 
 
 class AssociationStatistics(NamedTuple):
@@ -178,8 +198,7 @@ def association_statistics(z: np.ndarray, se: np.ndarray) -> AssociationStatisti
         raise ValueError(f"z and se differ in shape: {z64.shape} and {se64.shape}")
     with np.errstate(invalid="ignore"):  # 0 * inf; set to NaN below with the rest
         beta = z64 * se64
-    pval = p_values_from_z(z64)
-    log10_p = log10_p_two_sided(z64)
+    pval, log10_p = _each_distinct_magnitude_of(z, p_value_from_z, _log10_p_of)
     unusable = ~np.isfinite(se64)
     for values in (beta, pval, log10_p):
         values[unusable] = np.nan
