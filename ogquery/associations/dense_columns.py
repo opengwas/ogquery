@@ -551,9 +551,12 @@ def _band_n(
     r0, r1 = band
     n_cols = int(array.shape[1])
     for c0, c1, run in shard_runs(array, groups, n_cols):
-        block = by_column(array[r0:r1, c0:c1])
+        block = np.asarray(array[r0:r1, c0:c1])
         for _, _, cols in run:
-            yield {col: block[col - c0] for col in cols}
+            # The group's wanted columns alone turned column-major: a hold wants a few of
+            # the `n` grid's columns, and a run of its groups spans hundreds.
+            wanted = by_column(block[:, np.asarray(cols, dtype=np.int64) - c0])
+            yield {col: wanted[j] for j, col in enumerate(cols)}
 
 
 def read_n_columns(
