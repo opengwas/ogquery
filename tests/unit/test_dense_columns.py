@@ -956,11 +956,11 @@ def test_a_worker_s_damaged_read_is_an_unreadable_release(regrouped: Path) -> No
 def test_a_walk_holds_its_spilled_whole_analyses_once_each_chunk_read_once(
     regrouped: Path, serial: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Whole Analyses spilled to disk are held together, however many: a spilled hold's
-    bands are written into its files group by group, so what a band holds in memory does not
-    grow with the columns asked. Each plane's chunk is read once a walk, and the EAF
-    exceptions every column's band shares in one pass, never once a batch (1,166 GB read
-    for the splice's Increment, its 23.6 GB of exceptions read 14 times)."""
+    """Whole Analyses spilled to disk are held together within the spill's budget
+    (`dense_columns.SPILL_BYTES`), not the memory a band holds: a spilled hold's bands are
+    written into its files group by group, so what a band holds in memory does not grow with
+    the columns asked. Each plane's chunk is read once a hold, and the EAF exceptions every
+    column's band shares in one pass."""
     with open_query(regrouped) as q:
         reference = digests.reference_of(q)
     monkeypatch.setattr(dense_columns, "HELD_BYTES", 1)  # every hold spills

@@ -281,18 +281,18 @@ HELD_BYTES = 4 << 30
 #: mask (one byte) and a `variant_level` Analysis's `n` (`uint32`).
 COLUMN_ROW_BYTES = 4 + 4 + 4 + 1 + 4
 
-#: Bytes of decoded columns one hold may write to disk (``TMPDIR``): the splice's Increment
-#: asks 435 Analyses of 24.4 M rows whole, 180 GB, which one hold reads in one pass of the
-#: grid -- each chunk, and the 23.6 GB of EAF exceptions every band shares, read once a walk
-#: rather than once a batch (opengwas/opengwasdb#599).
-SPILL_BYTES = 256 << 30
+#: Bytes of decoded columns one hold may write to disk (``TMPDIR``): what its answers read
+#: back while the page cache still holds it. The splice's Increment asks 435 Analyses of
+#: 24.4 M rows whole, 180 GB: held in one pass, its answers read their columns back from disk,
+#: 2,778 s a walk against 1,539 s in batches of 64 columns (opengwas/opengwasdb#599).
+SPILL_BYTES = 32 << 30
 
 
 def hold_batch_columns(reader: DenseGridReader) -> int:
     """The most columns one hold reads together (a walk's batch, `digests._walk`): as many as
     spill within `SPILL_BYTES`. A hold's memory does not bound it: one held in memory is
     within `HELD_BYTES` whole, and a spilled one's workers each hold one chunk column group
-    of their band (`_fill`). At least one. On the splice's staged release that is 663
+    of their band (`_fill`). At least one. On the splice's staged release that is 82
     columns, where its Increment asks 435 whole; a walk of OGS-00011 asks 8."""
     return max(1, SPILL_BYTES // (reader.n_variants * COLUMN_ROW_BYTES))
 
