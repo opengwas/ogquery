@@ -1045,3 +1045,39 @@ def test_a_hold_reads_each_shard_s_bytes_once(
         for a, b in zip(alone[col], together[col], strict=True):
             assert (a is None and b is None) or _same(a, b), col
 
+
+
+@needs_fork
+def test_a_walk_reads_its_first_hold_while_it_builds_the_variant_table(
+    regrouped: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first hold is read while the projected variant table is built, not after it:
+    nothing in the table waits on a hold (167 s of table and 510 s of holds, one after the
+    other, on the splice's Increment). The table's columns are read only once a hold's read
+    has begun -- a walk that reads its holds after the table never gets there -- and every
+    answer is the same, in the same order."""
+    from ogquery.variant_axis import VariantAxis
+
+    with open_query(regrouped) as q:
+        reference = digests.reference_of(q)
+    alone = list(digests.projected_answers(regrouped, reference, workers=1))
+
+    begun = threading.Event()
+    waited: list[bool] = []
+    read, columns = dense_columns.read_columns, VariantAxis.variant_columns_of
+
+    def reading(reader: Any, cols: Any, **kwargs: Any) -> Any:
+        begun.set()
+        return read(reader, cols, **kwargs)
+
+    def table(self: Any, rows: Any, **kwargs: Any) -> Any:
+        if len(rows) > 1:  # the table's rows, not the one row the questions look at
+            waited.append(begun.wait(10))
+        return columns(self, rows, **kwargs)
+
+    monkeypatch.setattr(dense_columns, "read_columns", reading)
+    monkeypatch.setattr(VariantAxis, "variant_columns_of", table)
+    together = list(digests.projected_answers(regrouped, reference, workers=4))
+    assert waited == [True], "the table was built before any hold was read"
+    assert [(a.section, a.name) for a in together] == [(a.section, a.name) for a in alone]
+    assert digests.array_differences(_arrays(alone), _arrays(together)) == []

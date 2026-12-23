@@ -77,6 +77,7 @@ import math
 import os
 import shutil
 import tempfile
+import threading
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import dataclass, replace
@@ -683,12 +684,16 @@ class _Projector:
         reference: Reference,
         variants: Mapping[int, Mapping[str, Any]] | None,
         analyses: dict[int, dict[str, str]],
-        packed: tuple[np.ndarray, np.ndarray] | None = None,
+        packed: tuple[np.ndarray, np.ndarray] | _Background[np.ndarray] | None = None,
     ) -> None:
         """`packed`, a Variant Axis's keys as its sidecar stores them (`packed_keys`), maps
-        every row of the axis in place of `variants`' key column: no key made a `str`."""
+        every row of the axis in place of `variants`' key column: no key made a `str`. A
+        `_Background` of `packed` is mapped on its thread, and `variants` waits for it."""
         self.reference = reference
-        if packed is not None:
+        self._pending: _Background[np.ndarray] | None = None
+        if isinstance(packed, _Background):
+            self._pending = packed
+        elif packed is not None:
             self.variants = VariantKeys.of_mapping(reference.variants).lookup_packed(*packed)
         elif variants is None:
             raise ValueError("a projection maps a variant table or an axis's packed keys")
@@ -705,6 +710,22 @@ class _Projector:
         self.analyses = _index_map(
             {i: reference.analyses.get(row["analysis_id"], -1) for i, row in analyses.items()}
         )
+
+    def __getattr__(self, name: str) -> Any:
+        # `variants`, mapped on a thread (`_Background`): waited for at its first use, and
+        # then an attribute like any other. `ready` takes it before a fork, so a forked
+        # worker never waits on a thread it does not have.
+        pending = self.__dict__.get("_pending")
+        if name == "variants" and pending is not None:
+            self.variants = pending.result()
+            self._pending = None
+            return self.variants
+        raise AttributeError(name)
+
+    def ready(self) -> None:
+        """`variants` mapped, waited for here if it is being mapped on a thread: before a
+        fork, whose workers project."""
+        self.variants  # noqa: B018 -- the attribute resolves the mapping
 
     def tables(
         self, variants: Mapping[int, Mapping[str, Any]], analyses: dict[int, dict[str, str]]
@@ -1252,10 +1273,12 @@ def _walk(
     projector: _Projector | None = None,
     workers: int | None = None,
     owned: bool = True,
+    meanwhile: Callable[[], None] | None = None,
 ) -> Iterator[tuple[Question, Any, Any]]:
     """Each question with its answer: what it returned, or the refusal it is expected to
     raise, and, projected (`_Projector`), the answer's rows in the release's own indices
-    (None unless `owned`). Any other error is a failure, raised.
+    (None unless `owned`). Any other error is a failure, raised. `meanwhile` is called as
+    the first hold's read begins: work that waits on no hold, started beside it.
 
     The whole-Analysis questions a hold holds are asked on forked workers, each answer
     projected where it is asked, and taken in question order (`_Answering`).
@@ -1297,6 +1320,9 @@ def _walk(
                 with banded.budget(workers), sharing(tiers), kept:
                     if upcoming and k == upcoming[0].first:
                         batch = upcoming.pop(0)
+                        if meanwhile is not None:
+                            meanwhile()
+                            meanwhile = None
                         stack = held.enter_context(ExitStack())
                         # The grouped read is the release's, as a question's is: its damage
                         # is `UnreadableRelease`, read here or on workers (`banded._run`).
@@ -1305,6 +1331,8 @@ def _walk(
                                 holding_analyses(q, batch.ids, workers=workers)
                             )
                         if holding is not None:
+                            if projector is not None:
+                                projector.ready()
                             answering = _Answering(
                                 asked, batch.asked, projector, owned,
                                 _answer_workers(q, workers),
@@ -1841,37 +1869,70 @@ def _projected_answers(
         axis = _own_axis(q)
         packed = None if axis is None else axis.packed_keys()
         own_variants: Mapping[int, Mapping[str, Any]]
+        table: _Background[tuple[Any, Any]]
         if packed is not None:
             # Each row mapped by its packed key, and only the rows the reference keeps read
             # as columns: the variant table is the reference's rows (opengwas/opengwasdb#599).
-            projector = _Projector(reference, None, own_analyses, packed=packed)
-            del packed
+            # Neither waits on a hold, so both are done on a thread beside the first hold's
+            # read; the walk waits for the mapping before its first answer.
             space = axis.index_space
-            kept = axis.variant_columns_of(
-                np.flatnonzero(projector.variants >= 0), expect_space=space
-            )
-            variants, analyses = projector.tables(kept, own_analyses)
-            del kept
             own_variants = axis.variant_columns_of(
                 np.arange(min(1, axis.n_variants)), expect_space=space
             )
+            mapped = _Background(
+                partial(VariantKeys.of_mapping(reference.variants).lookup_packed, *packed)
+            )
+            del packed
+            projector = _Projector(reference, None, own_analyses, packed=mapped)
+
+            def build() -> tuple[Any, Any]:
+                kept = axis.variant_columns_of(
+                    np.flatnonzero(mapped.result() >= 0), expect_space=space
+                )
+                return _projected_table(projector, kept)
+
+            table = _Background(build)
         else:
             own_variants = variant_columns(q)
             projector = _Projector(reference, own_variants, own_analyses)
-            variants, analyses = projector.tables(own_variants, own_analyses)
+            table = _Background(partial(_projected_table, projector, own_variants))
+        analyses = projector.rows(own_analyses, projector.analyses, "analysis_index")
         # Asked with a reference, the questions read only whether the table is 0.4.0's
         # (`_is_cpra`): its first row says, and the rest is not held through the walk.
         own_variants = _first_rows(own_variants)
-        columns, names = _table_columns(variants, "variant_index", named=True)
-        del variants
-        yield ProjectedAnswer("tables", "variants_table", columns)
-        yield ProjectedAnswer("names", "tables/variants_table", names)
-        del columns, names
-        columns, _ = _table_columns(analyses, "analysis_index", named=False)
-        yield ProjectedAnswer("tables", "analyses_table", columns)
-        del columns
-        walked = _walk(q, own_variants, path, reference, projector, workers, owned=False)
-        for question, answer, own in walked:
+
+        def beside() -> None:
+            if isinstance(projector._pending, _Background):
+                projector._pending.start()
+            table.start()
+
+        walked = _walk(
+            q, own_variants, path, reference, projector, workers, owned=False, meanwhile=beside
+        )
+        try:
+            # The first answer asked -- the first hold read beside the table -- and held
+            # until the tables, which come first, are given.
+            first = next(walked, None)
+            columns, names = table.result()
+            yield ProjectedAnswer("tables", "variants_table", columns)
+            yield ProjectedAnswer("names", "tables/variants_table", names)
+            del columns, names
+            columns, _ = _table_columns(analyses, "analysis_index", named=False)
+            yield ProjectedAnswer("tables", "analyses_table", columns)
+            del columns
+        finally:
+            table.join()
+        # The first answer handed on and let go of, never held by what hands it on (a chain
+        # holds what it chains): the walk holds one answer at a time.
+        held = [] if first is None else [first]
+        first = None
+
+        def answers() -> Iterator[tuple[Question, Any, Any]]:
+            while held:
+                yield held.pop()
+            yield from walked
+
+        for question, answer, own in answers():
             # Each answer let go of before the next is asked (`_walk`): one held at a time.
             del own
             if question.section == "variant_reads" and isinstance(answer, dict):
@@ -1885,6 +1946,55 @@ def _projected_answers(
                 del answer
                 yield ProjectedAnswer(question.section, question.name, arrays)
                 del arrays
+
+
+def _projected_table(
+    projector: _Projector, variants: Mapping[int, Mapping[str, Any]]
+) -> tuple[Any, Any]:
+    """`variants` projected (`_Projector.tables`), as `_table_columns` gives it."""
+    projected, _ = projector.tables(variants, {})
+    return _table_columns(projected, "variant_index", named=True)
+
+
+class _Background[T]:
+    """Work done on a thread of its own once started: a walk's work that waits on no hold,
+    done beside the first hold's read (`_walk`'s `meanwhile`), which its workers do. It reads
+    and computes in numpy, which lets go of the GIL, while the walk's own thread waits on the
+    hold's workers. `result` starts it where nothing has, and waits; its error is raised
+    there."""
+
+    def __init__(self, work: Callable[[], T]) -> None:
+        self._work = work
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._value: T | None = None
+        self._error: BaseException | None = None
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            self._value = self._work()
+        except BaseException as error:  # raised by `result`, on the walk's thread
+            self._error = error
+        finally:
+            self._work = None  # type: ignore[assignment]
+
+    def join(self) -> None:
+        """Wait for the work, if started: it reads the release, which is not closed under it."""
+        if self._thread is not None:
+            self._thread.join()
+
+    def result(self) -> T:
+        self.start()
+        self.join()
+        if self._error is not None:
+            raise self._error
+        return cast(T, self._value)
 
 
 def _first_rows(variants: Mapping[int, Mapping[str, Any]]) -> Mapping[int, Mapping[str, Any]]:
