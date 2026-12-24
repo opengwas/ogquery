@@ -15,6 +15,7 @@ import json
 import math
 import shutil
 import threading
+import time
 import tracemalloc
 import weakref
 from collections.abc import Iterator
@@ -736,6 +737,15 @@ class Held:
     alive: list[weakref.ref[np.ndarray]] = field(default_factory=list)
 
     def still_held(self) -> int:
+        # The helper thread zarr read a batch on refers to it for an instant after handing it
+        # over (`ThreadPoolExecutor` lets its work item go last), so a held piece is given time
+        # to go. One the reader keeps never goes: the reader's thread is the one waiting here.
+        until = time.monotonic() + 3
+        while (held := self._held_now()) and time.monotonic() < until:
+            time.sleep(0.001)
+        return held
+
+    def _held_now(self) -> int:
         # Direct chunks transfer their sole buffers to the cache, so those references are
         # kept chunks now, not a prior batch's uncounted run still pinned beside the cache.
         return sum(
