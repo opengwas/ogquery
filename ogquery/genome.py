@@ -3,9 +3,9 @@
 
 CPRA formation reads REF from it (`ogquery.cpra`), and builds, ogquery and the Data API
 read the same file, so all three spell a CPRA from one byte-identical reference. It is
-numpy and the standard library alone: the FASTA it is derived from is read by the engine
-(opengwasdb's `FastaSequence`, through pysam), which hands `write_byte_genome` each
-contig's sequence.
+numpy and the standard library alone. `write_byte_genome_from_fasta` writes one from a FASTA;
+an engine with a reader of its own (opengwasdb's `FastaSequence`, through pysam) hands
+`write_byte_genome` each contig's sequence.
 
 The format (ADR 0003):
 
@@ -27,13 +27,18 @@ computes with what the sidecar records.
 from __future__ import annotations
 
 import copy
+import gzip
 import hashlib
+import io
 import json
 import os
 import re
 import secrets
-from collections.abc import Iterable, Mapping
+import tempfile
+import zlib
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 from typing import Any, BinaryIO, Final, Self
@@ -42,6 +47,7 @@ import numpy as np
 import numpy.typing as npt
 
 from ogquery.cpra import ContigNotHeld, PositionOutsideContig
+from ogquery.error_pickling import reduce_error
 from ogquery.identity import (
     VariantNormalisationError,
     chromosome_sort_key,
@@ -55,7 +61,16 @@ FORMAT_NAME: Final = "ogquery-byte-genome"
 FORMAT_VERSION: Final = "1.0"
 #: The sidecar sits beside the data file, named `<data file><SIDECAR_SUFFIX>`.
 SIDECAR_SUFFIX: Final = ".json"
-#: How many bytes a hash reads at a time.
+#: GRCh38's primary contigs and their lengths in bases: what `write_byte_genome_from_fasta`
+#: knows the assembly by. Another assembly's chromosomes have other lengths (its MT may not).
+GRCH38_LENGTHS: Final[Mapping[str, int]] = {
+    "1": 248956422, "2": 242193529, "3": 198295559, "4": 190214555, "5": 181538259,
+    "6": 170805979, "7": 159345973, "8": 145138636, "9": 138394717, "10": 133797422,
+    "11": 135086622, "12": 133275309, "13": 114364328, "14": 107043718, "15": 101991189,
+    "16": 90338345, "17": 83257441, "18": 80373285, "19": 58617616, "20": 64444167,
+    "21": 46709983, "22": 50818468, "X": 156040895, "Y": 57227415, "MT": 16569,
+}  # fmt: skip
+#: How many bytes a hash, or a read of a FASTA, takes at a time.
 _HASH_CHUNK = 1 << 24
 #: A SHA-256 as a sidecar or a manifest records one: 64 lower-case hex characters.
 SHA256_HEX: Final = re.compile(r"[0-9a-f]{64}")
@@ -69,6 +84,27 @@ class ByteGenomeError(ValueError):
 
 class RefusedContig(ByteGenomeError):
     """`write_byte_genome` was handed a contig the format cannot hold."""
+
+
+class RefusedFasta(ByteGenomeError):
+    """`write_byte_genome_from_fasta` was given a FASTA it writes no byte genome from.
+
+    `reason` is why, for a client's condition, and `fields` carries it with the `path`:
+    ``not_grch38`` (a contig has another length than GRCh38's), ``missing_contigs``,
+    ``repeated_contig``, or ``not_fasta`` (not a FASTA of nucleotides, or one cut short)."""
+
+    def __init__(self, path: str, reason: str, problem: str) -> None:
+        super().__init__(f"{path}: {problem}")
+        self.path = path
+        self.reason = reason
+
+    @property
+    def fields(self) -> dict[str, object]:
+        """What a client's condition carries: the FASTA's `path` and the `reason`."""
+        return {"path": self.path, "reason": self.reason}
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return reduce_error(self)
 
 
 class UnreadableByteGenome(ByteGenomeError):
@@ -169,6 +205,180 @@ def write_byte_genome(
         for leftover in temporaries:
             leftover.unlink(missing_ok=True)
     return path
+
+
+#: What to do about a FASTA that is not all of GRCh38.
+_GRCH38_REMEDY = (
+    "give a complete GRCh38 FASTA with its chromosomes named chr1 or 1, such as UCSC's hg38.fa.gz"
+)
+
+
+def write_byte_genome_from_fasta(
+    fasta: str | Path, path: str | Path, *, check_assembly: bool = True
+) -> Path:
+    """Write the byte genome ``path`` and its sidecar from a GRCh38 ``fasta``, plain or gzipped
+    (bgzip's included); returns ``path``. No index is needed.
+
+    The primary contigs are kept (`is_primary_contig`: ``chr1`` or ``1``), in the variant order
+    whatever the FASTA's; every other record is passed over. The sequence digest is the one
+    opengwasdb's `derive_byte_genome` gives the same sequence. The provenance records the
+    FASTA's path and SHA-256, this package and its version, the time, and whether the assembly
+    was checked.
+
+    A FASTA that lacks one of the 25 contigs, or holds one of another length than GRCh38's
+    (`GRCH38_LENGTHS`), raises `RefusedFasta`, at the first such contig. The lengths tell the
+    assembly, not the bases: a hard-masked GRCh38 passes, its masked bases `N`. With
+    ``check_assembly=False`` whatever primary contigs the FASTA holds are written and called
+    GRCh38: for a part of GRCh38, or a test's own small sequence. What is no FASTA of
+    nucleotides is refused either way.
+
+    The bases are staged in an unnamed temporary file beside ``path``, as large as the genome
+    (3.1 GB for GRCh38), then written by `write_byte_genome`, which overwrites nothing.
+    """
+    fasta, path = Path(fasta), Path(path)
+    for existing in (path, sidecar_path(path)):  # before the FASTA is read through
+        if os.path.lexists(existing):
+            raise FileExistsError(f"{existing}: a byte genome is never overwritten")
+    from ogquery.version import __version__  # on use, as `ogquery.__version__` is
+
+    with tempfile.TemporaryFile(dir=path.parent) as staged:
+        held, source_sha256 = _stage_fasta(fasta, staged, GRCH38_LENGTHS if check_assembly else {})
+        labels = sorted(held, key=chromosome_sort_key)
+        return write_byte_genome(
+            path,
+            ((label, _staged(staged, *held[label])) for label in labels),
+            assembly="GRCh38",
+            provenance={
+                "source": {"path": str(fasta.resolve()), "sha256": source_sha256},
+                "derived_by": {"package": "ogquery", "version": __version__},
+                "derived_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "assembly_checked": check_assembly,
+            },
+        )
+
+
+def _staged(staged: BinaryIO, offset: int, length: int) -> Iterator[bytes]:
+    for start in range(offset, offset + length, _HASH_CHUNK):
+        staged.seek(start)
+        yield staged.read(min(_HASH_CHUNK, offset + length - start))
+
+
+def _stage_fasta(
+    fasta: Path, staged: BinaryIO, lengths: Mapping[str, int]
+) -> tuple[dict[str, tuple[int, int]], str]:
+    """Write the primary contigs of ``fasta`` to ``staged`` as they come: where each one is, as
+    ``{label: (offset, length)}``, and the SHA-256 of the FASTA's own bytes, from one read of
+    it. Each contig is held to ``lengths`` as it ends, and all of them to be there at the end."""
+
+    def refused(reason: str, problem: str) -> RefusedFasta:
+        return RefusedFasta(str(fasta), reason, problem)
+
+    def ended(label: str, length: int) -> None:
+        if not length:
+            raise refused("not_fasta", f"contig {label} has no sequence")
+        if length != lengths.get(label, length):
+            raise refused(
+                "not_grch38",
+                f"contig {label} is {length} bases, where GRCh38's is {lengths[label]}: "
+                f"{_GRCH38_REMEDY}",
+            )
+
+    held: dict[str, tuple[int, int]] = {}
+    label: str | None = None  # the primary contig being read, None on any other record
+    started = False
+    offset = length = 0
+    with fasta.open("rb", buffering=0) as raw:
+        source = _Hashed(raw)
+        try:
+            for is_header, line in _fasta_pieces(source.uncompressed()):
+                if is_header:
+                    if label is not None:
+                        ended(label, length)
+                    started, offset, length = True, offset + length, 0
+                    name = (line.split() or [b""])[0].decode("ascii", "replace")
+                    label = normalise_chromosome(name) if is_primary_contig(name) else None
+                    if label in held:
+                        raise refused("repeated_contig", f"contig {label} is given twice")
+                elif not started and line.strip():
+                    raise refused("not_fasta", "not a FASTA: it does not start with a '>' line")
+                if label is not None:
+                    if not is_header:
+                        bases = _bases_of(label, line.translate(None, b"\r\n"))
+                        staged.write(bases)
+                        length += len(bases)
+                    held[label] = (offset, length)
+            if label is not None:
+                ended(label, length)
+        except RefusedContig as error:
+            raise refused("not_fasta", str(error)) from error
+        except (EOFError, gzip.BadGzipFile, zlib.error) as error:
+            problem = f"its gzip data is damaged or cut short ({error})"
+            raise refused("not_fasta", problem) from error
+    if not started:
+        raise refused("not_fasta", "not a FASTA: it is empty")
+    missing = [label for label in lengths if label not in held]
+    if missing or not held:
+        lacks = f"lacks {', '.join(missing)}" if missing else "holds no primary contig"
+        raise refused(
+            "missing_contigs",
+            f"the FASTA {lacks}, of GRCh38's 1-22, X, Y and MT: {_GRCH38_REMEDY}",
+        )
+    return held, source.sha256.hexdigest()
+
+
+def _fasta_pieces(stream: BinaryIO) -> Iterator[tuple[bool, bytes]]:
+    """A FASTA in order, a block at a time: ``(True, a record's header line)``, without its
+    ``>``, and ``(False, the lines under it)``, as many pieces as the blocks cut them into."""
+    header: bytes | None = None
+    last = b"\n"  # the byte before the block
+    while block := stream.read(_HASH_CHUNK):
+        at = 0
+        while at < len(block):
+            if header is not None:
+                end = block.find(b"\n", at)
+                header += block[at:] if end < 0 else block[at:end]
+                at = len(block) if end < 0 else end + 1
+                if end >= 0:
+                    yield True, header
+                    header = None
+                continue
+            mark = block.find(b">", at)
+            # A '>' inside a line is no header: left in its piece, it is refused as a base.
+            while mark >= 0 and (block[mark - 1 : mark] if mark else last) != b"\n":
+                mark = block.find(b">", mark + 1)
+            stop = len(block) if mark < 0 else mark
+            if stop > at:
+                yield False, block[at:stop]
+            if mark >= 0:
+                header = b""
+            at = stop + (mark >= 0)
+        last = block[-1:]
+    if header is not None:
+        yield True, header
+
+
+class _Hashed(io.RawIOBase):
+    """A file's bytes, hashed as they are read: `sha256` is the file's once it is read through."""
+
+    def __init__(self, raw: io.FileIO) -> None:
+        self._raw = raw
+        self.sha256 = hashlib.sha256()
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any, /) -> int:
+        view = memoryview(buffer).cast("B")
+        n = self._raw.readinto(view) or 0
+        self.sha256.update(view[:n])
+        return n
+
+    def uncompressed(self) -> BinaryIO:
+        """The bytes, gunzipped if they start as gzip does, whatever the file is called."""
+        stream = io.BufferedReader(self, 1 << 20)
+        if stream.peek(2)[:2] == b"\x1f\x8b":
+            return gzip.GzipFile(fileobj=stream, mode="rb")  # type: ignore[return-value]
+        return stream
 
 
 @dataclass(frozen=True, slots=True)

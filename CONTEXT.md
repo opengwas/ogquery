@@ -67,12 +67,13 @@ imports either (ADR 0002, amended). A Genotype Store is read from a local path o
 A release assembly's primary contigs (GRCh38's 25) as one memory-mapped file of uint8, one
 upper-cased ASCII byte per base in the variant order, beside a JSON sidecar holding each
 contig's offset, length and SHA-256, the sequence digest (opengwasdb ADR 0108 §9), the file's
-SHA-256 and its provenance (ADR 0003). `ogquery.genome` writes it from contig sequences an
-engine hands it (`write_byte_genome`) and reads it with numpy alone (`ByteGenome`). It is the
+SHA-256 and its provenance (ADR 0003). `ogquery.genome` writes it from a GRCh38 FASTA
+(`write_byte_genome_from_fasta`) or from contig sequences an engine hands it (`write_byte_genome`),
+and reads it with numpy alone (`ByteGenome`). It is the
 reference CPRA formation reads, so builds, ogquery and the Data API spell a CPRA from one
 byte-identical sequence. Its `digest()` is computed from the bytes; the sidecar's is only what
 `verify()` compares against.
-_Avoid_: reference FASTA (the FASTA is its recorded source, read by the engine), 2-bit genome.
+_Avoid_: reference FASTA (the FASTA is its recorded source), 2-bit genome.
 
 **CPRA Status**:
 What `ogquery.cpra.to_cpra` says of a variant it was asked to spell: `ok`, with its CPRA
