@@ -19,6 +19,10 @@ so where they stand.
 the request semantics the Data API applies to an LD request are ogquery's too; "Amendment: the LD
 operations are ogquery's", below.
 
+**Amended 24 December 2026** ([opengwas/ogquery#84](https://github.com/opengwas/ogquery/issues/84)):
+so are the semantics it applies to clumped top hits; "Amendment: clumped top hits are ogquery's",
+below.
+
 ## Context
 
 opengwasdb's `opengwasdb.ld` (formerly ogld) builds, validates and reads LD Stores: per-ancestry
@@ -306,3 +310,44 @@ answers written once by `generate.py` over the base commit's ogquery.
   ogdb-api does, the rules exist twice.
 - `ogquery.ld.operations` imports `ogquery.top_hits` for `CLUMPS_KB`, the clump window's one copy;
   `LDStore.proxies`' 10,000 kb is `PROXIES_KB`, now named.
+
+## Amendment: clumped top hits are ogquery's (24 December 2026)
+
+**Context.** ogquery read stored Clumps and clumped on the fly (`top_hits(clump=True)`), and ogdb-api
+(`b1cd167`) decided around it which a request got: whether the stored Clumps were made at its
+settings and with its LD resource, for each Analysis; the window an unset `kb` is, and its cap; the
+rank and limit of the leads; and the report. opengwasr rebuilt those decisions in R and already
+differed (opengwas/ogquery#84): at 1e-10 with the recorded `kb` given, the API reads three stored
+leads and a Local Source refused.
+
+**Decision.** `ogquery.clumped` owns them. `recorded` (a release's Clumping Configuration), `describe`
+(an open LD resource's `Limits` and identity) and `plan` (stored or computed for each Analysis, or
+the `Refusal`) pass plain, JSON-able values, and `read` reads the plan, all of it or only the stored
+or the computed Analyses, so the API's submission, data worker and LD worker can each run their
+stage. `answer` composes them for a Local Source. `RefusalReason` gains `ld_resource_required`, whose
+`Refusal.analyses` names every Analysis with nothing to clump it in.
+
+- The match is decided once, from what the Clumps record, and matched Clumps are read as stored
+  whatever the settings were given as. `top_hits(clump=True)` keeps its own rule: with options
+  named, a stricter threshold is clumped as it stands.
+- A stricter threshold filters the stored Clumps (ADR 0005, #50). ogdb-api at `b1cd167` pins ogquery
+  0.16, where such a cut was clumped on the fly instead: the same leads, reported `computed`.
+- Damaged Clumps raise `MalformedClumps`, at any threshold. ogdb-api logs them when it loads a
+  release and plans it as one with none: at 5e-8 or stricter its job fails on the same error, and at
+  a looser threshold, which never opens them, it answers.
+- The API's load limits, its registry's `ld_id`, its catalogue's ancestries and the join of several
+  releases stay the API's.
+
+The parity table (`tests/ld/clumped/`) holds `answer` to what `b1cd167`'s own app answers, run end to
+end over the base commit's ogquery.
+
+**Reading.** A tier's offsets and its Clumps' judged metadata are read once for an open release, and
+a request's Analyses are read in runs: one slice of each array for Analyses near each other, at most
+2^20 rows, judged and counted by array. Only leads are kept, and only leads have `n` and
+`effective_n` derived.
+
+**Consequences.**
+- ogdb-api and opengwasr's Local Source can call one implementation; until ogdb-api does, the rules
+  exist twice.
+- The rows and codes of stored Clumps are judged by one copy of each check, for an Analysis alone
+  and for a run.

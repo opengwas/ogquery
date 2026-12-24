@@ -7,6 +7,8 @@ way, so the rules live here and both call them:
   a missing z is weaker than any.
 - `rank_top_hits`: which of a record's hits `top_hits` keeps under a `limit`, and in what
   order, by strength within each Analysis or in genome order (`Rank`).
+- `strongest_first`: that order by strength, as rows, for a caller with more columns to order
+  (`ogquery.clumped`).
 - `genome_key`: genome order over resolved rows -- chromosome, position, then the alleles --
   which is the Variant Index order a release's Variant Table is sorted in (spec §4.0), so rows
   of one release sorted by it stand in `variant_index` order.
@@ -56,6 +58,20 @@ def strength(z: float | np.ndarray) -> float | np.ndarray:
     return ranked
 
 
+def strongest_first(found: Associations, limit: int | None) -> np.ndarray:
+    """The rows of `found` that ``rank="strength"`` keeps, in its order: Analyses in index order,
+    each one's rows strongest first (`strength`), ties in Variant Index order, at most `limit`."""
+    analysis = found.analysis_index
+    order = np.lexsort((found.variant_index, -strength(found.z), analysis))
+    if limit is None or not len(order):
+        return order
+    grouped = analysis[order]
+    starts = np.flatnonzero(np.r_[True, grouped[1:] != grouped[:-1]])
+    sizes = np.diff(np.r_[starts, len(order)])
+    within = np.arange(len(order)) - np.repeat(starts, sizes)
+    return order[within < limit]
+
+
 def rank_top_hits(found: Associations, *, limit: int | None, rank: Rank) -> Associations:
     """`found`, a record in genomic order, ordered and limited as `rank` says (`Rank`), with
     `truncated` saying whether the limit left any hit out.
@@ -71,15 +87,8 @@ def rank_top_hits(found: Associations, *, limit: int | None, rank: Rank) -> Asso
     if rank == "genome":
         kept = found.head(limit)
         return replace(kept, truncated=kept.count < found.count)
-    analysis = found.analysis_index
-    order = np.lexsort((found.variant_index, -strength(found.z), analysis))
-    if limit is None:
-        return replace(found.take(order), truncated=False)
-    grouped = analysis[order]
-    starts = np.flatnonzero(np.r_[True, grouped[1:] != grouped[:-1]]) if len(order) else order
-    sizes = np.diff(np.r_[starts, len(order)])
-    within = np.arange(len(order)) - np.repeat(starts, sizes)
-    return replace(found.take(order[within < limit]), truncated=bool((sizes > limit).any()))
+    rows = strongest_first(found, limit)
+    return replace(found.take(rows), truncated=len(rows) < found.count)
 
 
 #: The allele columns a resolved row is ordered by, after its chromosome and position, by the

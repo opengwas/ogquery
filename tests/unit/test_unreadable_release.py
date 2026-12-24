@@ -87,7 +87,8 @@ def test_a_damaged_association_chunk_is_unreadable(release: Path) -> None:
 
 
 def test_a_chunk_that_will_not_decompress_is_unreadable(release: Path) -> None:
-    """Bytes inside a shard, which no checksum covers: Blosc refuses them (a RuntimeError)."""
+    """Bytes inside a shard, which no checksum covers: Blosc refuses them (a RuntimeError,
+    which numcodecs 0.18 raises as its subclass `DecodeError`)."""
     chunk = release / "data.zarr/z/c/0/0"
     data = bytearray(chunk.read_bytes())
     for at in range(20, 60):
@@ -96,7 +97,7 @@ def test_a_chunk_that_will_not_decompress_is_unreadable(release: Path) -> None:
     query = open_query(release)
     with pytest.raises(UnreadableRelease) as raised:
         query.analysis(FIRST_ANALYSIS)
-    assert type(raised.value.__cause__) is RuntimeError
+    assert isinstance(raised.value.__cause__, RuntimeError)
     assert "data.zarr/z/c/0/0" in _posix(raised.value)
 
 

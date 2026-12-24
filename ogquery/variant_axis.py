@@ -1128,6 +1128,18 @@ class VariantAxis:
             alids[slot] = record.cpra if isinstance(record, CpraVariantRecord) else record.alid
         return _identity_of(alids, cpra=self._cpra)
 
+    def loci_by_indices(
+        self, variant_index: np.ndarray, *, expect_space: IndexSpace
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """`identity_by_indices`'s `chromosome` and `position` alone: from the position sidecar,
+        with no key read or parsed, where the release has one (#84)."""
+        require_space(self.index_space, expect_space, "a variant index")
+        sidecar = self.position_sidecar
+        if sidecar is not None:
+            return sidecar.loci(variant_index, expect_space=self.index_space)
+        identity = self.identity_by_indices(variant_index, expect_space=self.index_space)
+        return identity["chromosome"], identity["position"]
+
     def all(self) -> list[AnyVariantRecord]:
         """Every row, every column, in ``variant_index`` order (`records`, materialised)."""
         return list(self.records())

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import chain
 from types import MappingProxyType
@@ -24,6 +24,7 @@ from ogquery.stats import clears_cutoff
 from ogquery.top_hits import (
     ANCESTRY_STORE_ENTRY_KEYS,
     CLUMPS_KB,
+    CLUMPS_THRESHOLD,
     CLUMPS_UNASSIGNED_AS,
     CLUMPS_WRITTEN_KB,
     MT_STORES,
@@ -266,7 +267,8 @@ def _result(
     )
 
 
-def _stored_configuration(entry: Mapping[str, Any], kb: float) -> ClumpConfiguration:
+def stored_configuration(entry: Mapping[str, Any], kb: float) -> ClumpConfiguration:
+    """What the rows clumped by a recorded LD resource were clumped with."""
     return ClumpConfiguration(
         entry["name"], entry["kind"], entry["format_version"], entry["samples_sha256"],
         entry["provenance_sha256"], float(entry["r2"]), kb,
@@ -370,7 +372,7 @@ def _read_stored_clumps(
     held: Sequence[TierClumps],
     *,
     writer_order: np.ndarray | None,
-    identity: Mapping[str, np.ndarray],
+    loci: tuple[np.ndarray, np.ndarray],
     ancestry: str,
     kb: int,
     reference_assembly: str,
@@ -397,15 +399,18 @@ def _read_stored_clumps(
         if np.any(lead != NOT_CLUMPED) or np.any(codes != REncoding.reserved_code):
             raise MalformedClumps(f"{where}: stored Clumps without an LD Store for {ancestry!r}")
         return None
-    chromosomes, positions = identity["chromosome"], identity["position"]
+    chromosomes, positions = loci
     if writer_order is not None:
         chromosomes, positions = chromosomes[writer_order], positions[writer_order]
     _check_stored_rows(rows, lead, codes, chromosomes, positions, kb, where)
-    r, configurations = _decode_stored_rows(entries, lead, codes, chromosomes, kb, where)
-    answer = _result(rows, lead, r, "stored", configurations)
+    r = np.full(len(lead), np.nan)
+    configurations = np.full(len(lead), None, dtype=object)
+    for mask, configuration in _decode_stored_rows(entries, lead, codes, r, chromosomes, kb, where):
+        configurations[mask] = configuration
+    answer = _result(rows, lead, r, "stored", tuple(configurations))
     return _StoredClumps(
         answer if writer_order is None else answer._take(np.argsort(writer_order)),
-        {chrom: _stored_configuration(entry, kb) for chrom, entry in entries.items()},
+        {chrom: stored_configuration(entry, kb) for chrom, entry in entries.items()},
     )
 
 
@@ -450,14 +455,17 @@ def _check_stored_rows(
 
 
 def _decode_stored_rows(
-    entries: Mapping[str, Mapping[str, Any]], lead: np.ndarray, codes: np.ndarray,
-    chromosomes: np.ndarray, kb: int, where: str,
-) -> tuple[np.ndarray, tuple[ClumpConfiguration | None, ...]]:
-    r = np.full(len(lead), np.nan)
-    configurations: list[ClumpConfiguration | None] = [None] * len(lead)
+    entries: Mapping[str, Mapping[str, Any]], lead: np.ndarray, codes: np.ndarray, r: np.ndarray,
+    chromosomes: np.ndarray, kb: int, where: str, within: np.ndarray | None = None,
+) -> Iterator[tuple[np.ndarray, ClumpConfiguration]]:
+    """Judge the r codes of the rows clumped by `entries`, one ancestry's stores, and decode them
+    into `r`; for each store, the mask of its rows and its configuration. `within` masks that
+    ancestry's rows, all of them by default."""
     haploid = np.isin(chromosomes, list(_HAPLOID_STORES))
     primary = entries[""]
     for chrom, mask in (("", ~haploid), *((name, chromosomes == name) for name in _HAPLOID_STORES)):
+        if within is not None:
+            mask = mask & within
         clumped = np.flatnonzero(mask & (lead >= 0))
         entry = entries.get(chrom)
         if entry is None:
@@ -468,9 +476,7 @@ def _decode_stored_rows(
             continue
         if entry["r_scale"] != primary["r_scale"] or not REncoding.admits(entry["r_scale"]):
             raise MalformedClumps(f"{where}: stored Clumps have an invalid r scale")
-        configuration = _stored_configuration(entry, kb)
-        for index in np.flatnonzero(mask):
-            configurations[index] = configuration
+        configuration = stored_configuration(entry, kb)
         encoding = REncoding(entry["r_scale"])
         try:
             r[clumped] = encoding.dequantise(codes[clumped])
@@ -483,7 +489,127 @@ def _decode_stored_rows(
             raise MalformedClumps(
                 f"{where}: a stored member's r² must exceed the LD Store's r2 {configuration.r2}"
             )
-    return r, tuple(configurations)
+        yield mask, configuration
+
+
+class StoredLeads(NamedTuple):
+    """The Clump Leads of a run of adjacent Analyses, read from their stored Clumps together
+    (`read_stored_leads`). `leads` are association rows, nothing derived from them, and `sizes`
+    each one's clump's size. `counts` holds, by `COUNTS` name, one number for each Analysis."""
+
+    leads: Associations
+    sizes: np.ndarray
+    counts: dict[str, np.ndarray]
+
+
+#: What a clumped answer counts of an Analysis's hits: all of them, its leads, and those no clump
+#: holds, by marker.
+COUNTS = ("hits", "leads", *CLUMP_MARKERS.values())
+
+
+def judged_stores(
+    attribute: Mapping[str, Any], reference_assembly: str, where: str,
+) -> dict[str, dict[str, Mapping[str, Any]]]:
+    """Every ancestry's LD resources that stored Clumps record, by chromosome class (`""`, `Y`,
+    `MT`), each judged as reading its rows judges it (`_stored_entries`): one lacking a field is
+    `MalformedClumps`, never a resource that merely differs from the one a request names."""
+    named = {ancestry for key in ("ld_stores", *_HAPLOID_STORES.values())
+             for ancestry in attribute.get(key) or {}}
+    return {
+        ancestry: _stored_entries(attribute, ancestry, reference_assembly, where)
+        for ancestry in sorted(named)
+    }
+
+
+def read_stored_leads(
+    query: _StoreQueryBase,
+    run: range,
+    ancestries: Sequence[str | None],
+    *,
+    threshold: float,
+    observed_only: bool,
+) -> StoredLeads:
+    """The stored Clumps' leads at `threshold`, for `run`, adjacent Analyses clumped as
+    `ancestries`, None for one not asked for, whose rows are dropped before anything is judged or
+    counted: what `top_hits(clump=True)` answers of each, its leads kept and the rest counted,
+    without a Python step for each hit (#84).
+
+    Every slice is read once for the whole run and judged by the checks one Analysis's is
+    (`_check_stored_rows`, `_decode_stored_rows`)."""
+    where = f"{query.store.path}, Analyses {run.start}-{run.stop - 1}"
+    tiers = [tiers.clumps_tier() for tiers in query._clump_tiers()]
+    held, recorded = _held_clumps(
+        [None if t is None else t.clumps(run, expect_space=query.analysis_space) for t in tiers],
+        where,
+    )
+    assert recorded is not None, "a run is read once its release's Clumps are found (`recorded`)"
+    rows = query._top_hits_associations.unscored(  # type: ignore[attr-defined]
+        query, analyses=run, threshold=CLUMPS_THRESHOLD,
+    )
+    lead = np.concatenate([part.lead for part in held])
+    codes = np.concatenate([part.r for part in held])
+    order = query._clump_writer_order(rows)
+    if order is not None:
+        rows = rows.take(order)
+    # Each component's Clumps are its tier's, by Analysis: joined, as the writer numbered them.
+    owner = np.concatenate([
+        np.repeat(np.arange(len(run)), np.diff(tier.offsets()[run.start : run.stop + 1]))
+        for tier in tiers if tier is not None
+    ])
+    if len(held) > 1:
+        joined = np.argsort(owner, kind="stable")
+        lead, codes, owner = lead[joined], codes[joined], owner[joined]
+    if not np.array_equal(owner, rows.analysis_index - run.start):
+        raise MalformedClumps(
+            f"{where}: stored Clumps and Top-Hit associations have different lengths"
+        )
+    asked = np.array([ancestry is not None for ancestry in ancestries])
+    if not asked.all():  # whole Analyses, and an Analysis's offsets address its own slice
+        within = np.flatnonzero(asked[owner])
+        rows, lead, codes, owner = rows.take(within), lead[within], codes[within], owner[within]
+    sizes = np.bincount(owner, minlength=len(run))
+    if np.any(lead >= sizes[owner]):
+        raise MalformedClumps(f"{where}: stored Clumps lead offsets or markers are out of range")
+    clumped = lead >= 0
+    # An Analysis's offsets address its own slice: moved to the run's.
+    lead = np.where(clumped, lead + (np.cumsum(sizes) - sizes)[owner], lead).astype(np.int64)
+    chromosomes, positions = query._variant_axis.loci_by_indices(
+        rows.variant_index, expect_space=query.variant_space
+    )
+    _check_stored_rows(rows, lead, codes, chromosomes, positions, recorded.kb, where)
+    clumped_as = np.array([ancestry or "" for ancestry in ancestries])[owner]
+    r = np.full(len(lead), np.nan)
+    assembly = query.store.manifest.reference_assembly
+    for ancestry in sorted({ancestry for ancestry in ancestries if ancestry is not None}):
+        entries = _stored_entries(held[0].attribute, ancestry, assembly, where)
+        if any(_stored_entries(part.attribute, ancestry, assembly, where) != entries
+               for part in held[1:]):
+            raise MalformedClumps(
+                f"{where}: stored Clumps configurations disagree across components"
+            )
+        for _ in _decode_stored_rows(entries, lead, codes, r, chromosomes, recorded.kb, where,
+                                     within=clumped_as == ancestry):
+            pass
+    kept = np.ones(len(lead), dtype=bool)
+    if threshold < CLUMPS_THRESHOLD:
+        # Every hit's lead is stronger than the hit, so it stays wherever a member does
+        # (`ClumpedTopHits.at_threshold`).
+        kept = clears_cutoff(rows.z, threshold)
+        if np.any(kept & clumped & ~kept[np.where(clumped, lead, 0)]):
+            raise MalformedClumps(f"{where}: a stored clump's lead is weaker than its member")
+    if observed_only:
+        kept &= rows.status != Status.IMPUTED
+    leads = np.flatnonzero(kept & (lead == np.arange(len(lead))))
+
+    def count(which: np.ndarray) -> np.ndarray:
+        return np.bincount(owner[which], minlength=len(run))
+
+    return StoredLeads(
+        rows.take(leads),
+        np.bincount(lead[kept & clumped], minlength=len(lead))[leads],
+        {"hits": count(kept), "leads": count(leads),
+         **{name: count(kept & (lead == marker)) for marker, name in CLUMP_MARKERS.items()}},
+    )
 
 
 @dataclass(frozen=True)
@@ -532,11 +658,11 @@ class TopHitClumper:
         unassigned_as = None if recorded is None else recorded.unassigned_as
         ancestry = assigned or (unassigned_as or "")
         kb = CLUMPS_KB if recorded is None else recorded.kb
-        identity = self.axis.identity_by_indices(
-            associations.variant_index, expect_space=self.axis.index_space,
-        )
         stored = _read_stored_clumps(
-            associations, held, writer_order=writer_order, identity=identity,
+            associations, held, writer_order=writer_order,
+            loci=self.axis.loci_by_indices(
+                associations.variant_index, expect_space=self.axis.index_space,
+            ),
             ancestry=ancestry, kb=kb,
             reference_assembly=self.release.manifest.reference_assembly, where=where,
         ) if whole else None
@@ -576,6 +702,9 @@ class TopHitClumper:
             chrom: request.configuration for chrom, request in requests.items()
         }:
             return stored.result
+        identity = self.axis.identity_by_indices(
+            associations.variant_index, expect_space=self.axis.index_space,
+        )
         return self._compute(associations, identity, requests)
 
     def _uses_stored_settings(self, stored: _StoredClumps) -> bool:
@@ -607,14 +736,11 @@ class TopHitClumper:
             t_far = store.t_far if held is None else store.t_far_of(held.chromosome)
             r2 = t_far if self.options.r2 is None else self.options.r2
             kb = stored_kb if self.options.kb is None else self.options.kb
-            provenance = json.dumps(
-                record, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
-            )
             panel = record["panel"]
             samples = panel["samples_sha256"] if held is None else held.samples_sha256
             configuration = ClumpConfiguration(
                 panel["id"], store.kind, record["format_version"], samples,
-                hashlib.sha256(provenance.encode("utf-8")).hexdigest(), r2, kb,
+                provenance_sha256(record), r2, kb,
             )
             self._requests[key] = _LDRequest(
                 store, configuration, REncoding.of(record["encoding"]),
@@ -677,6 +803,14 @@ class TopHitClumper:
         r = np.full(len(eligible), np.nan)
         r[present] = request.encoding.dequantise(request.encoding.quantise(found.r * sign))
         return lead, r
+
+
+def provenance_sha256(record: Mapping[str, Any]) -> str:
+    """The digest stored Clumps name an LD resource by: its provenance record's, as sorted JSON."""
+    text = json.dumps(
+        record, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+    )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _held_haploid(store: LDStore) -> dict[str, ChromosomeSamples]:

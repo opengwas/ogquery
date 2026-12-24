@@ -7,6 +7,7 @@ the same functions the queries judge one by (`limits_of` supplies them from a re
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
@@ -72,6 +73,18 @@ class Window:
 
     kb: float
     bp: float | None = None
+
+
+def default_window(wanted_kb: float, far_bp: int) -> Window:
+    """A default window: `wanted_kb`, or the store's reach where that is less. The reach is
+    far_bp to the bp, and its kb the nearest float at or below far_bp / 1,000, which is what the
+    Data API reports (owner, 13 Dec 2026: a default is capped, a given kb refused)."""
+    if float(wanted_kb) * 1000 <= far_bp:
+        return Window(float(wanted_kb), float(wanted_kb) * 1000)
+    kb = far_bp / 1000
+    while kb * 1000 > far_bp:
+        kb = math.nextafter(kb, 0.0)
+    return Window(kb, float(far_bp))
 
 
 def _judged(limits: Limits, *, r2: float, window: Window, t_far: float, store: str) -> Decision:

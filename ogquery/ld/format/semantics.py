@@ -8,6 +8,7 @@ store's recorded numbers: t_far and the distances it measured (ld-store §7). Th
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -132,6 +133,10 @@ class RefusalReason(StrEnum):
     """A variant spelt on Y inside one of Y's pseudoautosomal regions on GRCh38, whose variants
     are held on X: a spelling error, whatever the store (`ogquery.ld.operations`; ogquery#80)."""
 
+    LD_RESOURCE_REQUIRED = "ld_resource_required"
+    """Clumped top hits of Analyses the release's stored Clumps do not answer, with no LD resource
+    to clump them in (`ogquery.clumped`; ogquery#84). `Refusal.analyses` names them."""
+
 
 class Refusal(Exception):
     """A request the LD Store declines rather than answer approximately (ld-store §9).
@@ -139,6 +144,8 @@ class Refusal(Exception):
     It carries its `reason`; for a limit refusal, `limit` names the recorded limit crossed,
     `limit_value` its value, `requested` the request's value in the same unit, and `chromosome`
     the restricted chromosome whose own limit applied. All four are None for an invalid request.
+    `analyses`, empty for every other reason, maps each Analysis that needs an LD resource to its
+    Assigned Ancestry, "" for an Unassigned one.
     It is never replaced by a partial or approximate answer: that is the wrong answer that looks
     like a right one (ADR 0087).
     """
@@ -152,6 +159,7 @@ class Refusal(Exception):
         limit_value: float | int | None = None,
         requested: float | int | None = None,
         chromosome: str | None = None,
+        analyses: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__(f"refused ({reason.value}): {detail}")
         self.reason = reason
@@ -160,6 +168,7 @@ class Refusal(Exception):
         self.limit_value = limit_value
         self.requested = requested
         self.chromosome = chromosome
+        self.analyses = dict(analyses or {})
 
 
 class InputError(ValueError):

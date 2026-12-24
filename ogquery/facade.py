@@ -154,7 +154,7 @@ def _require_tier_mask(tier: TopHitTier, mask_name: str | None, source: str) -> 
 
 def _ragged_tier_record(
     tier: TopHitTier,
-    analysis_index: int | None,
+    analysis_index: int | range | None,
     csr: RaggedCSRReader,
     *,
     source: str,
@@ -376,7 +376,7 @@ def _ragged_top_hits(
     reader: CsrReader,
     csr: RaggedCSRReader,
     threshold: float,
-    analysis_index: int | None,
+    analysis_index: int | range | None,
     *,
     observed_only: bool,
     source: str,
@@ -396,6 +396,8 @@ def _ragged_top_hits(
         stored, tier = chosen
         record = _ragged_tier_record(tier, analysis_index, csr, source=source)
         return _at_threshold(record, threshold, stored).observed_only(observed_only)
+    if isinstance(analysis_index, range):
+        raise ValueError("a run of Analyses is read from a stored tier, never scanned")
     region = None if analysis_index is None else Cells.analysis(analysis_index)
     positions = _scan_csr_hits(reader, region, threshold)
     if len(positions) == 0:
@@ -851,16 +853,21 @@ class _StoreQueryBase:
         self,
         *,
         analysis_id: str | None = None,
+        analyses: range | None = None,
         threshold: float,
         observed_only: bool = False,
     ) -> Associations:
-        """Every hit at `threshold`, in genomic order, `observed_only` applied (`top_hits`)."""
+        """Every hit at `threshold`, in genomic order, `observed_only` applied (`top_hits`): of
+        one Analysis, of a run of adjacent ones by index (`analyses`, which a stored tier
+        answers as one slice; #84), or of them all."""
         raise NotImplementedError
 
     def _clump_tiers(self) -> tuple[TopHitTiers, ...]:
         return (self._top_hits,)
 
     def _clump_writer_order(self, rows: Associations) -> np.ndarray | None:
+        """The order the writer of the stored Clumps numbered each Analysis's rows in, None for
+        the genomic order `rows` are in."""
         return None
 
     def _clumped_top_hits(
@@ -1197,6 +1204,7 @@ class StoreQuery(_StoreQueryBase):
         self,
         *,
         analysis_id: str | None = None,
+        analyses: range | None = None,
         threshold: float = 5e-8,
         observed_only: bool = False,
     ) -> Associations:
@@ -1208,10 +1216,10 @@ class StoreQuery(_StoreQueryBase):
         `analysis_id` raises `UnknownAnalysisError`. A tier without per-Analysis offsets
         still answers one Analysis, by filtering its rows.
         """
-        analysis_index = self._optional_analysis_index(analysis_id)
+        asked = analyses if analyses is not None else self._optional_analysis_index(analysis_id)
         stored, tier = self._top_hits.require_at_or_above(threshold)
         record = self._top_hit_record(
-            tier, tier.read(analysis_index, expect_space=tier.index_space)
+            tier, tier.read(asked, expect_space=tier.index_space)
         )
         return _at_threshold(record, threshold, stored).observed_only(observed_only)
 
@@ -1434,6 +1442,7 @@ class RaggedStoreQuery(_StoreQueryBase):
         self,
         *,
         analysis_id: str | None = None,
+        analyses: range | None = None,
         threshold: float = 5e-8,
         observed_only: bool = False,
     ) -> Associations:
@@ -1451,7 +1460,7 @@ class RaggedStoreQuery(_StoreQueryBase):
             self._hit_reader,
             self._csr,
             threshold,
-            self._optional_analysis_index(analysis_id),
+            analyses if analyses is not None else self._optional_analysis_index(analysis_id),
             observed_only=observed_only,
             source=f"Top-Hit Index of {self.store.path}",
         )
@@ -1699,8 +1708,9 @@ class HybridStoreQuery(_StoreQueryBase):
         return (self._dense._top_hits, self._top_hits)
 
     def _clump_writer_order(self, rows: Associations) -> np.ndarray:
+        """Each Analysis's Dense Component rows, then its Overflow's."""
         on_panel, _ = self._panel_split(rows.variant_index)
-        return np.concatenate((np.flatnonzero(on_panel), np.flatnonzero(~on_panel)))
+        return np.lexsort((~on_panel, rows.analysis_index))
 
     # ── public query surface ─────────────────────────────────────────────────
     @_reading
@@ -1827,6 +1837,7 @@ class HybridStoreQuery(_StoreQueryBase):
         self,
         *,
         analysis_id: str | None = None,
+        analyses: range | None = None,
         threshold: float = 5e-8,
         observed_only: bool = False,
     ) -> Associations:
@@ -1838,12 +1849,13 @@ class HybridStoreQuery(_StoreQueryBase):
         part of the answer (#483). The Overflow reads its own tier at or above the
         threshold, cut, or scans when it has none.
         """
-        analysis_index = self._optional_analysis_index(analysis_id)
+        asked = analyses if analyses is not None else self._optional_analysis_index(analysis_id)
         # Unscored: `top_hits` limits the merged rows, and an Analysis's sample_size is judged
         # only for the rows returned (`_with_scores`).
         dense = self._dense._top_hits_associations.unscored(  # type: ignore[attr-defined]
             self._dense,
             analysis_id=analysis_id,
+            analyses=analyses,
             threshold=threshold,
             observed_only=observed_only,
         )
@@ -1852,7 +1864,7 @@ class HybridStoreQuery(_StoreQueryBase):
             self._overflow,
             self._csr,
             threshold,
-            analysis_index,
+            asked,
             observed_only=False,
             source=f"Ragged Overflow Top-Hit Index of {self.store.path}",
         )

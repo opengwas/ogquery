@@ -50,7 +50,14 @@ from ogquery.ld.format import SORTED_FORM, InputError, Refusal, RefusalReason
 from ogquery.ld.query import clumping
 from ogquery.ld.query import proxies as proxies_query
 from ogquery.ld.query.ldstore import PROXIES_KB, LDStore
-from ogquery.ld.query.requests import Limits, Window, judge_chromosomes, limits_of, window_of
+from ogquery.ld.query.requests import (
+    Limits,
+    Window,
+    default_window,
+    judge_chromosomes,
+    limits_of,
+    window_of,
+)
 from ogquery.ld.store.tables import CpraVariants
 from ogquery.top_hits import CLUMPS_KB
 
@@ -270,8 +277,8 @@ def resolve(request: Request, limits: Limits) -> Resolved:
     if operation in ("matrix", "reflookup"):
         return Resolved(operation, request.variants, not_held, fill=request.fill)
     if request.kb is None:
-        kb, bp = _default_window(CLUMPS_KB if operation == "clump" else PROXIES_KB, limits.far_bp)
-        window, kb_source = Window(kb, bp), "default"
+        wanted = CLUMPS_KB if operation == "clump" else PROXIES_KB
+        window, kb_source = default_window(wanted, limits.far_bp), "default"
     else:
         window, kb_source = Window(request.kb), "user"
     window_bp = window_of(
@@ -333,18 +340,6 @@ def _judge_scores(request: Request) -> None:
     values = np.asarray(scores, dtype=np.float64)
     if not (np.isfinite(values).all() and (values >= 0).all()):
         raise Refusal(RefusalReason.INVALID, "a score must be finite and ≥ 0 (|z| or −log10 p)")
-
-
-def _default_window(wanted_kb: float, far_bp: int) -> tuple[float, float]:
-    """A default window, (kb, bp): `wanted_kb`, or the store's reach where that is less. The
-    reach is far_bp to the bp, and its kb the nearest float at or below far_bp / 1,000, which is
-    what the Data API reports (owner, 13 Dec 2026: a default is capped, a given kb refused)."""
-    if float(wanted_kb) * 1000 <= far_bp:
-        return float(wanted_kb), float(wanted_kb) * 1000
-    kb = far_bp / 1000
-    while kb * 1000 > far_bp:
-        kb = math.nextafter(kb, 0.0)
-    return kb, float(far_bp)
 
 
 # -- answer -----------------------------------------------------------------------------------
