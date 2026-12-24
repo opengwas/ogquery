@@ -22,6 +22,7 @@ from clumped_cases import CASES, EXPECTED, RECORDED, Case, ld_resource, release
 
 import ogquery.ld
 from ogquery import clumped
+from ogquery.digests import CROSS_MACHINE_RTOL
 from ogquery.ld import Refusal
 from ogquery.release import open_release
 
@@ -49,6 +50,14 @@ def plain(value: Any) -> Any:
     """A cell as the API's JSON holds it: NaN, and the Store's missing marker, are null there."""
     value = value.item() if isinstance(value, np.generic) else value
     return None if value == "." or (isinstance(value, float) and math.isnan(value)) else value
+
+
+def same(key: str, ours: Any, theirs: Any) -> bool:
+    """Whether a cell is the API's: `pval` and `log10_p` within `CROSS_MACHINE_RTOL`, since
+    `expected.json` was written on another machine; every other value exactly."""
+    if key in ("pval", "log10_p") and ours is not None and theirs is not None:
+        return math.isclose(ours, theirs, rel_tol=CROSS_MACHINE_RTOL)
+    return bool(ours == theirs)
 
 
 def ask(case: Case, path: Path, store: Any) -> dict[str, Any]:
@@ -101,7 +110,8 @@ def test_the_answer_is_the_data_apis(
     assert "rows" in got, got
     assert len(got["rows"]) == len(expected["rows"])
     for row, theirs in zip(got["rows"], expected["rows"], strict=True):
-        assert row == {key: theirs[key] for key in row}
+        assert row.keys() <= theirs.keys()
+        assert [key for key in row if not same(key, row[key], theirs[key])] == []
         # The API names the row's release, and gives a column the layout does not store as null.
         assert {key for key in theirs.keys() - row.keys() if theirs[key] is not None} == {
             "store_id", "release_id"}
