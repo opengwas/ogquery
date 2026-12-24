@@ -43,9 +43,8 @@ NO_GENOTYPE_EXTRA = (
 
 @pytest.fixture(scope="session")
 def genotype_store(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The Test Panel's Genotype Store, placed once for the session beside the inputs it pins,
-    whose mtimes it records (`genotype_answers.place`): an open refuses a changed one, and a
-    checkout keeps none. No test reads `data/` in place: it may not change a byte there."""
+    """The Test Panel's Genotype Store, placed once for the session beside the inputs it pins
+    (`genotype_answers.place`). No test reads `data/` in place: it may not change a byte there."""
     import genotype_answers
 
     return genotype_answers.place(tmp_path_factory.mktemp("genotype-store"))

@@ -111,8 +111,6 @@ def write_store(
     shutil.copytree(TEST_STORE, store)
     for name in ("variants", "genotypes"):
         shutil.rmtree(store / name)
-    for name in ("pgen", "psam", "pvar"):  # fixed mtimes: an open refuses a changed one
-        os.utime(tree / f"panel.{name}", ns=(1_795_726_371_000_000_000,) * 2)
     _write_variants(store, chrom, positions, identities)
     _write_arrays(store, identities, dosages)
     document = json.loads((store / "zarr.json").read_text(encoding="utf-8"))

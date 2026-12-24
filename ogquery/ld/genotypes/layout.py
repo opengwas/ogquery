@@ -70,6 +70,12 @@ ARRAYS = {
 
 
 def check_input(root: Path, pin: dict[str, Any], *, hashes: bool = False) -> Path:
+    """The pinned input's path, once it is there at its recorded size and, with ``hashes``, its
+    recorded SHA-256.
+
+    An open asks the size alone. The recorded `mtime_ns` is not compared: a copy, a download or an
+    install changes it and not the content. Whoever copies the files checks their SHA-256
+    (opengwas/ogquery#63; ADR 0002, amended)."""
     path = root / str(pin["path"])
     try:
         stat = path.stat()
@@ -77,9 +83,8 @@ def check_input(root: Path, pin: dict[str, Any], *, hashes: bool = False) -> Pat
         raise InputError(
             f"{path}: recorded genotype input is missing or unreadable: {missing}"
         ) from missing
-    for key, actual in (("size", stat.st_size), ("mtime_ns", stat.st_mtime_ns)):
-        if actual != pin[key]:
-            raise InputError(f"{path}: {key} changed: recorded {pin[key]}, found {actual}")
+    if stat.st_size != pin["size"]:
+        raise InputError(f"{path}: size changed: recorded {pin['size']}, found {stat.st_size}")
     if hashes and layout.file_sha256(path) != pin["sha256"]:
         raise InputError(f"{path}: SHA-256 changed from the recorded genotype input hash")
     return path

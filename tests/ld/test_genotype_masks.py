@@ -24,7 +24,6 @@ far floor. Y's recorded t_far is 0.2 (far floor 229, since (229/511)² = 0.2008)
 from __future__ import annotations
 
 import json
-import os
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
@@ -83,8 +82,6 @@ def _fileset(tree: Path, name: str, dosages: npt.NDArray[np.float64]) -> None:
         encoding="utf-8",
     )
     (tree / f"{name}.pvar").write_text("#CHROM\tPOS\tID\tREF\tALT\n", encoding="utf-8")
-    for ext in ("pgen", "psam", "pvar"):  # fixed mtimes: an open refuses a changed one
-        os.utime(tree / f"{name}.{ext}", ns=(1_795_726_371_000_000_000,) * 2)
 
 
 def _write_variants(

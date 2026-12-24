@@ -586,7 +586,7 @@ def test_ancestry_passes_over_a_genotype_store(
 ) -> None:
     """The LD Store and the Genotype Store are both EUR, and a Genotype Store is no candidate:
     `--ancestry EUR` is the LD Store, as the registry's rule picks an `ld_store`."""
-    import genotype_answers  # tests/ld's: a copy beside the inputs it pins, their mtimes kept
+    import genotype_answers  # tests/ld's: a copy beside the inputs it pins
 
     directory = _place(tmp_path / "root", ld={"ld/test-EUR.store": LD_TEST_STORE})
     genotype_answers.place(directory / "genotypes")
