@@ -300,6 +300,22 @@ class PositionSidecar(SpaceBound):
         held = (at >= 0) & (at < len(labels)) & (rows < (offsets[-1] if offsets.size else 0))
         return [labels[k] if ok else None for k, ok in zip(at.tolist(), held.tolist(), strict=True)]
 
+    def loci(
+        self, rows: np.ndarray, *, expect_space: IndexSpace | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Each row's chromosome (str) and position (int64), as arrays: `placements` for many
+        rows. A row the sidecar does not hold is refused (`ValueError`). `expect_space` is the
+        rows', required once bound (`SpaceBound`)."""
+        self._require_bound(expect_space, "a variant row")
+        rows = np.asarray(rows, dtype=np.int64)
+        offsets = np.asarray(self.offsets, dtype=np.int64)
+        held = (rows >= offsets[0]) & (rows < min(int(offsets[-1]), self.n_rows))
+        if not held.all():
+            raise ValueError(f"no variant row at index {int(rows[~held][0])}")
+        at = np.searchsorted(offsets, rows, side="right") - 1
+        positions = np.asarray(self.positions[rows], dtype=np.int64)
+        return np.asarray(self.labels, dtype=np.str_)[at], positions
+
     def placements(
         self, rows: np.ndarray | Sequence[int], *, expect_space: IndexSpace | None = None
     ) -> list[tuple[str | None, int | None]]:

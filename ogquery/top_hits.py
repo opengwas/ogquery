@@ -390,6 +390,9 @@ class TopHitTier:
         # Whether the release's manifest declares this tier's Clumps (spec §2, §18.1):
         # `TopHitTiers` reads it from the manifest it was opened with.
         self.clumps_declared = clumps_declared
+        self._offsets: np.ndarray | None = None
+        # The Clumps' arrays and attribute, once found well formed (`clumps`).
+        self._clumps: TierClumps | None = None
 
     def _array(self, name: str) -> zarr.Array | None:
         """The tier's array `name`, or None when this index predates it."""
@@ -429,14 +432,23 @@ class TopHitTier:
         """Whether an Analysis's slice can be addressed by offset (older indexes cannot)."""
         return self.has("analysis_offsets")
 
-    def _bounds(self, analysis_index: int | None) -> tuple[int, int]:
+    def offsets(self) -> np.ndarray:
+        """Where each Analysis's rows start, and the last one's end (int64): the tier's
+        `analysis_offsets`, read whole once, a few KB, and kept as its arrays are (#84)."""
+        if self._offsets is None:
+            self._offsets = np.asarray(self._required("analysis_offsets")[:]).astype(np.int64)
+        return self._offsets
+
+    def _bounds(self, analysis_index: int | range | None) -> tuple[int, int]:
+        """The rows of an Analysis, or of a `range` of adjacent ones, which are one slice."""
         if analysis_index is None:
             return 0, int(self._required("z").shape[0])
-        offsets = self._required("analysis_offsets")
-        if analysis_index < 0 or analysis_index + 1 >= int(offsets.shape[0]):
+        run = analysis_index
+        first, stop = (run.start, run.stop) if isinstance(run, range) else (run, run + 1)
+        offsets = self.offsets()
+        if first < 0 or stop >= len(offsets):
             return 0, 0
-        pair = offsets[analysis_index : analysis_index + 2]
-        return int(pair[0]), int(pair[1])
+        return int(offsets[first]), int(offsets[stop])
 
     def _read(self, name: str, bounds: tuple[int, int], dtype: str) -> np.ndarray:
         """One array's rows `bounds`: a whole tier's by band, on forked workers
@@ -459,7 +471,7 @@ class TopHitTier:
         return self._read(name, bounds, dtype) if self.has(name) else None
 
     def _require_space(
-        self, analysis_index: int | None, expect_space: IndexSpace | None
+        self, analysis_index: int | range | None, expect_space: IndexSpace | None
     ) -> None:
         """A cached `analysis_index` is refused unless the space it came from is named and is
         this tier's; no index, nothing to scope."""
@@ -472,21 +484,36 @@ class TopHitTier:
 
     def clumps(
         self,
-        analysis_index: int | None = None,
+        analysis_index: int | range | None = None,
         *,
         expect_space: IndexSpace | None = None,
     ) -> TierClumps | None:
-        """The tier's stored Clumps, or one Analysis's slice of them; None where the release
-        neither declares them nor holds a `clumps/` group (spec §18.1, *Reading*).
+        """The tier's stored Clumps, or one Analysis's slice of them, or a `range` of adjacent
+        Analyses'; None where the release neither declares them nor holds a `clumps/` group
+        (spec §18.1, *Reading*).
 
         The release's declaration (`clumps_declared`, from its manifest's `clumps` entry)
         and the group must agree: a group the manifest does not declare, which an
         interrupted step leaves, is refused rather than read, and so is a declaration with
         no group. A group not laid out as §18.1 says is refused too, naming what is wrong
         (`clumps_configuration_problem`, `clumps_array_problems`,
-        `clumps_attribute_problem`). Every refusal is `MalformedClumps`.
+        `clumps_attribute_problem`). Every refusal is `MalformedClumps`. Clumps found well
+        formed are not judged again: like the tier's arrays, theirs stay open (#84).
         """
         self._require_space(analysis_index, expect_space)
+        if self._clumps is None:
+            self._clumps = self._opened_clumps()
+        if self._clumps is None:
+            return None
+        start, stop = self._bounds(analysis_index)
+        return TierClumps(
+            lead=np.asarray(self._clumps.lead[start:stop], dtype=np.int32),
+            r=np.asarray(self._clumps.r[start:stop], dtype=np.int16),
+            attribute=dict(self._clumps.attribute),
+        )
+
+    def _opened_clumps(self) -> TierClumps | None:
+        """The Clumps' arrays, opened and not read, and their attribute, judged as `clumps` says."""
         where = f"{self.group.path}/{CLUMPS_GROUP}"
         if not self.has_clumps():
             if self.clumps_declared:
@@ -501,11 +528,8 @@ class TopHitTier:
                 "that never finished, or Clumps left behind, which a reader never reads"
             )
         default = self._well_formed_clumps(where)
-        start, stop = self._bounds(analysis_index)
         return TierClumps(
-            lead=np.asarray(default["lead"][start:stop], dtype=np.int32),
-            r=np.asarray(default["r"][start:stop], dtype=np.int16),
-            attribute=dict(default.attrs[CLUMPS_ATTRIBUTE]),
+            lead=default["lead"], r=default["r"], attribute=dict(default.attrs[CLUMPS_ATTRIBUTE])
         )
 
     def _well_formed_clumps(self, where: str) -> Any:
@@ -529,12 +553,13 @@ class TopHitTier:
 
     def read(
         self,
-        analysis_index: int | None = None,
+        analysis_index: int | range | None = None,
         *,
         require: Iterable[str] = (),
         expect_space: IndexSpace | None = None,
     ) -> TierRows:
-        """The tier's rows, or one Analysis's slice of them.
+        """The tier's rows, or one Analysis's slice of them, or a `range` of adjacent Analyses'
+        (which needs `analysis_offsets`).
 
         An `analysis_index` outside the index addresses an empty slice. Naming an
         optional array in `require` makes its absence a KeyError rather than a
@@ -547,12 +572,14 @@ class TopHitTier:
             self._required(name)
         shared = _SHARED.get()
         tier = str(self.group.store_path)
-        if analysis_index is not None and not self.has_offsets and shared is not None:
+        if isinstance(analysis_index, range):
+            self._required("analysis_offsets")
+        elif analysis_index is not None and not self.has_offsets and shared is not None:
             # Under `sharing`: the Analysis's slice of the tier kept by Analysis, read alone.
             if not shared.has_slices(tier):
                 self.read(None, require=require)
             return shared.slice_rows(tier, int(analysis_index))
-        if analysis_index is not None and not self.has_offsets:
+        elif analysis_index is not None and not self.has_offsets:
             whole = self.read(None, require=require)
             keep = whole.analysis_index == analysis_index
             return TierRows(

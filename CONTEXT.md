@@ -146,6 +146,15 @@ far_bp, the chromosomes it holds, each one's own t_far, and those read from a re
 mask. The reader's own judgement (`ogquery.ld.query.requests`) works from the same Limits, so a
 request is judged by one copy of each rule, with or without the store open.
 
+**Clumped Top Hits**:
+The Clump Leads of some Analyses at a threshold, and how each Analysis was clumped, as the Data API
+answers them, from `ogquery.clumped` (ogquery#84). Each Analysis is *stored*, read from its
+release's stored Clumps because they were made with the settings and LD resource the request asks
+for, or *computed*, clumped on the fly in an LD resource the caller holds; with neither, the
+request is refused, naming the Analyses. Its public stages are `recorded`, `describe`, `plan` and
+`read`, and `answer` is the four composed.
+_Avoid_: clumped query, top-hits job (the API's).
+
 **Clean Install**:
 A fresh virtual environment into which `pip install ogquery` was run with source builds
 refused: it must hold ogquery, numpy, zarr, numcodecs and their own dependencies, and

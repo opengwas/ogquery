@@ -277,6 +277,17 @@ class PanelVariantAxis:
             raise ValueError(f"no variant row at index {outside}")
         return self._shared.identity_by_indices(shared, expect_space=self._shared.index_space)
 
+    def loci_by_indices(
+        self, variant_index: np.ndarray, *, expect_space: IndexSpace
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Each panel row's chromosome and position (`VariantAxis.loci_by_indices`)."""
+        require_space(self.index_space, expect_space, "a variant index")
+        shared = self._to_shared(variant_index)
+        if (shared < 0).any():
+            outside = int(np.asarray(variant_index).reshape(-1)[shared < 0][0])
+            raise ValueError(f"no variant row at index {outside}")
+        return self._shared.loci_by_indices(shared, expect_space=self._shared.index_space)
+
     def rsids_by_indices(
         self, variant_index: np.ndarray, *, expect_space: IndexSpace
     ) -> np.ndarray:
