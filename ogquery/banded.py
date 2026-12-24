@@ -211,6 +211,24 @@ def _abandon(pool: Any, workers: list[Any]) -> None:
             worker.join(REAP_WAIT)
 
 
+def _stop(pool: Any, workers: list[Any]) -> None:
+    """End `pool` before every band is read. `Pool.terminate` can kill a worker as it sends a
+    band, and the dead worker then holds the result queue's lock for ever, on which the pool's
+    own cleanup waits. The workers are killed here with that lock held, so none is sending; the
+    pool's threads then find it free, and end. A lock not had within `REAP_WAIT` seconds is
+    given up on, and the pool abandoned as one that lost a worker is (`_abandon`)."""
+    sending = pool._outqueue._wlock
+    held = sending.acquire(timeout=REAP_WAIT)
+    try:
+        _abandon(pool, workers)
+    finally:
+        if held:
+            sending.release()
+    if held:
+        for thread in (pool._worker_handler, pool._task_handler, pool._result_handler):
+            thread.join(REAP_WAIT)
+
+
 #: Bands a pool's workers may hold read and not yet taken, per worker (`window`).
 WINDOW_PER_WORKER = 2
 
@@ -274,8 +292,7 @@ def pooled(
         raise
     except BaseException:
         # A worker's error, or a caller that stopped early: the rest is not read.
-        pool.terminate()
-        pool.join()
+        _stop(pool, started)
         raise
     else:
         # Every band read: the workers end on their own, where `terminate` waits on the
