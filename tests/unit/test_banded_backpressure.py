@@ -119,3 +119,65 @@ def test_a_worker_killed_holding_the_result_lock_fails_the_read(
     assert not thread.is_alive(), "the cleanup waits on the lock the lost worker held"
     assert len(raised) == 1 and isinstance(raised[0], banded.WorkerLost), raised
     assert not [p for p in multiprocessing.active_children() if p.is_alive()]
+
+
+@needs_fork
+def test_a_read_stopped_as_a_worker_sends_its_band_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A band's error ends the read though another worker is sending its own band, holding the
+    result queue's lock. `Pool.terminate` killed a worker that began to send after the pool had
+    put its sentinel, and the pool's task thread then waited for ever on a lock no process held
+    (a CI job, opengwas/opengwasdb#599). That order is the one this read takes: the other
+    worker sends once the sentinel is in, and the task thread comes to the lock last."""
+    import multiprocessing.pool
+    import os
+    import threading
+
+    parent = os.getpid()
+    stopping = multiprocessing.get_context("fork").Event()
+    set_up = multiprocessing.pool.Pool._setup_queues  # type: ignore[attr-defined]
+
+    def ordered(pool: Any) -> None:
+        set_up(pool)
+        queue = pool._outqueue
+        put, send = queue.put, queue._writer.send_bytes
+
+        def putting(item: Any) -> None:
+            on_task_thread = "_handle_tasks" in threading.current_thread().name
+            if on_task_thread:
+                time.sleep(1.0)
+            put(item)
+            if os.getpid() == parent and not on_task_thread:
+                stopping.set()
+                time.sleep(0.3)
+
+        def sending(data: Any) -> None:  # called with the queue's lock held
+            if stopping.is_set():
+                time.sleep(2.0)
+            send(data)
+
+        queue.put, queue._writer.send_bytes = putting, sending
+
+    monkeypatch.setattr(multiprocessing.pool.Pool, "_setup_queues", ordered)
+
+    def read(band: tuple[int, int]) -> np.ndarray:
+        if band[0] == 0:
+            raise ValueError("this band fails")
+        stopping.wait(20)
+        return np.zeros(4)
+
+    raised: list[BaseException] = []
+
+    def walk() -> None:
+        try:
+            list(banded.pooled(read, [(i, i + 1) for i in range(12)], 2))
+        except BaseException as error:  # the assertion below names it
+            raised.append(error)
+
+    before = set(threading.enumerate())  # another test's lost pool leaves its threads
+    thread = threading.Thread(target=walk, daemon=True)
+    thread.start()
+    thread.join(15)
+    assert not thread.is_alive(), "the cleanup waits on the lock a killed worker held"
+    assert len(raised) == 1 and isinstance(raised[0], ValueError), raised
+    assert not [p for p in multiprocessing.active_children() if p.is_alive()]
+    assert not set(threading.enumerate()) - before, "the pool's threads end with it"

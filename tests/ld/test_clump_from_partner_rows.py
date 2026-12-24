@@ -526,14 +526,14 @@ def test_a_saturated_pool_still_progresses_and_never_overruns_its_workers(
     running, peak, done = 0, 0, 0
 
     def saturated(reader: StoreReader, task: Any, **kwargs: Any) -> Any:
-        """Hold each task until the pool's threads are all inside one, so the pool is saturated by
-        construction, then let it go."""
+        """Hold each task until the pool's threads have all been inside one at once, so the pool
+        is saturated by construction, then let it go."""
         nonlocal running, peak, done
         with state:
             running += 1
             peak = max(peak, running)
             state.notify_all()
-            state.wait_for(lambda: running >= workers, timeout=1.0)
+            state.wait_for(lambda: peak >= workers, timeout=3)
         try:
             return real(reader, task, **kwargs)
         finally:

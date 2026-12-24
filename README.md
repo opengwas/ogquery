@@ -201,7 +201,7 @@ pixi run -e dev lint               # ruff; `typecheck` is mypy --strict
 pixi run -e dev contract-check     # tests/contract is opengwasdb's bundle
 ```
 
-Or, without pixi: `pip install -e ".[test,http,genotype]"` and `pytest`.
+Or, without pixi: `pip install -e ".[test,http,genotype]"` and `pytest -n auto`.
 
 [CONTRIBUTING.md](./CONTRIBUTING.md) is how to contribute,
 [AGENTS.md](./AGENTS.md) how work moves, [CONTEXT.md](./CONTEXT.md) the

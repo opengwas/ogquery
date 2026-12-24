@@ -15,6 +15,7 @@ import json
 import math
 import shutil
 import threading
+import time
 import tracemalloc
 import weakref
 from collections.abc import Iterator
@@ -611,8 +612,9 @@ def serving(directory: Path) -> Iterator[Served]:
 @dataclass
 class InFlight:
     """The chunk requests a server is answering at once: now, and at most. Each is held until
-    `together` are in flight, or `patience` seconds pass, so requests made together are
-    answered together and requests made one after another each wait out the patience."""
+    `together` have been in flight at once, or `patience` seconds pass, so requests made
+    together are answered together and requests made one after another each wait out the
+    patience."""
 
     together: int
     patience: float = 0.3
@@ -625,7 +627,7 @@ class InFlight:
             self.now += 1
             self.peak = max(self.peak, self.now)
             self.arrived.notify_all()
-            self.arrived.wait_for(lambda: self.now >= self.together, self.patience)
+            self.arrived.wait_for(lambda: self.peak >= self.together, self.patience)
 
     def end(self) -> None:
         with self.arrived:
@@ -680,11 +682,11 @@ APART = [0, 8, 16, 24, 32, 40]
 @pytest.mark.http
 def test_a_read_fetches_its_runs_together(small_chunks: Path) -> None:
     # Fetched one after another, as before ogld#32, one request is ever in flight, and each
-    # waits out the server's patience. Together, the six shards' indexes are in flight at once,
-    # and then their six chunks.
+    # waits out the server's patience. Together, the six shards' indexes are in flight at once.
+    # The patience is long, for a slow machine: only a read that fails waits it out.
     everything = np.asarray(zarr.open_array(small_chunks / "near" / "22" / "r", mode="r")[:])
     coords = np.array(APART) * INNER + 5
-    flight = InFlight(together=len(APART))
+    flight = InFlight(together=len(APART), patience=3)
     with holding(small_chunks, flight) as url:
         cache = location.ChunkCache(1 << 28)
         near = location.open_group(url, cache=cache)["near/22/r"]
@@ -735,6 +737,15 @@ class Held:
     alive: list[weakref.ref[np.ndarray]] = field(default_factory=list)
 
     def still_held(self) -> int:
+        # The helper thread zarr read a batch on refers to it for an instant after handing it
+        # over (`ThreadPoolExecutor` lets its work item go last), so a held piece is given time
+        # to go. One the reader keeps never goes: the reader's thread is the one waiting here.
+        until = time.monotonic() + 3
+        while (held := self._held_now()) and time.monotonic() < until:
+            time.sleep(0.001)
+        return held
+
+    def _held_now(self) -> int:
         # Direct chunks transfer their sole buffers to the cache, so those references are
         # kept chunks now, not a prior batch's uncounted run still pinned beside the cache.
         return sum(

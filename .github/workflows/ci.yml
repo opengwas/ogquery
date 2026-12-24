@@ -56,6 +56,8 @@ jobs:
       MKL_NUM_THREADS: "1"
       # The LD format's property tests: derandomised, so a red run reproduces (tests/ld).
       HYPOTHESIS_PROFILE: ci
+      # Every pytest step on every core of the runner (pytest-xdist), in each test job.
+      PYTEST_ADDOPTS: "-n auto --dist worksteal"
     defaults:
       run:
         shell: bash
@@ -118,6 +120,7 @@ jobs:
       PYTHONNOUSERSITE: "1"
       OPENBLAS_NUM_THREADS: "1"
       HYPOTHESIS_PROFILE: ci
+      PYTEST_ADDOPTS: "-n auto --dist worksteal"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -156,6 +159,7 @@ jobs:
       PYTHONNOUSERSITE: "1"
       OPENBLAS_NUM_THREADS: "1"
       HYPOTHESIS_PROFILE: ci
+      PYTEST_ADDOPTS: "-n auto --dist worksteal"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -196,6 +200,7 @@ jobs:
       PYTHONNOUSERSITE: "1"
       OPENBLAS_NUM_THREADS: "1"
       HYPOTHESIS_PROFILE: ci
+      PYTEST_ADDOPTS: "-n auto --dist worksteal"
     steps:
       - uses: actions/checkout@v4
         with:

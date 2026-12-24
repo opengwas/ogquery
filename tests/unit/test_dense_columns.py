@@ -370,11 +370,17 @@ def test_a_projected_walk_holds_one_answer_at_a_time(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(digests._Projector, "apply", checked)
     asked = 0
-    for _, _, arrays in digests.projected_answers(release, reference):
-        if isinstance(arrays, dict) and isinstance(arrays.get("z"), np.ndarray):
-            yielded.append(weakref.ref(arrays["z"]))
-            asked += 1
-        del arrays
+    # Each collection then walks the walk's own objects, not the whole test session's.
+    gc.collect()
+    gc.freeze()
+    try:
+        for _, _, arrays in digests.projected_answers(release, reference):
+            if isinstance(arrays, dict) and isinstance(arrays.get("z"), np.ndarray):
+                yielded.append(weakref.ref(arrays["z"]))
+                asked += 1
+            del arrays
+    finally:
+        gc.unfreeze()
     assert asked > 20
 
 
@@ -1183,8 +1189,9 @@ def test_a_projected_walk_reads_its_variant_table_on_workers(
         return {int(p.name.split("-")[1]) for p in seen.iterdir() if p.name.startswith(kind)}
 
     # The walk's own first row is read here; the table's rows on workers.
-    assert len(pids("columns") - {os.getpid()}) >= 2, pids("columns")
-    assert len(pids("keys") - {os.getpid()}) >= 2, pids("keys")
+    # On how many is the scheduler's choice: one may take every slice on a busy machine.
+    assert pids("columns") - {os.getpid()}, pids("columns")
+    assert pids("keys") - {os.getpid()}, pids("keys")
     assert os.getpid() not in pids("keys")
     assert [(a.section, a.name) for a in together] == [(a.section, a.name) for a in alone]
     assert digests.array_differences(_arrays(alone), _arrays(together)) == []

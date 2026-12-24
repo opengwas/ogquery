@@ -1021,6 +1021,8 @@ class StoreQuery(_StoreQueryBase):
             _scope=scope,
         )
         _require_reader_spaces(self, self._grid.spaces, f"Dense Store Release {store.path}")
+        #: Its Indexed Variant Subsets, by name, as each is first asked (`_subset`).
+        self._subsets: dict[str, SubsetReader] = {}
         self._rho_reader: DenseRhoReader | None = (
             DenseRhoReader(self._root["rho"], self._grid.n_analyses, _scope=scope)
             if "rho" in self._root
@@ -1115,18 +1117,27 @@ class StoreQuery(_StoreQueryBase):
         not excuse the selector.  A *valid* subset with an unknown Analysis ID
         raises `UnknownAnalysisError`, as the ordinary read does.
         """
-        subset = SubsetReader.open(self.store.path, subset_name)
-        _require_reader_spaces(self, subset.spaces, f"Indexed Variant Subset {subset_name!r}")
-        if subset.scored != self._grid.scored and self._grid.has_imputed:
-            raise ValueError(
-                f"Indexed Variant Subset {subset_name!r} carries "
-                f"{'r2_pred' if subset.scored else 'imputed'} but the grid it indexes carries "
-                f"{'r2_pred' if self._grid.scored else 'imputed'}"
-            )
+        subset = self._subset(subset_name)
         col = self._analysis_index(analysis_id)
         return subset.read(
             Cells.analysis(col), observed_only=observed_only, expect_spaces=subset.spaces
         )
+
+    def _subset(self, name: str) -> SubsetReader:
+        """The named Indexed Variant Subset, opened and validated on first use and kept with
+        the query, as its other readers are; one that is refused is not kept."""
+        subset = self._subsets.get(name)
+        if subset is None:
+            subset = SubsetReader.open(self.store.path, name)
+            _require_reader_spaces(self, subset.spaces, f"Indexed Variant Subset {name!r}")
+            if subset.scored != self._grid.scored and self._grid.has_imputed:
+                raise ValueError(
+                    f"Indexed Variant Subset {name!r} carries "
+                    f"{'r2_pred' if subset.scored else 'imputed'} but the grid it indexes carries "
+                    f"{'r2_pred' if self._grid.scored else 'imputed'}"
+                )
+            self._subsets[name] = subset
+        return subset
 
     def _phewas_read(self, identifier: str, *, observed_only: bool) -> Associations:
         """Every association of the one variant `identifier` names (`phewas`)."""
