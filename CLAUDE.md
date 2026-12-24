@@ -37,7 +37,8 @@ Store. See [opengwasdb's rule](https://github.com/opengwas/opengwasdb/blob/main/
 ## Environment
 
 ```bash
-pixi run -e test test              # the whole suite, about two minutes
+pixi run -e test test              # the whole suite, on up to 16 cores: about a minute
+pixi run -e test test -n0 FILE     # one file, in one process
 pixi run -e test-nogenotype test -m "not genotype"   # without the `genotype` extra
 pixi run -e dev lint               # ruff
 pixi run -e dev typecheck          # mypy --strict

@@ -53,7 +53,8 @@ dependencies = [
 # installed, so a stray `import scipy` would be seen rather than fail to import.
 #
 # hypothesis drives the LD format's property tests (tests/ld), which came from opengwasdb.
-test = ["pytest>=8", "scipy>=1.11", "hypothesis>=6"]
+# pytest-xdist runs the suite on several processes: `pytest -n auto`.
+test = ["pytest>=8", "pytest-xdist>=3.6", "scipy>=1.11", "hypothesis>=6"]
 # Reading a Store over HTTP(S) (`ogquery.ld.open("https://…")`): zarr opens a URL through
 # fsspec's HTTP filesystem, which is async and runs on aiohttp. Neither is a core dependency;
 # without them an http(s) open raises `ogquery.arrays.HttpExtraMissing`, naming this extra.
@@ -115,6 +116,8 @@ describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--abbrev=
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--strict-markers", "--import-mode=importlib"]
+# A test still running after this many seconds prints every thread's stack: where a hang is.
+faulthandler_timeout = 300
 markers = [
   "http: reads an LD Store over HTTP from a locally served copy; needs the `http` extra",
   "genotype: reads a Genotype Store; needs the `genotype` extra, skipped on Windows, where pgenlib publishes no wheel",
@@ -170,6 +173,7 @@ ogquery = { path = ".", editable = true }
 # From PyPI too, so the test tools resolve against the same numpy the package does.
 [tool.pixi.feature.test.pypi-dependencies]
 pytest = ">=8"
+pytest-xdist = ">=3.6"
 scipy = ">=1.11"
 hypothesis = ">=6"
 
@@ -220,8 +224,9 @@ test-nohttp = { features = ["py312", "test"], solve-group = "default" }
 test-nogenotype = { features = ["py312", "test", "http"], solve-group = "default" }
 
 [tool.pixi.feature.test.tasks]
-# Hermetic: no user site-packages, one BLAS thread, as opengwasdb's `test`.
-test = "PYTHONNOUSERSITE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 pytest"
+# Hermetic: no user site-packages, one BLAS thread, as opengwasdb's `test`. On every core, up to
+# 16; `-n0` after it runs in one process, for a debugger or a single file.
+test = "PYTHONNOUSERSITE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 pytest -n auto --maxprocesses 16 --dist worksteal"
 contract = "PYTHONNOUSERSITE=1 pytest tests/contract"
 
 [tool.pixi.feature.dev.tasks]
