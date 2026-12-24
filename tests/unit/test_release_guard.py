@@ -284,6 +284,10 @@ def entry_points() -> dict[str, tuple[Any, Callable[[Any], Any]]]:
             ragged.variant_space,
             lambda e: ragged._variant_axis.identity_by_indices(rows, expect_space=e),
         ),
+        "VariantAxis.loci_by_indices": (
+            ragged.variant_space,
+            lambda e: ragged._variant_axis.loci_by_indices(rows, expect_space=e),
+        ),
         "VariantAxis.rsids_by_indices": (
             ragged.variant_space,
             lambda e: ragged._variant_axis.rsids_by_indices(rows, expect_space=e),
@@ -311,6 +315,10 @@ def entry_points() -> dict[str, tuple[Any, Callable[[Any], Any]]]:
         "PanelVariantAxis.identity_by_indices": (
             hybrid._dense.variant_space,
             lambda e: hybrid._dense._variant_axis.identity_by_indices(rows, expect_space=e),
+        ),
+        "PanelVariantAxis.loci_by_indices": (
+            hybrid._dense.variant_space,
+            lambda e: hybrid._dense._variant_axis.loci_by_indices(rows, expect_space=e),
         ),
         "PanelVariantAxis.by_indices": (
             panel.index_space,
@@ -365,6 +373,10 @@ def entry_points() -> dict[str, tuple[Any, Callable[[Any], Any]]]:
         "PositionSidecar.placements": (
             axis.index_space,
             lambda e: axis.position_sidecar.placements(rows, expect_space=e),
+        ),
+        "PositionSidecar.loci": (
+            axis.index_space,
+            lambda e: axis.position_sidecar.loci(rows, expect_space=e),
         ),
         "PositionSidecar.misplaced": (
             axis.index_space,
@@ -554,6 +566,7 @@ def test_the_space_is_required_not_defaulted() -> None:
             "by_index",
             "by_indices",
             "identity_by_indices",
+            "loci_by_indices",
             "rsids_by_indices",
             "source_alids_by_indices",
             "rows_by_indices",
@@ -564,6 +577,7 @@ def test_the_space_is_required_not_defaulted() -> None:
             "by_index",
             "by_indices",
             "identity_by_indices",
+            "loci_by_indices",
             "rsids_by_indices",
             "source_alids_by_indices",
             "rows_by_indices",

@@ -267,7 +267,8 @@ def _result(
     )
 
 
-def _stored_configuration(entry: Mapping[str, Any], kb: float) -> ClumpConfiguration:
+def stored_configuration(entry: Mapping[str, Any], kb: float) -> ClumpConfiguration:
+    """What the rows clumped by a recorded LD resource were clumped with."""
     return ClumpConfiguration(
         entry["name"], entry["kind"], entry["format_version"], entry["samples_sha256"],
         entry["provenance_sha256"], float(entry["r2"]), kb,
@@ -409,7 +410,7 @@ def _read_stored_clumps(
     answer = _result(rows, lead, r, "stored", tuple(configurations))
     return _StoredClumps(
         answer if writer_order is None else answer._take(np.argsort(writer_order)),
-        {chrom: _stored_configuration(entry, kb) for chrom, entry in entries.items()},
+        {chrom: stored_configuration(entry, kb) for chrom, entry in entries.items()},
     )
 
 
@@ -475,7 +476,7 @@ def _decode_stored_rows(
             continue
         if entry["r_scale"] != primary["r_scale"] or not REncoding.admits(entry["r_scale"]):
             raise MalformedClumps(f"{where}: stored Clumps have an invalid r scale")
-        configuration = _stored_configuration(entry, kb)
+        configuration = stored_configuration(entry, kb)
         encoding = REncoding(entry["r_scale"])
         try:
             r[clumped] = encoding.dequantise(codes[clumped])
@@ -504,6 +505,20 @@ class StoredLeads(NamedTuple):
 #: What a clumped answer counts of an Analysis's hits: all of them, its leads, and those no clump
 #: holds, by marker.
 COUNTS = ("hits", "leads", *CLUMP_MARKERS.values())
+
+
+def judged_stores(
+    attribute: Mapping[str, Any], reference_assembly: str, where: str,
+) -> dict[str, dict[str, Mapping[str, Any]]]:
+    """Every ancestry's LD resources that stored Clumps record, by chromosome class (`""`, `Y`,
+    `MT`), each judged as reading its rows judges it (`_stored_entries`): one lacking a field is
+    `MalformedClumps`, never a resource that merely differs from the one a request names."""
+    named = {ancestry for key in ("ld_stores", *_HAPLOID_STORES.values())
+             for ancestry in attribute.get(key) or {}}
+    return {
+        ancestry: _stored_entries(attribute, ancestry, reference_assembly, where)
+        for ancestry in sorted(named)
+    }
 
 
 def read_stored_leads(

@@ -52,8 +52,10 @@ from ogquery.clumped_top_hits import (
     TopHitClumpOptions,
     _held_clumps,
     _held_haploid,
+    judged_stores,
     provenance_sha256,
     read_stored_leads,
+    stored_configuration,
 )
 from ogquery.ld.format import InputError, Refusal, RefusalReason, require_ld_joinable
 from ogquery.ld.query.requests import Limits, Window, default_window, limits_of, window_of
@@ -121,10 +123,7 @@ class Recorded:
     def configurations(self, ancestry: str) -> dict[str, ClumpConfiguration]:
         """`stores`, each as what its rows were clumped with."""
         return {
-            chrom: ClumpConfiguration(
-                entry["name"], entry["kind"], entry["format_version"], entry["samples_sha256"],
-                entry["provenance_sha256"], float(entry["r2"]), self.kb,
-            )
+            chrom: stored_configuration(entry, self.kb)
             for chrom, entry in self.stores(ancestry).items()
         }
 
@@ -134,23 +133,25 @@ def recorded(query: _StoreQueryBase) -> Recorded | None:
     Clumps not laid out as the Store spec says raise `MalformedClumps`."""
     if not query.store.manifest.clumps:
         return None
+    where = str(query.store.path)
     with reading_release(query.store.path):
         tiers = [tiers.clumps_tier() for tiers in query._clump_tiers()]
         # No Analysis has index -1: its slice is empty, and the attribute is the tier's.
         held, found = _held_clumps(
             [None if tier is None else tier.clumps(-1, expect_space=tier.index_space)
              for tier in tiers],
-            str(query.store.path),
+            where,
         )
     if found is None:
         return None
     attribute = held[0].attribute
+    judged_stores(attribute, query.store.manifest.reference_assembly, where)
     configuration: dict[str, Any] = {key: attribute[key] for key in CONFIGURATION_KEYS}
     configuration["components"] = ["dense", "overflow"] if len(held) > 1 else ["store"]
     for chrom, key in _STORES.items():
         if attribute.get(key) or not chrom:
             configuration[key] = {
-                ancestry: {name: entry.get(name) for name in RESOURCE_KEYS}
+                ancestry: {name: entry[name] for name in RESOURCE_KEYS}
                 for ancestry, entry in sorted(attribute[key].items())
             }
     return Recorded(configuration, found.kb, found.unassigned_as)

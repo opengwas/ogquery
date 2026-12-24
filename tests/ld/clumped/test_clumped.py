@@ -191,6 +191,21 @@ def test_malformed_clumps_are_never_passed_over_for_ld(tmp_path: Path, other_sto
         clumped.answer(query, ["a"], ld_store=other_store)
 
 
+@pytest.mark.parametrize("key", ["r2", "provenance_sha256", "name"])
+@pytest.mark.parametrize("threshold", [5e-8, 1e-10])
+def test_a_recorded_resource_missing_a_field_is_refused_never_read_as_another(
+    tmp_path: Path, other_store: Any, key: str, threshold: float
+) -> None:
+    """The match is made from what the Clumps record, so a field they lack is damage: never a
+    resource that is not the recorded one, clumped on the fly in its place."""
+    path = release("dense_completed", tmp_path / "release")
+    _edited(path, lambda attribute: attribute["ld_stores"]["EUR"].pop(key))
+    with open_release(path).query() as query:
+        for asked in ({}, {"ld_store": other_store}):
+            with pytest.raises(MalformedClumps, match="ld_stores for 'EUR'"):
+                clumped.answer(query, ["a"], threshold=threshold, **asked)
+
+
 # -- the request -----------------------------------------------------------------------------
 
 

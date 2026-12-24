@@ -332,8 +332,9 @@ stage. `answer` composes them for a Local Source. `RefusalReason` gains `ld_reso
   named, a stricter threshold is clumped as it stands.
 - A stricter threshold filters the stored Clumps (ADR 0005, #50). ogdb-api at `b1cd167` pins ogquery
   0.16, where such a cut was clumped on the fly instead: the same leads, reported `computed`.
-- Damaged Clumps raise `MalformedClumps`. ogdb-api logs them when it loads a release, and its job
-  then fails on the same error.
+- Damaged Clumps raise `MalformedClumps`, at any threshold. ogdb-api logs them when it loads a
+  release and plans it as one with none: at 5e-8 or stricter its job fails on the same error, and at
+  a looser threshold, which never opens them, it answers.
 - The API's load limits, its registry's `ld_id`, its catalogue's ancestries and the join of several
   releases stay the API's.
 
@@ -348,4 +349,5 @@ a request's Analyses are read in runs: one slice of each array for Analyses near
 **Consequences.**
 - ogdb-api and opengwasr's Local Source can call one implementation; until ogdb-api does, the rules
   exist twice.
-- The checks of stored Clumps have one copy, for an Analysis alone and for a run.
+- The rows and codes of stored Clumps are judged by one copy of each check, for an Analysis alone
+  and for a run.
