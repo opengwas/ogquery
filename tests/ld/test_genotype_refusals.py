@@ -8,6 +8,8 @@ edited sidecar, a sidecar built and moved with its inputs -- stays there; a miss
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -31,7 +33,7 @@ def test_kind_dispatch_and_explicit_wrong_kind_refusals(genotype_store: Path) ->
         GenotypeReader.open(TEST_STORE)
 
 
-@pytest.mark.parametrize("fault", ["missing", "size", "mtime_ns"])
+@pytest.mark.parametrize("fault", ["missing", "size"])
 def test_changed_or_missing_pgen_is_named_on_open(
     genotype_store: Path, tmp_path: Path, fault: str
 ) -> None:
@@ -41,6 +43,31 @@ def test_changed_or_missing_pgen_is_named_on_open(
     genotype_answers.edit_pin(copy, fault)
     with pytest.raises(ogquery.ld.InputError, match=rf"pgen.*{fault}"):
         ogquery.ld.open(copy)
+
+
+def test_a_copy_whose_files_carry_new_times_answers_as_the_store_does(
+    genotype_store: Path, tmp_path: Path
+) -> None:
+    """A copy, a download or an install changes a file's modification time and not its content,
+    so an open compares sizes and not times (opengwas/ogquery#63)."""
+    import genotype_answers
+
+    copy = genotype_answers.place(tmp_path)
+    record = json.loads((copy / "zarr.json").read_text(encoding="utf-8"))
+    for fileset in record["attributes"]["genotype_store"]["filesets"]:
+        for name in ("pgen", "psam", "pvar"):
+            path = copy / fileset[name]["path"]
+            os.utime(path)
+            assert path.stat().st_mtime_ns != fileset[name]["mtime_ns"]
+    ask = genotype_answers.QUESTIONS["matrix"]
+    arrays, values = genotype_answers.answer(ogquery.ld.open, copy, ask)
+    expected_arrays, expected_values = genotype_answers.answer(
+        ogquery.ld.open, genotype_store, ask
+    )
+    assert "refusal" not in values and values == expected_values
+    assert arrays.keys() == expected_arrays.keys()
+    for key, array in expected_arrays.items():
+        np.testing.assert_array_equal(arrays[key], array, err_msg=key)
 
 
 @pytest.mark.parametrize("query", ["clump", "proxies"])

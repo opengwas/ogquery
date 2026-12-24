@@ -52,8 +52,8 @@ pins. `genotype-answers/` is what `964ac1b2`'s `opengwasdb.ld.open` answered on 
 `genotype_answers.py` asks, which `test_genotype_answers.py` asks `ogquery.ld.open` and compares.
 `SOURCE` records both as it records `store-k0/`, and holds `genotype_answers.py` to the bytes that
 asked, so changing a question means writing the answers again in `964ac1b2`'s environment. The
-store pins its inputs' mtimes, which git does not keep: tests read a copy (`genotype_store`, in
-`conftest.py`) whose inputs carry the recorded mtime, and never the files here.
+tests read a copy of the store beside its inputs (`genotype_store`, in `conftest.py`), and never the
+files here.
 
 ## What stayed in opengwasdb
 

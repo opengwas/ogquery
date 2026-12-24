@@ -4,7 +4,9 @@ The reader came from that commit (ADR 0002, amended), so it must give that commi
 every question `genotype_answers.QUESTIONS` asks -- a matrix, regions, proxies, a clump, and the
 refusals -- is asked of `ogquery.ld.open` and compared with what `964ac1b2`'s `opengwasdb.ld.open`
 answered on the same store (`data/test-panel/genotype-answers/`, recorded in `data/SOURCE`):
-every array exactly, by dtype; every refusal by class, reason and text.
+every array exactly, by dtype; every refusal by class, reason and text. One refusal is no longer
+given: `964ac1b2` refused a pinned file whose modification time had changed, and ogquery opens it
+(opengwas/ogquery#63).
 """
 
 from __future__ import annotations
@@ -26,6 +28,9 @@ pytestmark = pytest.mark.genotype
 EXPECTED_ARRAYS, EXPECTED_VALUES = genotype_answers.load()
 EMPTY_SINCE_964AC1B2 = {"above_p2", "unled"}
 ABSENT_SINCE_964AC1B2 = {"r2_by_chromosome"}
+#: The pin faults `964ac1b2` refused and ogquery does not: a changed modification time, which
+#: `test_genotype_refusals.py` holds to open (opengwas/ogquery#63).
+OPENED_SINCE_964AC1B2 = {"mtime_ns"}
 
 
 def _equal(name: str, found: tuple[dict[str, Any], dict[str, Any]]) -> None:
@@ -66,7 +71,9 @@ def test_each_answer_is_964ac1b2_s(genotype_store: Path, name: str) -> None:
     _equal(name, genotype_answers.answer(ogquery.ld.open, genotype_store, ask))
 
 
-@pytest.mark.parametrize("fault", genotype_answers.PIN_FAULTS)
+@pytest.mark.parametrize(
+    "fault", [f for f in genotype_answers.PIN_FAULTS if f not in OPENED_SINCE_964AC1B2]
+)
 def test_a_changed_pin_is_refused_on_open_as_964ac1b2_refused_it(
     genotype_store: Path, tmp_path: Path, fault: str
 ) -> None:

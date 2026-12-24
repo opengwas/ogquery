@@ -23,6 +23,10 @@ operations are ogquery's", below.
 so are the semantics it applies to clumped top hits; "Amendment: clumped top hits are ogquery's",
 below.
 
+**Amended 24 December 2026** ([opengwas/ogquery#63](https://github.com/opengwas/ogquery/issues/63)):
+an open no longer compares a Genotype Store's files with their recorded modification times;
+"Amendment: a Genotype Store's file times are not compared", below.
+
 ## Context
 
 opengwasdb's `opengwasdb.ld` (formerly ogld) builds, validates and reads LD Stores: per-ancestry
@@ -265,8 +269,7 @@ Genotype Store: its tests build one per session. The Test Panel's was built once
 own `opengwasdb ld build --genotypes`, from a `git archive` of that commit in its own environment,
 beside the `panel.pgen` and `panel.psam` it pins, which came with it; and `964ac1b2`'s
 `opengwasdb.ld.open` answered the ported tests' questions on it (`tests/ld/genotype_answers.py`).
-`tests/ld/data/SOURCE` records both apart from the copies. The store pins its inputs' mtimes, which
-git does not keep: a test reads a copy whose inputs it sets to the recorded mtime.
+`tests/ld/data/SOURCE` records both apart from the copies.
 
 **Consequences.**
 - opengwasdb's half re-exports `ogquery.ld.genotypes` and drops its copy. Until then the reader
@@ -351,3 +354,19 @@ a request's Analyses are read in runs: one slice of each array for Analyses near
   exist twice.
 - The rows and codes of stored Clumps are judged by one copy of each check, for an Analysis alone
   and for a run.
+
+## Amendment: a Genotype Store's file times are not compared (24 December 2026)
+
+**Context.** A Genotype Store records the size, `mtime_ns` and SHA-256 of each pgen, psam and pvar
+it reads, and an open refused a file whose size or time differed (opengwasdb ADR 0100). A copy, a
+download, a package install or a mount that keeps whole seconds changes the time and not the
+content, so a user's own copy did not open (opengwas/ogquery#63). No other Store is held to a
+recorded file time.
+
+**Decision (the owner's).** An open compares the size and not the time. It does not hash the files
+either: whoever copies or downloads them checks their SHA-256 then, against the pins in the store's
+`zarr.json`. opengwasdb's validation compares every pin's SHA-256, as before. The record keeps
+`mtime_ns`, so the format is unchanged and an older reader still opens a store.
+
+**Consequence.** A file replaced by another of exactly its recorded size is no longer noticed on
+open, and is read as if it were the one recorded. Checking the SHA-256 is what finds it.

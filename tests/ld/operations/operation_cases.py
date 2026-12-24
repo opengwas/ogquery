@@ -10,9 +10,7 @@ directory of its own and named as ogdb-api names a store it serves by path: its 
 
 from __future__ import annotations
 
-import json
 import math
-import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -28,20 +26,13 @@ GENOTYPE = frozenset({"genotype_store", "masked"})
 
 
 def place(key: str, tree: Path) -> Path:
-    """A copy of the store `key` under `tree`, readable: the Genotype Store's pinned inputs carry
-    the mtimes it records, which git does not keep."""
+    """A copy of the store `key` under `tree`, the Genotype Store beside the inputs it pins."""
     tree.mkdir(parents=True, exist_ok=True)
     if key == "ld_store":
         return Path(shutil.copytree(CONTRACT_LD / "ld_store", tree / "ld_store"))
     if key == "genotype_store":
         shutil.copytree(CONTRACT_LD / "genotypes", tree / "genotypes")
-        store = Path(shutil.copytree(CONTRACT_LD / "genotype_store", tree / "genotype_store"))
-        document = json.loads((store / "zarr.json").read_text(encoding="utf-8"))
-        for fileset in document["attributes"]["genotype_store"]["filesets"]:
-            for name in ("pgen", "psam", "pvar"):
-                pin = fileset[name]
-                os.utime(store / pin["path"], ns=(pin["mtime_ns"], pin["mtime_ns"]))
-        return store
+        return Path(shutil.copytree(CONTRACT_LD / "genotype_store", tree / "genotype_store"))
     from test_genotype_masks import write_store
 
     return Path(write_store(tree))
