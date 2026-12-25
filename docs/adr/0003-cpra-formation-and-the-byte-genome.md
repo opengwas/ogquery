@@ -12,6 +12,9 @@ records the owner's ruling of 28 Nov 2026 that CPRA formation and its reference 
 ogdb-api uses only ogquery. This record states what ogquery built for it: the byte genome's
 format, and the choices `to_cpra` made where ADR 0108 left one open.
 
+**Amended 24 December 2026** ([opengwas/ogquery#62](https://github.com/opengwas/ogquery/issues/62)):
+ogquery also writes a byte genome from a FASTA; "Amendment: a byte genome from a FASTA", below.
+
 ## Context
 
 A CPRA's REF is GRCh38's, so every caller that forms one -- the engine's builders,
@@ -108,8 +111,8 @@ and the size and tiling checks catch truncation. A caller that must know the byt
 recorded ones (an install, `validate --reference`) calls `verify()`; a caller that records the
 reference (a build's manifest) records `digest()`.
 
-**What stays in the engine.** Reading a FASTA (pysam) and deriving the file, and the canonical
-install under `/data/opengwasdb/reference/` with its provenance, are opengwasdb's lane.
+**What stays in the engine.** Reading a FASTA through pysam and deriving the file (ogquery reads one
+without pysam since #62, below), and the canonical install under `/data/opengwasdb/reference/` with its provenance, are opengwasdb's lane.
 
 ### CPRA formation (`ogquery.cpra`)
 
@@ -194,3 +197,36 @@ the orchestration run's `scratch/ogq14/`, not in this repository):
   through the page cache, and nothing ogquery returns from it holds a view of the map.
 - A change to the format that a 1.0 reader would misread moves `format_version`, and every
   reader refuses a version it does not know.
+
+## Amendment: a byte genome from a FASTA (24 December 2026)
+
+**Context.** Only opengwasdb could derive a byte genome, through pysam. opengwasr's
+`og_byte_genome(fasta, path)` builds one from a user's own GRCh38 FASTA, to form CPRAs offline, and
+would have had to parse the FASTA in R (opengwas/ogquery#62).
+
+**Decision.** `write_byte_genome_from_fasta(fasta, path, *, check_assembly=True)` reads a plain,
+gzipped or bgzipped FASTA with the standard library, unindexed, and writes through
+`write_byte_genome`, so the format has one writer and the digest one definition.
+
+- **One read of the FASTA.** Its records may come in any order (UCSC's `hg38.fa.gz` starts 1, 10,
+  11) and the data file is in the variant order, so the bases are staged in an unnamed temporary
+  file beside the target. That costs a second genome's space, 3.1 GB, while it writes, and never
+  more than a few blocks of memory.
+- **It must be all of GRCh38, unless the caller says not to check** (the owner's decision). Each
+  primary contig is held to GRCh38's length as it ends, so another assembly is refused at its first
+  chromosome, and all 25 must be there. Lengths and not digests: a GRCh38 whose bases are partly
+  masked to `N` is still GRCh38, and `to_cpra` answers `off_sequence` at an `N`, never a wrong REF.
+  `check_assembly=False` writes whatever primary contigs there are and still names the assembly
+  GRCh38; the provenance records `assembly_checked`.
+- **A refusal is a `RefusedFasta`** with a `reason` (`not_grch38`, `missing_contigs`,
+  `repeated_contig`, `not_fasta`) and `fields`, for a client's condition. It leaves nothing behind.
+- **Provenance** records the FASTA's path and SHA-256, hashed in the same read, the package and
+  version, and the time, as `derive_byte_genome`'s does.
+
+**Measured** on a host at load 40-60: UCSC's `hg38.fa.gz` (984 MB, alternate contigs included) in
+39 s at a peak of 128 MiB. Its data file is the one opengwasdb derived through pysam, byte for byte
+(sha256 `73f33822…2134`), and so is the one from `GRCh38.primary.fa.gz`; both have the sequence
+digest `263979d2…e258`.
+
+**Consequence.** opengwasdb's `derive_byte_genome` keeps its own reader, whose digest of the FASTA
+is independent of the bytes it writes.
