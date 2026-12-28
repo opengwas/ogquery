@@ -24,10 +24,12 @@ bounds every banded read under it -- whole Analyses, a whole top-hit tier, a wid
 from __future__ import annotations
 
 import gc
+import logging
 import multiprocessing
 import operator
 import os
 import signal
+import threading
 import warnings
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -55,6 +57,13 @@ BANDED_CELLS = 1 << 16
 BANDED_SLICE = 1 << 22
 
 Band = tuple[int, int]
+
+log = logging.getLogger(__name__)
+
+#: How long a band worker's exit may take, from its first exit hook on, before the kernel
+#: ends it (`_bounded_exit`). A worker exits in well under a second; one past this waits on
+#: something that will never come.
+EXIT_GRACE_SECONDS = 60.0
 
 #: What this forked worker reads: set in each worker as it starts (`_install`), by its own
 #: pool, never in the parent, whose reads at once would otherwise take each other's.
@@ -132,10 +141,42 @@ def _install(read: Callable[[Band], Any]) -> None:
     through the fork with the worker's arguments, never pickled."""
     global _TASK
     _TASK = read
+    # Registered after every exit hook the parent's imports made, so it runs first: the
+    # threading module calls them newest first, before it joins the worker's threads.
+    vars(threading)["_register_atexit"](_bounded_exit)
     # Out of every collection: what the parent made before the fork. A collection that
     # walked it would write to each object's header, copying every page of the parent's
     # heap -- tens of gigabytes a worker under a splice proof -- into the worker.
     gc.freeze()
+
+
+def _bounded_exit() -> None:
+    """A band worker's first exit hook: SIGALRM, at its default action, `EXIT_GRACE_SECONDS`
+    from now, so an exit that hangs ends rather than holding `pooled`'s join for good
+    (opengwas/opengwasdb, 28 Dec 2026: a splice stood still 1 h 56 min on one worker, whose
+    exit waited on a copy of a lock another thread of its parent held as it forked; a stderr
+    write begun between multiprocessing's flush and the fork holds the stream's lock the same
+    way).
+
+    It runs once the worker has left its loop: every band it was given returned, nothing
+    left to run, no task and no queue lock held. What the timer ends is the interpreter's
+    exit -- its exit hooks, the flush of stdio -- which no process reads. The worker ends
+    itself: no process signals a pid that could have been reaped and reused, and no thread
+    of the parent has to start or watch."""
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+    signal.setitimer(signal.ITIMER_REAL, EXIT_GRACE_SECONDS)
+
+
+def _name_hung_exits(workers: list[Any]) -> None:
+    """A warning for each of a joined pool's `workers` its exit timer ended."""
+    for worker in workers:
+        if worker.exitcode == -signal.SIGALRM:
+            log.warning(
+                "band worker %d returned all its bands but did not exit within %.0f s: its "
+                "exit timer ended it. Nothing it held was still read; a forked child's exit "
+                "waiting on a lock its parent held as it forked is the known cause",
+                worker.pid, EXIT_GRACE_SECONDS)
 
 
 def _run(band: Band) -> Any:
@@ -299,6 +340,7 @@ def pooled(
         # task queue's lock for each (seconds a pool, opengwas/opengwasdb#599).
         pool.close()
         pool.join()
+        _name_hung_exits(started)
 
 
 def read_slice(array: Any, start: int, stop: int, *, workers: int | None = None) -> np.ndarray:

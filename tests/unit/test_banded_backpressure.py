@@ -181,3 +181,56 @@ def test_a_read_stopped_as_a_worker_sends_its_band_ends(monkeypatch: pytest.Monk
     assert len(raised) == 1 and isinstance(raised[0], ValueError), raised
     assert not [p for p in multiprocessing.active_children() if p.is_alive()]
     assert not set(threading.enumerate()) - before, "the pool's threads end with it"
+
+
+def _read_by_workers_that_never_exit(done: Any, warned: Any) -> None:
+    """In a child: a banded read whose workers, done, never exit -- their exit joins a thread
+    that never ends, as it would wait on a lock's copy held as they forked. ``done``: the
+    workers that answered where every band came back; ``warned``: the workers named."""
+    import logging
+    import os
+    import threading
+
+    banded.EXIT_GRACE_SECONDS = 1.0
+
+    class Counted(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if "did not exit" in record.getMessage():
+                warned.value += 1
+
+    logging.getLogger(banded.__name__).addHandler(Counted(logging.WARNING))
+
+    def read(band: tuple[int, int]) -> tuple[int, int]:
+        threading.Thread(target=threading.Event().wait).start()
+        return band[0], os.getpid()
+
+    got = list(banded.pooled(read, [(i, i + 1) for i in range(8)], 2))
+    if [start for _, (start, _) in got] == list(range(8)):
+        done.value = len({pid for _, (_, pid) in got})
+
+
+@needs_fork
+def test_a_worker_whose_exit_hangs_is_ended_and_named() -> None:
+    """A band worker that returned every band but never exited held `pooled`'s join for good
+    (opengwas/opengwasdb, 28 Dec 2026: a splice stood still 1 h 56 min). Each worker now ends
+    its own exit `EXIT_GRACE_SECONDS` after it begins, and the read names it."""
+    import contextlib
+    import os
+    import signal
+    from pathlib import Path
+
+    fork = multiprocessing.get_context("fork")
+    done, warned = fork.Value("i", -1), fork.Value("i", 0)
+    child = fork.Process(target=_read_by_workers_that_never_exit, args=(done, warned))
+    child.start()
+    child.join(30)
+    if child.is_alive():  # the read's workers outlive it: each, then the child, ended
+        for task in Path(f"/proc/{child.pid}/task").glob("*"):
+            with contextlib.suppress(OSError):
+                for pid in (task / "children").read_text(encoding="ascii").split():
+                    os.kill(int(pid), signal.SIGKILL)
+        child.kill()
+        child.join()
+    assert child.exitcode == 0, f"the read's join hung or failed ({child.exitcode})"
+    assert done.value >= 1, "fixture: every band back, from at least one worker"
+    assert warned.value == done.value, (done.value, warned.value)
