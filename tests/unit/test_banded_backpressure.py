@@ -234,3 +234,101 @@ def test_a_worker_whose_exit_hangs_is_ended_and_named() -> None:
     assert child.exitcode == 0, f"the read's join hung or failed ({child.exitcode})"
     assert done.value >= 1, "fixture: every band back, from at least one worker"
     assert warned.value == done.value, (done.value, warned.value)
+
+
+#: A read begun on a thread that waits for the main thread to finish first: a script that
+#: hands its read to a thread and ends. Its workers inherit a threading module that refuses
+#: every new exit hook.
+_READ_AFTER_THE_MAIN_THREAD = """
+import threading
+from ogquery.banded import bands_of, pooled
+
+def read():
+    threading.main_thread().join()
+    print([value for _, value in pooled(lambda band: band[0], bands_of(4, 1), 2)], flush=True)
+
+threading.Thread(target=read).start()
+"""
+
+
+@needs_fork
+@pytest.mark.parametrize("why", ["main_thread_finished", "no_private_hook", "no_wakeup_table"])
+def test_a_worker_that_cannot_bound_its_exit_reads_without_the_timer(
+    why: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A band worker that cannot register its exit timer -- forked after its parent's main
+    thread finished, which leaves `threading` refusing hooks, or on a Python without the
+    private hook -- failed in its initializer, and the read raised `WorkerLost` "out of
+    memory" where it had answered (review of 64bfd67). It reads, and exits, without the
+    timer, as it did before there was one; and without the process pools' exit table,
+    with nothing to empty."""
+    import concurrent.futures.process
+    import subprocess
+    import sys
+    import threading
+    from pathlib import Path
+
+    if why == "main_thread_finished":
+        root = Path(banded.__file__).parents[1]
+        run = subprocess.run(
+            [sys.executable, "-c", _READ_AFTER_THE_MAIN_THREAD],
+            cwd=root, capture_output=True, text=True, timeout=120, check=False,
+        )
+        assert (run.returncode, run.stdout) == (0, "[0, 1, 2, 3]\n"), run.stderr[-2000:]
+        return
+    if why == "no_private_hook":
+        monkeypatch.delattr(threading, "_register_atexit")
+    else:
+        monkeypatch.delattr(concurrent.futures.process, "_threads_wakeups")
+    got = [value for _, value in banded.pooled(lambda band: band[0], banded.bands_of(4, 1), 2)]
+    assert got == [0, 1, 2, 3]
+
+
+def _read_beside_a_held_wakeup_lock(done: Any, warned: Any) -> None:
+    """In a child: a banded read forked while a lock of one of this process's process pools
+    is held, as by another thread inside its ``submit``. ``done``: 1 where every band came
+    back; ``warned``: the workers whose exit timer ended them."""
+    import concurrent.futures.process as process
+    import logging
+
+    banded.EXIT_GRACE_SECONDS = 2.0
+
+    class Counted(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if "did not exit" in record.getMessage():
+                warned.value += 1
+
+    logging.getLogger(banded.__name__).addHandler(Counted(logging.WARNING))
+    fork = multiprocessing.get_context("fork")
+    with process.ProcessPoolExecutor(1, mp_context=fork) as executor:
+        assert executor.submit(int).result() == 0
+        (wakeup,) = process._threads_wakeups.values()
+        with wakeup._lock:
+            got = [v for _, v in banded.pooled(lambda band: band[0], banded.bands_of(4, 1), 2)]
+    done.value = int(got == [0, 1, 2, 3])
+
+
+@needs_fork
+def test_a_worker_forked_beside_a_held_pool_lock_exits_at_once() -> None:
+    """A band worker inherits the table of process pools its parent wakes at exit, and a
+    copy of a wakeup's lock another thread of the parent held as it forked: its exit waited
+    on it for good, then, with its exit timer, `EXIT_GRACE_SECONDS` every read (review of
+    64bfd67). The worker empties the table as it starts, and exits at once."""
+    import concurrent.futures.process as process
+
+    probe = process._ThreadWakeup()
+    has_lock = hasattr(probe, "_lock")
+    probe.close()
+    if not has_lock:
+        pytest.skip("this Python's process pools wake their manager under no lock")
+    fork = multiprocessing.get_context("fork")
+    done, warned = fork.Value("i", -1), fork.Value("i", 0)
+    child = fork.Process(target=_read_beside_a_held_wakeup_lock, args=(done, warned))
+    child.start()
+    child.join(60)
+    if child.is_alive():
+        child.kill()
+        child.join()
+    assert child.exitcode == 0, f"the read failed or hung ({child.exitcode})"
+    assert done.value == 1, "fixture: every band back"
+    assert warned.value == 0, f"{warned.value} workers waited out their exit timer"

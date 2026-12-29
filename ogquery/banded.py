@@ -29,6 +29,7 @@ import multiprocessing
 import operator
 import os
 import signal
+import sys
 import threading
 import warnings
 from collections import deque
@@ -141,13 +142,49 @@ def _install(read: Callable[[Band], Any]) -> None:
     through the fork with the worker's arguments, never pickled."""
     global _TASK
     _TASK = read
-    # Registered after every exit hook the parent's imports made, so it runs first: the
-    # threading module calls them newest first, before it joins the worker's threads.
-    vars(threading)["_register_atexit"](_bounded_exit)
+    _forget_the_parents_pools()
+    _arm_bounded_exit()
     # Out of every collection: what the parent made before the fork. A collection that
     # walked it would write to each object's header, copying every page of the parent's
     # heap -- tens of gigabytes a worker under a splice proof -- into the worker.
     gc.freeze()
+
+
+def _forget_the_parents_pools() -> None:
+    """In a band worker: the parent's process pools, no longer woken as it exits.
+
+    As any Python process ends, `concurrent.futures.process` wakes every ProcessPoolExecutor
+    it registered, each wakeup under a lock of its own. A forked worker inherits that table,
+    and a worker forked while another thread of its parent was inside one of those pools'
+    ``submit`` or ``shutdown`` has a copy of that lock no thread will release: its exit
+    waits on it for good (opengwas/opengwasdb, 28 Dec 2026: a splice stood still 1 h 56 min
+    on one band worker), or, since `_bounded_exit`, for `EXIT_GRACE_SECONDS` each read. The
+    standard library empties the thread pools' table in each child; the process pools' it
+    leaves, in 3.12. The pools in it are the parent's, their manager threads in the parent,
+    so the worker had nothing to wake. Emptied here, as the worker starts, rather than at
+    every fork of the process: ogquery owns only its band workers. A Python without the
+    table has none to empty."""
+    process = sys.modules.get("concurrent.futures.process")
+    table = getattr(process, "_threads_wakeups", None)
+    if table is not None:
+        table.clear()
+
+
+def _arm_bounded_exit() -> None:
+    """Register `_bounded_exit` as this worker's first exit hook, if it can be: after every
+    hook the parent's imports made, so it runs first, as the threading module calls them
+    newest first, before it joins the worker's threads. A worker forked after its parent's
+    main thread finished -- a script that hands its read to a thread and ends -- inherits a
+    threading module that refuses new hooks (RuntimeError), and a Python without the
+    private hook has none to register: the worker then reads, and exits, without the timer,
+    as it did before there was one."""
+    register = getattr(threading, "_register_atexit", None)
+    if register is None:
+        return
+    try:
+        register(_bounded_exit)
+    except RuntimeError:
+        pass
 
 
 def _bounded_exit() -> None:
@@ -160,7 +197,8 @@ def _bounded_exit() -> None:
 
     It runs once the worker has left its loop: every band it was given returned, nothing
     left to run, no task and no queue lock held. What the timer ends is the interpreter's
-    exit -- its exit hooks, the flush of stdio -- which no process reads. The worker ends
+    exit -- its exit hooks, the flush of stdio -- which no process reads, unless a read left
+    a thread of its own at work, which `pooled` forbids. The worker ends
     itself: no process signals a pid that could have been reaped and reused, and no thread
     of the parent has to start or watch."""
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
@@ -174,8 +212,9 @@ def _name_hung_exits(workers: list[Any]) -> None:
         if worker.exitcode == -signal.SIGALRM:
             log.warning(
                 "band worker %d returned all its bands but did not exit within %.0f s: its "
-                "exit timer ended it. Nothing it held was still read; a forked child's exit "
-                "waiting on a lock its parent held as it forked is the known cause",
+                "exit timer ended it, and any thread its read left running. A forked "
+                "child's exit waiting on a lock its parent held as it forked is the known "
+                "cause",
                 worker.pid, EXIT_GRACE_SECONDS)
 
 
@@ -292,7 +331,11 @@ def pooled(
     forked processes where `forkable`, else in this process. Forked, at most `waiting`
     bands -- `window` of the workers unless given -- are submitted and not yet taken: a band
     is submitted as one is taken, so a slow caller holds a bounded number of bands, never
-    every band read ahead."""
+    every band read ahead.
+
+    `read` must not return while a thread it started is still at work, writing above all:
+    once a worker has read all its bands it exits, and an exit not done within
+    `EXIT_GRACE_SECONDS` is ended, with whatever such a thread was doing."""
     count = worker_count(workers)
     if not forkable(count, len(bands)):
         for band in bands:
