@@ -305,6 +305,8 @@ def test_an_analysis_row(root: Path) -> None:
             "trait_ontology_label": "body mass index", "ancestry": "EUR", "sample_size": 450000,
             "n_cases": None, "n_controls": None, "stored_effect_scale": "sd",
             "consortium": "UKB", "first_author": "Smith", "publication_pmid": "12345",
+            "effect_unit": None, "effect_type": None, "effect_exposure": None,
+            "effect_exposure_unit": None, "effect_derivation": None,
         }]  # fmt: skip
 
 

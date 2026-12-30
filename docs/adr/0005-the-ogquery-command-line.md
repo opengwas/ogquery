@@ -453,3 +453,18 @@ As decision 18 says of every column, it is NA where a Store lacks it: on a Ragge
 plane is its only N, and on a Store that keeps no per-variant N. `top-hits` adds its four columns
 after it as before (decision 23), and `clump` reads its input by column name, so `top-hits
 --unclumped | clump -` is unchanged. The header change is `breaking` (decision 29).
+
+## Amendment: effect labels in `ogquery analyses` (30 Dec 2026)
+
+opengwasdb ADR 0128 lets a Store say what an Analysis's beta means beyond its scale: the unit of
+an effect in `source_units`, whether it is additive or an interaction and with which exposure, and
+whether it came from MTAG or Genomic SEM. opengwasdb-stores ADR 0047, accepted by the owner, has
+every such Analysis answered as any other, and labelled rather than left out. So `analyses` lists
+five more columns, after `publication_pmid`:
+
+`effect_unit, effect_type, effect_exposure, effect_exposure_unit, effect_derivation`.
+
+Each is NA where the Store or the catalogue has none, which means not known: a blank `effect_type`
+is not `additive`. `catalog build` carries them from each Store's `analyses.tsv`. The association
+schema does not change: it carries no scale, and these say what the scale means. The header
+change is `breaking` (decision 29).
