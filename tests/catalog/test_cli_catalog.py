@@ -30,7 +30,8 @@ STORES_HEADER = (
 ANALYSES_HEADER = (
     "id\tstore_id\tanalysis_id\tanalysis_label\ttrait_ontology_id\ttrait_ontology_label\t"
     "ancestry\tsample_size\tn_cases\tn_controls\tstored_effect_scale\tconsortium\tfirst_author\t"
-    "publication_pmid"
+    "publication_pmid\teffect_unit\teffect_type\teffect_exposure\teffect_exposure_unit\t"
+    "effect_derivation"
 )
 CATALOG_FIELDS = [
     "version", "built_at", "registry_commit", "builder_version", "path", "n_stores",
@@ -150,7 +151,8 @@ def test_analyses_searches_the_catalogue(
     assert lines == [
         ANALYSES_HEADER,
         "OGS-90001:bmi_irn\tOGS-90001\tbmi_irn\tBody mass index (BMI)\tEFO_0004340\t"
-        "body mass index\tEUR\t450000\tNA\tNA\tsd\tUKB\tSmith\t12345",
+        "body mass index\tEUR\t450000\tNA\tNA\tsd\tUKB\tSmith\t12345"
+        "\tNA\tNA\tNA\tNA\tNA",
     ]
     lines = _run(capsys, "analyses", "--root", str(root), "--ancestry", "META")
     assert [line.split("\t")[0] for line in lines] == ["id", "OGS-90002:trait_b"]
@@ -165,8 +167,10 @@ def test_analyses_of_a_store_s_path_lists_its_analyses_tsv(
     lines = _run(capsys, "analyses", "-s", str(RELEASES / "hybrid_completed"))
     assert lines == [
         ANALYSES_HEADER,
-        "hyb:trait_a\thyb\ttrait_a\tTrait A\tNA\tNA\tNA\t1000\tNA\tNA\tsd\tNA\tNA\tNA",
-        "hyb:trait_b\thyb\ttrait_b\tTrait B\tNA\tNA\tNA\t1000\tNA\tNA\tsd\tNA\tNA\tNA",
+        "hyb:trait_a\thyb\ttrait_a\tTrait A\tNA\tNA\tNA\t1000\tNA\tNA\tsd\tNA\tNA\tNA"
+        "\tNA\tNA\tNA\tNA\tNA",
+        "hyb:trait_b\thyb\ttrait_b\tTrait B\tNA\tNA\tNA\t1000\tNA\tNA\tsd\tNA\tNA\tNA"
+        "\tNA\tNA\tNA\tNA\tNA",
     ]
 
 

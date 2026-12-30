@@ -29,11 +29,13 @@ STORE_COLUMNS = (
     "id", "kind", "label", "status", "ancestry", "layout", "n", "completion_state", "has_hm3",
     "has_rho", "location", "reason",
 )  # fmt: skip
-#: The columns of `ogquery analyses`, in order: `ancestry` is the catalogue's `ancestry_category`.
+#: The columns of `ogquery analyses`, in order: `ancestry` is the catalogue's `ancestry_category`,
+#: and the last five are opengwasdb's effect labels (its ADR 0128), blank where not known.
 ANALYSIS_COLUMNS = (
     "id", "store_id", "analysis_id", "analysis_label", "trait_ontology_id",
     "trait_ontology_label", "ancestry", "sample_size", "n_cases", "n_controls",
     "stored_effect_scale", "consortium", "first_author", "publication_pmid",
+    "effect_unit", "effect_type", "effect_exposure", "effect_exposure_unit", "effect_derivation",
 )  # fmt: skip
 #: The `catalog_meta` key and value of a catalogue built without the registry's values (#55).
 NO_REGISTRY = ("registry", "none")

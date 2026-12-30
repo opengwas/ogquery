@@ -129,6 +129,11 @@ TABLES = (
     "publication_pmid" TEXT,
     "consortium" TEXT,
     "first_author" TEXT,
+    "effect_unit" TEXT,
+    "effect_type" TEXT,
+    "effect_exposure" TEXT,
+    "effect_exposure_unit" TEXT,
+    "effect_derivation" TEXT,
     "outcome_type" TEXT CHECK (outcome_type IN ('binary', 'continuous')),
     "trait_class" TEXT NOT NULL CHECK (trait_class IN ('phenotype', 'molecular')),
     "ancestry_category" TEXT,
@@ -239,7 +244,8 @@ STORE_ANALYSIS_COLUMNS = {
     "n_cases": "INTEGER", "n_controls": "INTEGER", "stored_effect_scale": "TEXT",
     "original_effect_scale": "TEXT", "original_sd": "REAL", "original_sd_method": "TEXT",
     "license": "TEXT", "publication_doi": "TEXT", "publication_pmid": "TEXT",
-    "consortium": "TEXT", "first_author": "TEXT",
+    "consortium": "TEXT", "first_author": "TEXT", "effect_unit": "TEXT", "effect_type": "TEXT",
+    "effect_exposure": "TEXT", "effect_exposure_unit": "TEXT", "effect_derivation": "TEXT",
 }  # fmt: skip
 #: The `analyses` columns only the registry knows.
 REGISTRY_ANALYSIS_COLUMNS = (

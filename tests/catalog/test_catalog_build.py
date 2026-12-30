@@ -82,6 +82,7 @@ STORE_ANALYSIS_COLUMNS = (
     "sample_size_kind", "sample_size_scope", "sample_size", "n_cases", "n_controls",
     "stored_effect_scale", "original_effect_scale", "original_sd", "original_sd_method",
     "license", "publication_doi", "publication_pmid", "consortium", "first_author",
+    "effect_unit", "effect_type", "effect_exposure", "effect_exposure_unit", "effect_derivation",
 )  # fmt: skip
 _SD = {"stored_effect_scale": "sd", "original_sd_method": "declared_standardised"}
 ANALYSIS_ROWS = {
@@ -128,6 +129,11 @@ RELAXED_ANALYSES = """CREATE TABLE analyses (
     "publication_pmid" TEXT,
     "consortium" TEXT,
     "first_author" TEXT,
+    "effect_unit" TEXT,
+    "effect_type" TEXT,
+    "effect_exposure" TEXT,
+    "effect_exposure_unit" TEXT,
+    "effect_derivation" TEXT,
     "outcome_type" TEXT CHECK (outcome_type IN ('binary', 'continuous')),
     "trait_class" TEXT CHECK (trait_class IN ('phenotype', 'molecular')),
     "ancestry_category" TEXT,
@@ -465,7 +471,8 @@ STORES_HEADER = (
 ANALYSES_HEADER = (
     "id\tstore_id\tanalysis_id\tanalysis_label\ttrait_ontology_id\ttrait_ontology_label\t"
     "ancestry\tsample_size\tn_cases\tn_controls\tstored_effect_scale\tconsortium\tfirst_author\t"
-    "publication_pmid"
+    "publication_pmid\teffect_unit\teffect_type\teffect_exposure\teffect_exposure_unit\t"
+    "effect_derivation"
 )
 
 
@@ -510,8 +517,10 @@ def test_root_on_the_built_directory_answers_analyses_text(
 ) -> None:
     assert _run(capsys, "analyses", "trait", "--root", str(built)) == [
         ANALYSES_HEADER,
-        "OGS-90002:trait_a\tOGS-90002\ttrait_a\tTrait A\tNA\tNA\tNA\t1000\tNA\tNA\tsd\tNA\tNA\tNA",
-        "OGS-90002:trait_b\tOGS-90002\ttrait_b\tTrait B\tNA\tNA\tNA\t1000\tNA\tNA\tsd\tNA\tNA\tNA",
+        "OGS-90002:trait_a\tOGS-90002\ttrait_a\tTrait A\tNA\tNA\tNA\t1000\tNA\tNA\tsd\tNA\tNA\tNA"
+        "\tNA\tNA\tNA\tNA\tNA",
+        "OGS-90002:trait_b\tOGS-90002\ttrait_b\tTrait B\tNA\tNA\tNA\t1000\tNA\tNA\tsd\tNA\tNA\tNA"
+        "\tNA\tNA\tNA\tNA\tNA",
     ]
 
 
@@ -670,3 +679,27 @@ def test_the_artifact_root_s_rows_are_reproduced(tmp_path: Path) -> None:
             ours = {row["id"] for row in built_.analyses("hemoglobin", store=store_id)}
             theirs = {row["id"] for row in artifact.analyses("hemoglobin", store=store_id)}
             assert ours == theirs
+
+
+def test_effect_labels_reach_the_catalogue_and_both_listings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An Analysis's labels, as its Store's `analyses.tsv` holds them; blank is not known, and
+    an Analysis with a label is listed as any other (opengwasdb ADR 0128)."""
+    root = _place(tmp_path / "root")
+    table = root / "OGS-90002" / "store.opengwasdb" / "analyses.tsv"
+    header, first, *rest = table.read_text(encoding="utf-8").splitlines()
+    labels = ("effect_unit", "effect_type", "effect_exposure", "effect_exposure_unit",
+              "effect_derivation")  # fmt: skip
+    given = ("", "interaction", "current smoking", "yes or no", "mtag")
+    assert not set(labels) & set(header.split("\t")), "fixture: a Store without the columns"
+    table.write_text("\n".join([
+        "\t".join([header, *labels]), "\t".join([first, *given]),
+        *("\t".join([row, *[""] * len(labels)]) for row in rest), "",
+    ]), encoding="utf-8")  # fmt: skip
+    build_catalog(root)
+    for where in (("-s", "OGS-90002", "--root", str(root)), ("-s", str(table.parent))):
+        lines = _run(capsys, "analyses", *where, "--format", "tsv")
+        assert lines[0] == ANALYSES_HEADER
+        assert [line.split("\t")[-5:] for line in lines[1:]] == [
+            ["NA", *given[1:]], ["NA"] * 5], where  # fmt: skip
